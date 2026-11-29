@@ -9,7 +9,8 @@
 //  What this file does
 //  -------------------
 //  Implements the public rtlsdr::RtlSdr class: finds sticks, opens one,
-//  detects its tuner, and applies sample rate, frequency, ppm correction,
+//  detects its tuner (R820T/R820T2/R828D or E4000, through detail::Tuner),
+//  and applies sample rate, frequency, ppm correction,
 //  gain, direct sampling and bias-tee, then streams raw u8 IQ samples.
 //
 //  How it fits in
@@ -24,7 +25,8 @@
 //      never on a Blog V4, which has its own HF upconverter);
 //    * in direct sampling the tuner is powered down and "gain" means the
 //      RTL2832U's digital AGC on/off.
-//  Register work lives in Rtl2832u.cpp and R82xx.cpp.
+//  Register work lives in Rtl2832u.cpp and the tuner drivers (R82xx.cpp,
+//  E4000.cpp); this file only talks to detail::Tuner.
 //
 //  Threading
 //  ---------
@@ -43,7 +45,9 @@
 #include <cmath>
 #include <exception>
 #include <mutex>
+#include <utility>
 
+#include "E4000.h"
 #include "R82xx.h"
 #include "Rtl2832u.h"
 
@@ -51,9 +55,9 @@ namespace rtlsdr {
 
 namespace {
 
-// RTL2832U-based sticks known to librtlsdr (vendor, product).  Only those
-// with an R820T/R820T2/R828D tuner are usable; others open and then report
-// "unsupported tuner".
+// RTL2832U-based sticks known to librtlsdr (vendor, product).  Those with
+// an R820T/R820T2/R828D or E4000 tuner are usable; others (FC0012, FC0013,
+// FC2580) open and then report "unsupported tuner".
 const std::uint16_t kKnownIds[][2] = {
     {0x0bda, 0x2832},  // Generic RTL2832U
     {0x0bda, 0x2838},  // Generic RTL2832U OEM (most RTL-SDR sticks, Blog V3/V4)
@@ -107,7 +111,7 @@ const std::uint16_t kKnownIds[][2] = {
 struct RtlSdr::Impl {
     std::unique_ptr<usb::Device> device;
     std::unique_ptr<detail::Rtl2832u> rtl;
-    std::unique_ptr<detail::R82xx> tuner;
+    std::unique_ptr<detail::Tuner> tuner;
     std::mutex mutex;  // serialises all control traffic
 
     std::uint32_t requestedRate;   // what the user asked for (re-applied on ppm change)
@@ -161,9 +165,8 @@ struct RtlSdr::Impl {
             rtl->enableRtlAgc(autoGain);
         } else {
             tuner->open();
-            std::uint32_t ifFreq = tuner->intermediateFrequency();
-            if (ifFreq != 0) rtl->setIfFrequency(ifFreq, ppm);
-            rtl->leaveDirectSampling();
+            rtl->setIfFrequency(tuner->intermediateFrequency(), ppm);  // (0 for a zero-IF tuner)
+            rtl->leaveDirectSampling(tuner->invertedSpectrum());
             rtl->enableRtlAgc(false);
             applyGain();
         }
@@ -188,10 +191,23 @@ struct RtlSdr::Impl {
     void applyCorrection() {
         rtl->setSampleFrequencyCorrection(ppm);
         tuner->setXtalFrequency(detail::Rtl2832u::xtalFrequency(ppm));
-        std::uint32_t ifFreq = tuner->intermediateFrequency();
-        if (ifFreq != 0) rtl->setIfFrequency(ifFreq, ppm);
+        rtl->setIfFrequency(tuner->intermediateFrequency(), ppm);  // (tune() sets it again in direct sampling)
         if (centerFrequency != 0) tune(centerFrequency);
         if (requestedRate != 0) realRate = rtl->setSampleRate(requestedRate, ppm);
+    }
+
+    // The tuner's analogue filters follow the sample rate (librtlsdr's
+    // set_bw on every rate change; a no-op for the R82xx).
+    void applyBandwidth() {
+        if (directSampling != 0 || realRate == 0) return;
+        rtl->openI2C();
+        try {
+            tuner->setBandwidth(realRate);
+        } catch (...) {
+            rtl->closeI2C();
+            throw;
+        }
+        rtl->closeI2C();
     }
 };
 
@@ -212,27 +228,40 @@ std::vector<usb::DeviceInfo> RtlSdr::find() {
 }
 
 bool RtlSdr::open(const usb::DeviceInfo& info) {
-    close();
-    std::lock_guard<std::mutex> lock(impl_->mutex);
     std::string usbError;
-    impl_->device = usb::Device::open(info, 0, usbError);
-    if (!impl_->device) {
+    std::unique_ptr<usb::Device> device = usb::Device::open(info, 0, usbError);
+    if (!device) {
+        close();
         error_ = usbError.empty() ? std::string("Cannot open the RTL-SDR stick") : usbError;
         return false;
     }
+    return open(std::move(device), info);
+}
+
+bool RtlSdr::open(std::unique_ptr<usb::Device> device, const usb::DeviceInfo& info) {
+    close();
+    if (!device) {
+        error_ = "Cannot open the RTL-SDR stick";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->device = std::move(device);
     try {
         impl_->rtl.reset(new detail::Rtl2832u(*impl_->device));
         impl_->rtl->init();
-        // Find the tuner: R820T/R820T2 answer at 0x34, R828D at 0x74.
+        // Find the tuner: R820T/R820T2 answer at 0x34, R828D at 0x74, the
+        // E4000 at 0xc8.  (A new tuner: one more probe here, see Tuner.h.)
         if (detail::R82xx::probe(*impl_->rtl, detail::R82xx::kR820TAddress)) {
             impl_->tuner.reset(new detail::R82xx(*impl_->rtl, detail::R82xx::R820T, false));
         } else if (detail::R82xx::probe(*impl_->rtl, detail::R82xx::kR828DAddress)) {
             // The Blog V4 identifies itself only by its USB strings.
             bool blogV4 = info.manufacturer == "RTLSDRBlog" && info.product == "Blog V4";
             impl_->tuner.reset(new detail::R82xx(*impl_->rtl, detail::R82xx::R828D, blogV4));
+        } else if (detail::E4000::probe(*impl_->rtl)) {
+            impl_->tuner.reset(new detail::E4000(*impl_->rtl));
         } else {
             throw detail::IoError(
-                "Sorry, this USB dongle has an unsupported tuner chip (only R820T, R820T2 and R828D are "
+                "Sorry, this USB dongle has an unsupported tuner chip (R820T, R820T2, R828D and E4000 are "
                 "supported).");
         }
         impl_->tuner->open();
@@ -297,6 +326,7 @@ bool RtlSdr::setSampleRate(std::uint32_t hz) {
     try {
         impl_->requestedRate = hz;
         impl_->realRate = impl_->rtl->setSampleRate(hz, impl_->ppm);
+        impl_->applyBandwidth();
     } catch (const std::exception& e) {
         error_ = e.what();
         return false;
@@ -346,7 +376,22 @@ bool RtlSdr::setFrequencyCorrection(double ppm) {
 
 double RtlSdr::frequencyCorrection() const { return impl_->ppm; }
 
-std::vector<double> RtlSdr::gains() const { return detail::R82xx::gainSteps(); }
+std::vector<double> RtlSdr::gains() const {
+    // (Before open(): the R82xx steps, the most common tuner.)
+    return impl_->tuner ? impl_->tuner->gainSteps() : detail::R82xx::standardGainSteps();
+}
+
+std::uint64_t RtlSdr::minimumFrequency() const {
+    if (!impl_->tuner) return 0;
+    // Direct sampling (when chosen) reaches below the tuner.
+    return impl_->directSamplingMethod != 0 ? 0 : impl_->tuner->minimumFrequency();
+}
+
+std::uint64_t RtlSdr::maximumFrequency() const { return impl_->tuner ? impl_->tuner->maximumFrequency() : 0; }
+
+bool RtlSdr::pllLocked() const {
+    return impl_->tuner && (impl_->directSampling != 0 || impl_->tuner->pllLocked());
+}
 
 bool RtlSdr::setGain(double dB) {
     if (!isOpen()) {
@@ -354,7 +399,7 @@ bool RtlSdr::setGain(double dB) {
         return false;
     }
     // Snap to the nearest supported step.
-    std::vector<double> steps = detail::R82xx::gainSteps();
+    std::vector<double> steps = gains();
     double best = steps[0];
     for (std::size_t i = 1; i < steps.size(); ++i) {
         if (std::fabs(steps[i] - dB) < std::fabs(best - dB)) best = steps[i];

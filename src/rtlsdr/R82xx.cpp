@@ -358,7 +358,7 @@ void R82xx::setManualGain(double dB) {
     writeRegMask(0x07, mixerValue, 0x0f); // mixer gain code
 }
 
-std::vector<double> R82xx::gainSteps() {
+std::vector<double> R82xx::standardGainSteps() {
     std::vector<double> steps;
     for (int k = 0; k <= 15; ++k) {
         steps.push_back(3.5 * k);

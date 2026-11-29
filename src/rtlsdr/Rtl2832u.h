@@ -104,8 +104,10 @@ public:
     void enableRtlAgc(bool enable);
     // Routes the I (mode 1) or Q (mode 2) ADC to the datapath, low-IF mode.
     void enterDirectSampling(int mode);
-    // Back to tuner (zero-IF off, inverted spectrum, default datapath).
-    void leaveDirectSampling();
+    // Back to the tuner: default datapath, the spectrum inverted when the
+    // tuner says so (Tuner::invertedSpectrum; the tuner's open() has set
+    // its IF mode and ADC inputs already).
+    void leaveDirectSampling(bool invertSpectrum);
     // Soft reset of the demodulator.
     void resetDemodulator();
     // Clears the sample FIFO; do it before streaming.

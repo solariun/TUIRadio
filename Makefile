@@ -113,6 +113,11 @@ bin/test_security_app: build/tests/test_security_app.o $(filter-out build/src/ap
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# The tuner test drives the RTL-SDR driver against a simulated stick.
+bin/test_rtlsdr: build/tests/test_rtlsdr.o $(LIB_RTLSDR)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@

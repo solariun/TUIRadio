@@ -9,7 +9,8 @@
 //  What this file does
 //  -------------------
 //  Declares rtlsdr::RtlSdr: an RTL2832U USB demodulator chip with an R820T,
-//  R820T2, R828D (RTL-SDR Blog V4) tuner, driven over usb::Device.  It opens
+//  R820T2, R828D (RTL-SDR Blog V3/V4, Nooelec NESDR SMArt) or Elonics E4000
+//  (Nooelec NESDR SMArt XTR) tuner, driven over usb::Device.  It opens
 //  the stick, sets sample rate, frequency, gain, frequency correction,
 //  direct sampling and bias-tee, and streams 8-bit unsigned IQ samples.
 //
@@ -19,7 +20,9 @@
 //  driver OFFgrid-SDR's browser version uses, which itself follows librtlsdr.
 //    Rtl2832u.cpp  the demodulator chip: registers, I2C repeater, sample
 //                  rate resampler, IF frequency, streaming.
+//    Tuner.h       the contract every tuner driver implements.
 //    R82xx.cpp     the Rafael Micro tuners (PLL, filters, gain tables).
+//    E4000.cpp     the Elonics E4000 (zero IF, 52 MHz - 2.2 GHz).
 //  The application (src/app) owns one RtlSdr and feeds its samples to the
 //  DSP receiver (src/dsp).
 // ============================================================================
@@ -50,10 +53,13 @@ public:
 
     // Opens and initialises the stick.  false + error() on failure.
     bool open(const usb::DeviceInfo& info);
+    // The same on a device opened elsewhere (another USB layer, a test
+    // double); RtlSdr owns it from now on.
+    bool open(std::unique_ptr<usb::Device> device, const usb::DeviceInfo& info);
     void close();
     bool isOpen() const;
 
-    std::string tunerName() const;   // "R820T", "R828D", ...
+    std::string tunerName() const;   // "R820T", "R828D", "E4000" ...
     bool isBlogV4() const;           // RTL-SDR Blog V4 (R828D + HF input)
     const std::string& error() const { return error_; }
 
@@ -68,7 +74,16 @@ public:
     bool setFrequencyCorrection(double ppm);
     double frequencyCorrection() const;
 
+    // The frequencies this stick reaches now (Hz): below the minimum only
+    // with direct sampling chosen (then 0); 0 / 0 before open().
+    std::uint64_t minimumFrequency() const;
+    std::uint64_t maximumFrequency() const;
+    // Whether the tuner's PLL locked on the last frequency (an E4000 has a
+    // stretch near 1.1-1.25 GHz where it may not).
+    bool pllLocked() const;
+
     // Tuner gain in dB (nearest supported step), or automatic (AGC) gain.
+    // The steps depend on the tuner (R82xx: 0-49.6 dB, E4000: -1-42 dB).
     std::vector<double> gains() const;
     bool setGain(double dB);
     bool setAutoGain();

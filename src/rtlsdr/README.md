@@ -1,14 +1,16 @@
 # libtuiradio-rtlsdr — an RTL-SDR driver in C++11, without libusb
 
 Drives RTL2832U sticks with R820T, R820T2 and R828D tuners (RTL-SDR Blog V3/V4,
-Nooelec NESDR and the like) straight through the operating system:
+Nooelec NESDR SMArt and the like) or the Elonics E4000 (Nooelec NESDR SMArt XTR,
+52 MHz to 2.2 GHz) straight through the operating system:
 
 - **Linux:** the kernel's usbfs (`/dev/bus/usb`), so it works in a fully static
   binary; detaches the `dvb_usb_rtl28xxu` TV driver and gives it back on close.
 - **macOS:** IOKit (part of the OS).
 
 Ported from [webrtlsdr](https://github.com/jtarrio/webrtlsdr) (Apache-2.0), the
-driver of OFFgrid-SDR's browser version, which follows librtlsdr.
+driver of OFFgrid-SDR's browser version, which follows librtlsdr; the E4000 from
+librtlsdr's `tuner_e4k.c` (GPL-2.0+).
 
 ## Files
 
@@ -16,7 +18,8 @@ driver of OFFgrid-SDR's browser version, which follows librtlsdr.
 |---|---|
 | `rtlsdr/RtlSdr.h` | **the public class** |
 | `usb/UsbDevice.h` | the small USB interface it needs (also usable alone) |
-| `rtlsdr/Rtl2832u.*`, `rtlsdr/R82xx.*`, `usb/UsbLinux.cpp`, `usb/UsbMac.cpp` | internals |
+| `rtlsdr/Tuner.h` | the contract every tuner driver implements |
+| `rtlsdr/Rtl2832u.*`, `rtlsdr/R82xx.*`, `rtlsdr/E4000.*`, `usb/UsbLinux.cpp`, `usb/UsbMac.cpp` | internals |
 
 ## Use
 
@@ -37,9 +40,33 @@ stick.start([](const uint8_t* iq, size_t bytes) {
 stick.stop();
 ```
 
-Also: `setFrequencyCorrection(ppm)`, `setDirectSampling(0|1|2)` (HF below 28.8 MHz
-on sticks without an HF input), `setBiasTee(bool)`, `tunerName()`, `isBlogV4()`.
-Every call returns `false` with `error()` on failure; it never throws.
+Also: `setFrequencyCorrection(ppm)`, `setDirectSampling(0|1|2)` (HF below the
+tuner's range on sticks without an HF input), `setBiasTee(bool)`, `tunerName()`,
+`isBlogV4()`, `minimumFrequency()` / `maximumFrequency()` (what this stick's tuner
+reaches), `pllLocked()` (an E4000 may not lock near 1.1-1.25 GHz), and
+`open(std::unique_ptr<usb::Device>, info)` for a device opened some other way (your
+own USB layer, or a test double). Every call returns `false` with `error()` on
+failure; it never throws.
+
+## Tuners
+
+| Chip | Sticks | Range | IF | Gain steps |
+|---|---|---|---|---|
+| R820T / R820T2 | RTL-SDR Blog V3, NESDR SMArt v4/v5, most clones | 24 MHz - 1.766 GHz | 3.57 MHz | 0 - 52.5 dB |
+| R828D | RTL-SDR Blog V4 (HF input and upconverter built in) | 0 - 1.766 GHz | 3.57 MHz | 0 - 52.5 dB |
+| E4000 | NESDR SMArt XTR, first-generation sticks | 52 MHz - 2.2 GHz (gap near 1.1-1.25 GHz) | zero IF | -1 - 42 dB |
+
+`gains()` lists the steps of the tuner in the stick. With direct sampling chosen,
+anything below the tuner's range goes to the RTL2832U's own ADC instead.
+
+### Adding a tuner
+
+Every chip implements `rtlsdr::detail::Tuner` (`Tuner.h`): power up/down,
+frequency, gain, bandwidth, and what the RTL2832U must know about its output (IF,
+spectrum inversion, range). Write the class, then add one probe to
+`RtlSdr::open()`. `tests/test_rtlsdr.cpp` shows how to test it without a stick:
+a fake `usb::Device` that answers the RTL2832U's requests and keeps the tuner's
+registers.
 
 ## Build and link
 

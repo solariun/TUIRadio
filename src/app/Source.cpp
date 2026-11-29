@@ -193,7 +193,17 @@ public:
         return ok;
     }
     bool setGain(double dB) { return dB < 0 ? rtl_.setAutoGain() : rtl_.setGain(dB); }
-    std::vector<double> gains() const { return rtl_.gains(); }
+    std::vector<double> gains() const {
+        // Below 0 dB means automatic in TUIRadio (the E4000's -1 dB step
+        // is left out).
+        std::vector<double> all = rtl_.gains(), steps;
+        for (size_t i = 0; i < all.size(); ++i)
+            if (all[i] >= 0) steps.push_back(all[i]);
+        return steps;
+    }
+    double maxFrequency() const {
+        return rtl_.isOpen() && rtl_.maximumFrequency() > 0 ? static_cast<double>(rtl_.maximumFrequency()) : 1.766e9;
+    }
     bool setPpm(double ppm) { return rtl_.setFrequencyCorrection(ppm); }
     bool setBiasTee(bool on) { return rtl_.setBiasTee(on); }
     bool setDirectSampling(int mode) { return rtl_.setDirectSampling(mode); }
@@ -349,7 +359,13 @@ public:
         return command(0x03, 1) && command(0x04, toU32(std::min(dB, 100.0) * 10 + 0.5));
     }
     std::vector<double> gains() const {
-        // The R820T steps (rtl_tcp does not send them).
+        // The steps of the tuner the header names (rtl_tcp does not send
+        // them): 1 = E4000 (without its -1 dB step: below 0 means
+        // automatic here), else the R820T's.
+        if (tuner_ == 1) {
+            static const double e4k[] = {1.5, 4.0, 6.5, 9.0, 11.5, 14.0, 16.5, 19.0, 21.5, 24.0, 29.0, 34.0, 42.0};
+            return std::vector<double>(e4k, e4k + 13);
+        }
         static const double steps[] = {0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4,
                                        28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6};
         return std::vector<double>(steps, steps + 29);

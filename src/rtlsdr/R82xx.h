@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "Rtl2832u.h"
+#include "Tuner.h"
 
 namespace rtlsdr {
 namespace detail {
@@ -54,7 +55,7 @@ struct R82xxMuxConfig {
     std::uint8_t tfC;        // reg 0x1b [7:4] LPNF, [3:0] LPF
 };
 
-class R82xx {
+class R82xx : public Tuner {
 public:
     enum Chip { R820T, R828D };
 
@@ -71,31 +72,36 @@ public:
     // `blogV4`: RTL-SDR Blog V4 (only meaningful for R828D).
     R82xx(Rtl2832u& rtl, Chip chip, bool blogV4);
 
-    std::string name() const;
-    bool isBlogV4() const { return blogV4_; }
+    std::string name() const override;
+    bool isBlogV4() const override { return blogV4_; }
 
     // Powers up and initialises the tuner (also sets the RTL2832U for the
     // tuner's low-IF output).  Opens/closes the I2C repeater itself.
-    void open();
+    void open() override;
     // Powers the tuner down.  Opens/closes the I2C repeater itself.
-    void close();
+    void close() override;
 
     // The remaining calls need the I2C repeater open (caller's job).
     // Tunes to `freq` Hz; returns the frequency actually tuned (0 if the
     // PLL cannot reach it).
-    std::int64_t setFrequency(std::int64_t freq);
-    void setAutoGain();
-    void setManualGain(double dB);
+    std::int64_t setFrequency(std::int64_t freq) override;
+    void setAutoGain() override;
+    void setManualGain(double dB) override;
 
-    void setXtalFrequency(std::uint32_t hz) { xtalFrequency_ = hz; }
-    std::uint32_t intermediateFrequency() const { return kIfFrequency; }
+    void setXtalFrequency(std::uint32_t hz) override { xtalFrequency_ = hz; }
+    std::uint32_t intermediateFrequency() const override { return kIfFrequency; }
+    // The low IF is the lower sideband: the RTL2832U inverts it back.
+    bool invertedSpectrum() const override { return true; }
+    // The PLL's top (librtlsdr's limit for the R82xx).
+    std::uint64_t maximumFrequency() const override { return 1766000000u; }
     // Below this, the RTL2832U's direct sampling may take over.
-    std::uint32_t minimumFrequency() const;
+    std::uint32_t minimumFrequency() const override;
     // Whether the last PLL programming achieved lock.
-    bool pllLocked() const { return pllLocked_; }
+    bool pllLocked() const override { return pllLocked_; }
 
     // The gain steps setManualGain() distinguishes, in dB.
-    static std::vector<double> gainSteps();
+    std::vector<double> gainSteps() const override { return standardGainSteps(); }
+    static std::vector<double> standardGainSteps();
 
 private:
     std::int64_t setTunerFrequency(std::int64_t freq);  // the generic R8xx part

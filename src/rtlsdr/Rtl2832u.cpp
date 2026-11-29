@@ -307,9 +307,10 @@ void Rtl2832u::enterDirectSampling(int mode) {
     setDemodReg(0, 0x06, mode == 1 ? 0x80 : 0x90, 1);
 }
 
-void Rtl2832u::leaveDirectSampling() {
-    // Page 1 reg 0x15: inverted spectrum (tuner's low-IF mixing)
-    setDemodReg(1, 0x15, 0x01, 1);
+void Rtl2832u::leaveDirectSampling(bool invertSpectrum) {
+    // Page 1 reg 0x15: spectrum inversion (an R82xx's low-IF mixing: on;
+    // a zero-IF tuner such as the E4000: off)
+    setDemodReg(1, 0x15, invertSpectrum ? 0x01 : 0x00, 1);
     // Page 0 reg 0x06: default datapath
     setDemodReg(0, 0x06, 0x80, 1);
 }

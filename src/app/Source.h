@@ -78,6 +78,9 @@ public:
     virtual bool setBiasTee(bool) { return false; }
     virtual bool setDirectSampling(int) { return false; }
     virtual bool tunable() const { return true; }  // files: no
+    // The highest frequency it tunes to (Hz): the R82xx's 1.766 GHz unless
+    // the source knows better (an E4000 stick: 2.2 GHz).
+    virtual double maxFrequency() const { return 1.766e9; }
     virtual std::string lastError() const { return std::string(); }
 
     SampleQueue& queue() { return queue_; }

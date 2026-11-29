@@ -136,7 +136,7 @@ double Radio::offset() const { return settings_.frequency - center_; }
 bool Radio::start(const RadioSettings& s, std::string& error) {
     settings_ = s;
     if (!std::isfinite(settings_.frequency)) settings_.frequency = RadioSettings().frequency;
-    settings_.frequency = std::max(24e3, std::min(1.766e9, settings_.frequency));  // as tune()
+    settings_.frequency = std::max(24e3, std::min(2.2e9, settings_.frequency));  // (tune() clamps to the source's own top)
     std::string audioError;
     if (!audio_->open(48000, audioError)) {
         // No sound is not fatal: keep the radio running silently.
@@ -224,7 +224,7 @@ void Radio::applyReceiver() {
 
 void Radio::tune(double hz) {
     std::lock_guard<std::mutex> lock(mutex_);
-    hz = std::max(24e3, std::min(1.766e9, hz));
+    hz = std::max(24e3, std::min(source_->maxFrequency(), hz));
     if (!source_->tunable()) {
         // A recording: only inside its span.
         double half = source_->sampleRate() / 2 * 0.95;
