@@ -18,6 +18,8 @@
 // ============================================================================
 #include "SafeText.h"
 
+#include <cmath>
+#include <cstdio>
 #include <cerrno>
 #include <cstring>
 #include <vector>
@@ -165,6 +167,40 @@ bool writeFileAtomic(const std::string& path, const std::string& content, int mo
         ::unlink(tmp.c_str());
     }
     return ok;
+}
+
+std::string recordingName(const std::string& tmpl, const std::string& type, double frequencyHz, const std::tm& when) {
+    std::string out;
+    char buf[32];
+    for (std::size_t i = 0; i < tmpl.size() && out.size() < 512; ++i) {
+        if (tmpl[i] != '$' || i + 1 >= tmpl.size()) {
+            out += tmpl[i];
+            continue;
+        }
+        const char c = tmpl[++i];
+        switch (c) {
+            case 't': out += type; break;
+            case 'f':
+                std::snprintf(buf, sizeof buf, "%.0f", std::isfinite(frequencyHz) && frequencyHz >= 0 && frequencyHz < 1e12 ? frequencyHz : 0.0);
+                out += buf;
+                break;
+            case 'h': std::snprintf(buf, sizeof buf, "%02d", when.tm_hour); out += buf; break;
+            case 'm': std::snprintf(buf, sizeof buf, "%02d", when.tm_min); out += buf; break;
+            case 's': std::snprintf(buf, sizeof buf, "%02d", when.tm_sec); out += buf; break;
+            case 'd': std::snprintf(buf, sizeof buf, "%02d", when.tm_mday); out += buf; break;
+            case 'M': std::snprintf(buf, sizeof buf, "%02d", when.tm_mon + 1); out += buf; break;
+            case 'y': std::snprintf(buf, sizeof buf, "%04d", when.tm_year + 1900); out += buf; break;
+            case '$': out += '$'; break;
+            default: out += '$'; out += c; break;
+        }
+    }
+    if (out.empty()) out = "tuiradio";
+    return fileNamePart(out, 120);
+}
+
+bool isDirectory(const std::string& dir) {
+    struct stat st;
+    return !dir.empty() && ::stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 std::FILE* createNewFile(const std::string& path, int mode) {

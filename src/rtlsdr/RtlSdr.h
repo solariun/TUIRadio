@@ -78,6 +78,16 @@ public:
     // with direct sampling chosen (then 0); 0 / 0 before open().
     std::uint64_t minimumFrequency() const;
     std::uint64_t maximumFrequency() const;
+    // Offset tuning (as librtlsdr's): a zero-IF tuner (the E4000) tunes its
+    // oscillator 0.85 x the sample rate below and the RTL2832U shifts it
+    // back, so its DC spike falls outside the band.  On by default for the
+    // E4000; false + error() on a low-IF tuner (R82xx), which needs none.
+    bool setOffsetTuning(bool on);
+    // The RTL2832U's own digital AGC (librtlsdr's rtlsdr_set_agc_mode),
+    // apart from the tuner's gain; off by default.
+    bool setRtlAgc(bool on);
+    bool rtlAgc() const;
+    bool offsetTuning() const;
     // Whether the tuner's PLL locked on the last frequency (an E4000 has a
     // stretch near 1.1-1.25 GHz where it may not).
     bool pllLocked() const;

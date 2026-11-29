@@ -214,6 +214,14 @@ void applyStore(const app::Store& st, app::Options& o) {
     o.radio.autoNotch = st.get("auto_notch", "0") == "1";
     o.radio.voiceCleaner = st.getInt("voice_cleaner", 0, 4, 0);
     o.radio.limiter = st.get("limiter", "1") == "1";
+    o.radio.offsetTuning = st.get("offset_tuning", "1") == "1";
+    o.radio.rtlAgc = st.get("rtl_agc", "0") == "1";
+    o.radio.iqCorrection = st.get("iq_correction", "1") == "1";
+    o.radio.invertIq = st.get("invert_iq", "0") == "1";
+    o.radio.rds = st.get("rds", "1") == "1";
+    o.radio.audioHighPass = st.get("audio_high_pass", "0") == "1";
+    o.radio.audioLowPass = st.get("audio_low_pass", "1") == "1";
+    if (st.has("sample_rate")) o.sampleRate = std::max(225001.0, std::min(20e6, st.getNumber("sample_rate", o.sampleRate)));
     if (!st.get("theme").empty()) o.theme = st.get("theme");
     o.locator = st.get("locator", o.locator);
     o.upconverter = st.getNumber("upconverter", o.upconverter);

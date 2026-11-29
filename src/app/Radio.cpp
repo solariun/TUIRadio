@@ -34,6 +34,8 @@
 // ============================================================================
 #include "Radio.h"
 
+#include "../dsp/AudioFilters.h"
+
 #include "SafeText.h"
 
 #include "../decoders/Ais.h"
@@ -72,7 +74,14 @@ RadioSettings::RadioSettings()
       humFilterHz(0),
       autoNotch(false),
       voiceCleaner(0),
-      limiter(true) {}
+      limiter(true),
+      offsetTuning(true),
+      rtlAgc(false),
+      iqCorrection(true),
+      invertIq(false),
+      rds(true),
+      audioHighPass(false),
+      audioLowPass(true) {}
 
 namespace {
 
@@ -117,6 +126,7 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       flushAudio_(false),
       center_(0),
       running_(false),
+      hideCentre_(true),
       retrySeconds_(kRetrySeconds),
       lastBlockAt_(0),
       sourceDown_(false),
@@ -147,6 +157,9 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       replayStop_(false),
       replayPos_(0),
       wav_(0),
+      iqRec_(0),
+      iqRecBytes_(0),
+      iqRecRate_(0),
       wavFrames_(0) {}
 
 Radio::~Radio() { stop(); }
@@ -209,6 +222,8 @@ void Radio::applySourceSettings() {
     if (settings_.ppm != 0) source_->setPpm(settings_.ppm);
     if (settings_.biasTee) source_->setBiasTee(true);
     if (settings_.directSampling) source_->setDirectSampling(settings_.directSampling);
+    if (!settings_.offsetTuning) source_->setOffsetTuning(false);
+    if (settings_.rtlAgc) source_->setRtlAgc(true);
 }
 
 bool Radio::reopenSource(std::string& error) {
@@ -258,6 +273,41 @@ void Radio::watchLoop() {
     }
 }
 
+// The bins around DC that stand above the floor next to them are drawn at
+// that floor.  The floor is the median of the bins from maxHz to 3 x maxHz
+// on both sides; from the centre outwards, bins more than 3 dB above it are
+// replaced until the first one that is not (at most maxHz each way), so a
+// signal elsewhere is never touched.
+void Radio::flattenCentre(std::vector<float>& db, double binHz, double maxHz) {
+    const std::size_t n = db.size();
+    if (n < 16 || !(binHz > 0)) return;
+    const std::size_t c = n / 2;
+    std::size_t w = static_cast<std::size_t>(maxHz / binHz);
+    w = std::max<std::size_t>(2, std::min(w, n / 8));
+    std::vector<float> around;
+    for (std::size_t i = w; i <= 3 * w && i < c; ++i) {
+        around.push_back(db[c - i]);
+        if (c + i < n) around.push_back(db[c + i]);
+    }
+    if (around.empty()) return;
+    std::nth_element(around.begin(), around.begin() + static_cast<long>(around.size() / 2), around.end());
+    const float floorDb = around[around.size() / 2];
+    if (db[c] <= floorDb + 3) return;  // no spike now
+    db[c] = floorDb;
+    for (std::size_t i = 1; i <= w; ++i) {
+        bool any = false;
+        if (c >= i && db[c - i] > floorDb + 3) {
+            db[c - i] = floorDb;
+            any = true;
+        }
+        if (c + i < n && db[c + i] > floorDb + 3) {
+            db[c + i] = floorDb;
+            any = true;
+        }
+        if (!any) break;
+    }
+}
+
 bool Radio::switchSource(std::unique_ptr<Source> next, std::string& error) {
     if (!next) {
         error = "no receiver";
@@ -285,6 +335,7 @@ void Radio::stop() {
     jobReady_.notify_all();
     if (decoderThread_.joinable()) decoderThread_.join();
     stopRecording();
+    stopBasebandRecording();
     if (source_) source_->stop();
     if (audio_) audio_->close();
 }
@@ -324,6 +375,9 @@ void Radio::applyReceiver() {
     c.deemphasisUs = settings_.deemphasisUs;
     c.squelchDb = settings_.squelchDb;
     c.volume = settings_.muted ? 0 : settings_.volume;
+    c.rds = settings_.rds;
+    c.audioHighPass = settings_.audioHighPass;
+    c.audioLowPass = settings_.audioLowPass;
     applyFilters(settings_, c);
     receiver_->configure(c);
     receiverDirty_ = false;
@@ -391,6 +445,66 @@ void Radio::setBiasTee(bool on) {
     source_->setBiasTee(on);
 }
 
+bool Radio::setSampleRate(double hz) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!(hz > 0) || !source_->setSampleRate(hz)) return false;
+    // The dial a quarter span above the centre again, at the new rate.
+    if (source_->tunable()) {
+        center_ = settings_.frequency - source_->sampleRate() / 4;
+        if (center_ <= 0) center_ = settings_.frequency + source_->sampleRate() / 4;
+        source_->setCenterFrequency(center_);
+        center_ = source_->centerFrequency();
+    }
+    receiverDirty_ = true;
+    return true;
+}
+
+void Radio::setDirectSampling(int mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.directSampling = std::max(0, std::min(2, mode));
+    source_->setDirectSampling(settings_.directSampling);
+}
+
+void Radio::setOffsetTuning(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.offsetTuning = on;
+    source_->setOffsetTuning(on);
+}
+
+void Radio::setRtlAgc(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.rtlAgc = on;
+    source_->setRtlAgc(on);
+}
+
+void Radio::setIqCorrection(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.iqCorrection = on;
+}
+
+void Radio::setInvertIq(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.invertIq = on;
+}
+
+void Radio::setRds(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.rds = on;
+    receiverDirty_ = true;
+}
+
+void Radio::setAudioHighPass(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.audioHighPass = on;
+    receiverDirty_ = true;
+}
+
+void Radio::setAudioLowPass(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.audioLowPass = on;
+    receiverDirty_ = true;
+}
+
 void Radio::setFftSize(int n) {
     std::lock_guard<std::mutex> lock(mutex_);
     settings_.fftSize = n;
@@ -425,6 +539,8 @@ std::string Radio::audioName() const { return audio_->name(); }
 std::vector<double> Radio::gains() const { return source_->gains(); }
 
 std::string Radio::sourceId() const { return source_->deviceId(); }
+
+double Radio::maxFrequency() const { return source_->maxFrequency(); }
 bool Radio::tunable() const { return source_->tunable(); }
 
 // ----------------------------------------------------------------- decoders --
@@ -605,6 +721,42 @@ bool Radio::startRecording(const std::string& path, std::string& error, bool num
     wavFrames_ = 0;
     wavHeader(wav_, audio_->rate(), 0);  // sizes fixed when it ends
     return true;
+}
+
+bool Radio::startBasebandRecording(const std::string& path, std::string& error, bool numbered, std::string* used) {
+    if (basebandRecording()) return true;
+    std::string name = path;
+    std::FILE* f = numbered ? createNumberedFile(path, ".cu8", name) : openForWriting(path);
+    if (!f) {
+        error = "cannot create " + name + ": " + std::strerror(errno);
+        return false;
+    }
+    if (used) *used = name;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (iqRec_) {
+        std::fclose(f);
+        return true;
+    }
+    iqRec_ = f;
+    iqRecBytes_ = 0;
+    iqRecRate_ = source_->sampleRate();
+    return true;
+}
+
+void Radio::stopBasebandRecording() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (iqRec_) std::fclose(iqRec_);
+    iqRec_ = 0;
+}
+
+bool Radio::basebandRecording() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return iqRec_ != 0;
+}
+
+double Radio::basebandSeconds() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return iqRecRate_ > 0 ? static_cast<double>(iqRecBytes_) / (2 * iqRecRate_) : 0;
 }
 
 void Radio::stopRecording() {
@@ -820,6 +972,7 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
         return;
     }
     const size_t chunk = std::max<size_t>(2, static_cast<size_t>(rate * 2 * 0.02));  // 20 ms of bytes (never 0)
+    dsp::DcBlocker dc(rate);  // (the history is raw bytes: its DC offset too)
     typedef std::chrono::steady_clock Clock;
     Clock::time_point begin = Clock::now();
     for (size_t at = 0; at < bytes.size() && !replayStop_; at += chunk) {
@@ -838,6 +991,7 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
         const size_t n = std::min(chunk, bytes.size() - at) & ~static_cast<size_t>(1);
         if (n == 0) break;
         dsp::convertU8(&bytes[at], n, iq);
+        if (!iq.empty()) dc.process(&iq[0], iq.size(), center);
         sound.clear();
         if (!iq.empty()) rx.process(&iq[0], iq.size(), sound);
         if (!sound.empty()) {
@@ -1090,16 +1244,37 @@ void Radio::loopOnce() {
     double windowSamples = 0;
     Clock::time_point t0 = Clock::now();
     unsigned rails = 0, railsTotal = 0;
+    // The receiver's DC offset (a spike at the centre of the span, strongest
+    // on zero-IF tuners: the E4000, the HackRF), removed from the IQ before
+    // everything else sees it, as dsp::DcBlocker's contract asks.
+    dsp::DcBlocker dc;
+    double dcRate = 0;
 
     while (running_) {
         double arrived = 0;
         if (!source_->queue().pop(block, 50, &arrived) || block.size() < 2) continue;
+        {
+            // Baseband recording: the bytes as they came; a write error (a
+            // full disk) ends it rather than leaving a hole.
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (iqRec_) {
+                if (std::fwrite(&block[0], 1, block.size(), iqRec_) == block.size()) {
+                    iqRecBytes_ += block.size();
+                } else {
+                    std::fclose(iqRec_);
+                    iqRec_ = 0;
+                }
+            }
+        }
         lastBlockAt_ = steadySeconds();
         Clock::time_point begin = Clock::now();
         double center;  // this block's centre (center_ is written by the interface thread)
+        bool iqCorrection = true, invertIq = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             center = center_;
+            iqCorrection = settings_.iqCorrection;
+            invertIq = settings_.invertIq;
             if (receiverDirty_) applyReceiver();
             if (fftDirty_) {
                 spectrum_.setSize(settings_.fftSize);
@@ -1116,6 +1291,16 @@ void Radio::loopOnce() {
             if (block[i] < 2 || block[i] > 253) ++rails;
         }
         dsp::convertU8(&block[0], block.size(), iq);  // count = bytes
+        if (source_->sampleRate() != dcRate) {
+            dcRate = source_->sampleRate();
+            dc.setSampleRate(dcRate > 0 ? dcRate : 2048000);
+            dc.reset();
+        }
+        // Invert IQ: I and Q swapped (a mirrored spectrum put right); IQ
+        // correction: the DC offset removed (both from the Settings panel).
+        if (invertIq)
+            for (std::size_t k = 0; k < iq.size(); ++k) iq[k] = dsp::Complex(iq[k].imag(), iq[k].real());
+        if (!iq.empty() && iqCorrection) dc.process(&iq[0], iq.size(), center);
         {
             // AUTO (while listening) and the Signal Monitor see every block.
             std::lock_guard<std::mutex> al(analysisMutex_);
@@ -1205,6 +1390,8 @@ void Radio::loopOnce() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (frame) {
             snap_.spectrum = spectrum_.powerDb();
+            if (hideCentre_ && !snap_.spectrum.empty())
+                flattenCentre(snap_.spectrum, rate / static_cast<double>(snap_.spectrum.size()));
             ++snap_.spectrumSerial;
         }
         snap_.centerHz = center_;

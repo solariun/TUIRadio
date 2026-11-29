@@ -110,6 +110,8 @@ const char* modeName(Mode mode) {
         case Mode::USB: return "USB";
         case Mode::LSB: return "LSB";
         case Mode::CW: return "CW";
+        case Mode::DSB: return "DSB";
+        case Mode::RAW: return "RAW";
     }
     return "?";
 }
@@ -124,6 +126,8 @@ bool parseMode(const std::string& name, Mode& mode) {
     else if (s == "USB") mode = Mode::USB;
     else if (s == "LSB") mode = Mode::LSB;
     else if (s == "CW") mode = Mode::CW;
+    else if (s == "DSB") mode = Mode::DSB;
+    else if (s == "RAW" || s == "IQ") mode = Mode::RAW;
     else return false;
     return true;
 }
@@ -137,13 +141,15 @@ double defaultBandwidth(Mode mode) {
         case Mode::USB: return 2800;
         case Mode::LSB: return 2800;
         case Mode::CW: return 500;
+        case Mode::DSB: return 6000;
+        case Mode::RAW: return 40000;
     }
     return 10000;
 }
 
 ReceiverConfig::ReceiverConfig()
     : sampleRate(2048000), offsetHz(0), mode(Mode::WFM), bandwidthHz(0), stereo(true), deemphasisUs(50),
-      squelchDb(-200), cwPitchHz(700), agc(true), volume(1), noiseBlanker(false), noiseBlankerThresholdDb(0),
+      squelchDb(-200), cwPitchHz(700), agc(true), volume(1), rds(true), audioHighPass(false), audioLowPass(true), noiseBlanker(false), noiseBlankerThresholdDb(0),
       noiseReduction(false), noiseReductionLevel(2), humFilterHz(0), autoNotch(false), smartNotch(false),
       voiceCleaner(false), voiceCleanerMix(0.75), limiter(false), retuneMuteSeconds(0) {}
 
@@ -376,7 +382,7 @@ inline double clampd(double v, double lo, double hi) { return v < lo ? lo : (v >
 // sound, only in the voice modes; the noise blanker and the hum filter,
 // which only remove impulses and mains hum, also in CW (and the data modes,
 // which the application runs on USB here).
-inline bool voiceMode(Mode m) { return m == Mode::AM || m == Mode::SAM || m == Mode::USB || m == Mode::LSB; }
+inline bool voiceMode(Mode m) { return m == Mode::AM || m == Mode::SAM || m == Mode::USB || m == Mode::LSB || m == Mode::DSB; }
 inline bool cleanMode(Mode m) { return voiceMode(m) || m == Mode::CW; }
 
 }  // namespace
@@ -411,6 +417,7 @@ struct Receiver::Impl {
     SamDemod sam;
     Agc agc;
     BiquadCascade ssbHp;
+    BiquadCascade audioHpL, audioHpR;  // the 300 Hz audio high-pass (cfg.audioHighPass)
     float fmGain, prevRe, prevIm;
     float amCarrier;
     float stereoBlend;
@@ -443,6 +450,8 @@ struct Receiver::Impl {
             case Mode::USB:
             case Mode::LSB: return clampd(b, 500, 6000);
             case Mode::CW: return clampd(b, 50, 3000);
+            case Mode::DSB: return clampd(b, 1000, std::min(20000.0, 0.6 * r1));
+            case Mode::RAW: return clampd(b, 1000, std::min(0.8 * audioRate, 0.6 * r1));
         }
         return b;
     }
@@ -483,7 +492,9 @@ struct Receiver::Impl {
             }
             stereoBlend = 0;
             setupDeemphasis();
-            const double pass = 15000, stop = std::max(pass + 1000, std::min(rateA, double(audioRate)) - pass);
+            // The 15 kHz audio low-pass (cfg.audioLowPass); off: the audio width.
+            const double pass = cfg.audioLowPass ? 15000 : 0.42 * std::min(rateA, double(audioRate));
+            const double stop = std::max(pass + 1000, std::min(rateA, double(audioRate)) - pass);
             resampler.setup(rateA, audioRate, pass, stop);
             noise.setup(rate1, bw / 2 + tw, 0.9 * stage1Pass, bw);
         } else {
@@ -538,6 +549,8 @@ struct Receiver::Impl {
                 case Mode::SAM: pass = bw / 2; break;
                 case Mode::USB:
                 case Mode::LSB: pass = bw; break;
+                case Mode::DSB:
+                case Mode::RAW: pass = bw / 2; break;
                 default: pass = pitch + bw / 2; break;  // CW
             }
             pass = std::min(pass, 0.4 * std::min(rateA, double(audioRate)));
@@ -554,6 +567,8 @@ struct Receiver::Impl {
             bfoPhase = 0;
             noise.setup(rate1, edge, 0.9 * stage1Pass, mode == Mode::USB || mode == Mode::LSB ? bw - kSsbLowEdge : bw);
         }
+        audioHpL.configureHighPass(300, audioRate);
+        audioHpR.configureHighPass(300, audioRate);
         prevRe = 1;
         prevIm = 0;
         chanPow = -1;
@@ -824,7 +839,7 @@ struct Receiver::Impl {
             ensureSize(diff, nc);
             discriminate(dr, di, nc, &mpx[0]);
             trackCarrier(&mpx[0], nc, rate2);
-            rdsDec.process(&mpx[0], nc, rate1);
+            if (cfg.rds) rdsDec.process(&mpx[0], nc, rate1);
             pll.process(&mpx[0], &diff[0], nc);
             pilot = pll.locked;
             const std::size_t m = wfmAudio.maxOutput(nc);
@@ -886,6 +901,22 @@ struct Receiver::Impl {
                     if (cfg.agc) agc.process(out, nc);
                     else for (std::size_t i = 0; i < nc; ++i) out[i] *= kManualGain;
                     break;
+                case Mode::DSB:
+                    // Both sidebands around the carrier: the real part (a
+                    // product detector at the dial).
+                    for (std::size_t i = 0; i < nc; ++i) out[i] = dr[i];
+                    if (cfg.agc) agc.process(out, nc);
+                    else for (std::size_t i = 0; i < nc; ++i) out[i] *= kManualGain;
+                    break;
+                case Mode::RAW:
+                    // The channel as it is: I left, Q right.
+                    ensureSize(e1, nc);
+                    for (std::size_t i = 0; i < nc; ++i) {
+                        out[i] = dr[i] * kManualGain;
+                        e1[i] = di[i] * kManualGain;
+                    }
+                    twoCh = true;
+                    break;
                 case Mode::CW: {
                     // BFO: shift the carrier up to the pitch, take the real part.
                     const float* tab = sinTable();
@@ -923,6 +954,10 @@ struct Receiver::Impl {
         //     them, as in the JS.
         if (no) {
             if (!twoCh) audioFilters(&o0[0], no);
+            if (cfg.audioHighPass && mode != Mode::RAW) {
+                audioHpL.process(&o0[0], no);
+                if (twoCh) audioHpR.process(&o1[0], no);
+            }
             if (lim && lim->gating()) lim->gate(&o0[0], twoCh ? &o1[0] : 0, no);
             const double v = clampd(cfg.volume, 0, 2);
             if (cfg.limiter && v > 0) {
@@ -985,7 +1020,12 @@ void Receiver::configure(const ReceiverConfig& cIn) {
     if (!s.built) return;  // first process() builds everything
     const bool rebuild = c.sampleRate != old.sampleRate || c.mode != old.mode ||
                          s.effectiveBandwidth() != s.bw ||
-                         (c.mode == Mode::CW && c.cwPitchHz != old.cwPitchHz);
+                         (c.mode == Mode::CW && c.cwPitchHz != old.cwPitchHz) ||
+                         (c.mode == Mode::WFM && c.audioLowPass != old.audioLowPass);
+    if (!c.rds && old.rds) {
+        std::lock_guard<std::mutex> lock(s.rdsMutex);
+        s.rdsSnap = RdsInfo();
+    }
     if (rebuild) {
         s.build();
         return;

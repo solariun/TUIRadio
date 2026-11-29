@@ -90,6 +90,21 @@ public:
 
     std::uint8_t reg(std::uint8_t r) { return tuner.count(r) ? tuner[r] : 0; }
     std::uint8_t demodReg(int page, int address) { return demod[(page << 16) | address]; }
+    // The RTL2832U's digital IF (page 1 regs 0x19-0x1b, 22-bit two's
+    // complement of -IF * 2^22 / 28.8 MHz), in Hz.
+    double ifHz() {
+        std::int32_t m = ((demodReg(1, 0x19) & 0x3f) << 16) | (demodReg(1, 0x1a) << 8) | demodReg(1, 0x1b);
+        if (m & 0x200000) m -= 0x400000;
+        return -static_cast<double>(m) * 28.8e6 / 4194304.0;
+    }
+    // The E4000's oscillator from its PLL registers (Hz).
+    double loHz() {
+        static const int kR[] = {2, 4, 6, 8};
+        static const int kR3[] = {0, 8, 12, 16, 24, 32, 40, 48};
+        const int s7 = reg(0x0d);
+        const int r = s7 & 0x08 ? kR3[s7 & 7] : kR[s7 & 3];
+        return 28.8e6 * (reg(0x09) + (reg(0x0a) | (reg(0x0b) << 8)) / 65536.0) / (r ? r : 2);
+    }
 
 private:
     std::uint8_t readTuner(std::uint8_t r) {
@@ -177,13 +192,16 @@ void testStick() {
           "RtlSdr: the E4000's range, 52 MHz to 2.2 GHz");
 
     check(sdr.setSampleRate(2048000), "RtlSdr: 2.048 MS/s");
-    check((fake->reg(0x10) >> 4) == 15 && (fake->reg(0x11) >> 4) == 13 && (fake->reg(0x12) & 0x1f) == 31 &&
+    check(sdr.offsetTuning(), "E4000: offset tuning on by default");
+    check((fake->reg(0x10) >> 4) == 11 && (fake->reg(0x11) >> 4) == 11 && (fake->reg(0x12) & 0x1f) == 12 &&
               (fake->reg(0x12) & 0x20) == 0,
-          "E4000 bandwidth: mixer 1.9, RC 1.8, channel 2.15 MHz filters for 2.048 MS/s");
+          "E4000 bandwidth with offset tuning: the filters at twice the offset (3.48 MHz: mixer, RC and channel 3.4 MHz)");
+    check(std::fabs(fake->ifHz() - 1740800) < 10, "offset tuning: the RTL2832U's IF is the offset, 0.85 x 2.048 MS/s = 1.7408 MHz");
 
     check(sdr.setCenterFrequency(100000000) && sdr.pllLocked(), "RtlSdr: 100 MHz tuned, PLL locked");
-    check(fake->reg(0x09) == 111 && fake->reg(0x0d) == 0x0d && fake->reg(0x78) == 3 && ((fake->reg(0x07) >> 1) & 3) == 0,
-          "E4000 at 100 MHz: Z 111, R 32 three-phase, VHF2 band, bias 3");
+    check(std::fabs(fake->loHz() - (100e6 - 1740800)) < 500 && fake->reg(0x0d) == 0x0d && fake->reg(0x78) == 3 &&
+              ((fake->reg(0x07) >> 1) & 3) == 0,
+          "E4000 at 100 MHz: the oscillator 1.7408 MHz below (the DC spike out of the band), R 32, VHF2, bias 3");
     check(sdr.setCenterFrequency(1500000000u) && sdr.pllLocked(), "RtlSdr: 1.5 GHz tuned");
     check(((fake->reg(0x07) >> 1) & 3) == 3 && fake->reg(0x78) == 0 && (fake->reg(0x10) & 0x0f) == 6,
           "E4000 at 1.5 GHz: L band, bias 0, RF filter 6 (1490 MHz)");
@@ -206,10 +224,21 @@ void testStick() {
     check(sdr.setCenterFrequency(10000000) && fake->demodReg(0, 0x06) == 0x90 && (fake->reg(0x00) & 0x02) == 0,
           "E4000: 10 MHz goes to direct sampling, the tuner in standby");
     check(sdr.setCenterFrequency(100000000) && fake->demodReg(1, 0x15) == 0x00 && fake->demodReg(1, 0xb1) == 0x1b &&
-              fake->demodReg(1, 0x19) == 0 && (fake->reg(0x00) & 0x02) != 0,
-          "E4000: back at 100 MHz, zero IF again, not inverted, tuner awake");
-    check(sdr.setFrequencyCorrection(25) && sdr.setCenterFrequency(100000000) && fake->reg(0x09) == 111,
+              std::fabs(fake->ifHz() - 1740800) < 10 && (fake->reg(0x00) & 0x02) != 0,
+          "E4000: back at 100 MHz, the offset IF again, not inverted, tuner awake");
+    check(sdr.setFrequencyCorrection(25) && sdr.setCenterFrequency(100000000) &&
+              std::fabs(fake->loHz() * 28800720.0 / 28.8e6 - (100e6 - 1740800)) < 600,
           "RtlSdr: a ppm correction re-tunes the E4000 from the corrected crystal");
+    // Offset tuning off: zero IF, the oscillator on the frequency (librtlsdr without offset tuning).
+    sdr.setFrequencyCorrection(0);
+    check(sdr.setOffsetTuning(false) && !sdr.offsetTuning() && std::fabs(fake->ifHz()) < 10 && fake->reg(0x09) == 111 &&
+              std::fabs(fake->loHz() - 100e6) < 500,
+          "offset tuning off: IF 0 and the oscillator on 100 MHz (Z 111)");
+    check((fake->reg(0x12) & 0x1f) == 31, "offset tuning off: the filters back to the rate (channel 2.15 MHz)");
+    check(sdr.setOffsetTuning(true) && std::fabs(fake->ifHz() - 1740800) < 10, "and on again");
+    check(sdr.setSampleRate(2400000) && std::fabs(fake->ifHz() - 2040000) < 10 &&
+              std::fabs(fake->loHz() - (100e6 - 2040000)) < 500,
+          "a new rate moves the offset (2.4 MS/s: 2.04 MHz) and re-tunes");
     sdr.close();
 }
 

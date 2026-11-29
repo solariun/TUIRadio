@@ -15,6 +15,7 @@
 #   make libs            only the libraries
 #   make examples        bin/example-* (small programs using one or two libraries)
 #   make tools           bin/rtl-probe, bin/hackrf-probe
+#   make screenshots     docs/img/*.png, the README's pictures (demo band, offscreen)
 #   make test            build and run every test
 #   make install         libraries + headers into $(PREFIX) (default /usr/local)
 #   make check-static    show what bin/tuiradio links against
@@ -71,7 +72,7 @@ LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS
 TESTS    := $(patsubst tests/%.cpp,bin/%,$(wildcard tests/test_*.cpp))
 EXAMPLES := $(patsubst examples/%.cpp,bin/example-%,$(wildcard examples/*.cpp))
 
-.PHONY: all libs examples tools test install clean check-static check-no-render
+.PHONY: all libs examples tools test install clean check-static check-no-render screenshots
 
 all: bin/tuiradio
 
@@ -124,6 +125,15 @@ bin/test_security_app: build/tests/test_security_app.o $(filter-out build/src/ap
 bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+# The README's pictures: the real interface offscreen on the demo band.
+bin/screenshots: build/tools/screenshots.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+screenshots: bin/screenshots
+	@mkdir -p docs/img
+	bin/screenshots docs/img
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.

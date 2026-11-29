@@ -434,6 +434,80 @@ void testSideband() {
     }
 }
 
+void testNewModes() {
+    std::printf("\n== DSB, RAW, audio high-pass, RDS switch\n");
+    const double rate = 2048000, offset = 250000;
+    auto run = [&](const ReceiverConfig& c, const std::vector<Complex>& x) {
+        Receiver r(48000);
+        r.configure(c);
+        std::vector<float> a;
+        for (std::size_t i = 0; i < x.size(); i += 32768) r.process(&x[i], std::min<std::size_t>(32768, x.size() - i), a);
+        return a;
+    };
+    // DSB: a 1 kHz tone on both sides of a suppressed carrier at the dial.
+    std::vector<Complex> dsb(static_cast<std::size_t>(rate));
+    for (std::size_t i = 0; i < dsb.size(); ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double m = 0.1 * std::cos(2 * kPi * 1000 * t);  // the message
+        dsb[i] = Complex(static_cast<float>(m * std::cos(2 * kPi * offset * t)), static_cast<float>(m * std::sin(2 * kPi * offset * t)));
+    }
+    std::vector<float> a = channelOf(run(makeConfig(rate, offset, Mode::DSB), dsb), 0, 24000, 16384);
+    check(std::fabs(peakFrequency(a, 48000) - 1000) < 2 && rms(a) > 0.01, fmt("DSB hears the 1 kHz message (%.1f Hz)", peakFrequency(a, 48000)));
+    // RAW: a tone 1 kHz above the dial: I and Q, 90 degrees apart.
+    std::vector<Complex> tone(static_cast<std::size_t>(rate));
+    for (std::size_t i = 0; i < tone.size(); ++i) {
+        const double ph = 2 * kPi * (offset + 1000) * static_cast<double>(i) / rate;
+        tone[i] = Complex(static_cast<float>(0.1 * std::cos(ph)), static_cast<float>(0.1 * std::sin(ph)));
+    }
+    std::vector<float> raw = run(makeConfig(rate, offset, Mode::RAW), tone);
+    std::vector<float> L = channelOf(raw, 0, 24000, 16384), R = channelOf(raw, 1, 24000, 16384);
+    double cross = 0, ll = 0, rr = 0;
+    for (std::size_t i = 0; i < L.size(); ++i) {
+        cross += L[i] * R[i];
+        ll += L[i] * L[i];
+        rr += R[i] * R[i];
+    }
+    const double corr = cross / std::sqrt(ll * rr + 1e-30);
+    check(std::fabs(peakFrequency(L, 48000) - 1000) < 2 && std::fabs(peakFrequency(R, 48000) - 1000) < 2 && std::fabs(corr) < 0.1 &&
+              std::fabs(10 * std::log10(ll / (rr + 1e-30))) < 1,
+          fmt("RAW gives I left and Q right: 1 kHz on both, in quadrature (correlation %.3f)", corr));
+    // The 300 Hz audio high-pass: 100 Hz removed, 1 kHz kept (USB tones).
+    std::vector<Complex> two(static_cast<std::size_t>(rate));
+    for (std::size_t i = 0; i < two.size(); ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double p1 = 2 * kPi * (offset + 200) * t, p2 = 2 * kPi * (offset + 1000) * t;
+        two[i] = Complex(static_cast<float>(0.002 * (std::cos(p1) + std::cos(p2))), static_cast<float>(0.002 * (std::sin(p1) + std::sin(p2))));  // (low: no clipping)
+    }
+    ReceiverConfig hp = makeConfig(rate, offset, Mode::USB);
+    hp.agc = false;
+    std::vector<float> plain = channelOf(run(hp, two), 0, 24000, 16384);
+    hp.audioHighPass = true;
+    std::vector<float> cut = channelOf(run(hp, two), 0, 24000, 16384);
+    const double lowDrop = 10 * std::log10(powerAt(plain, 48000, 200) / (powerAt(cut, 48000, 200) + 1e-20));
+    const double keep = 10 * std::log10(powerAt(plain, 48000, 1000) / (powerAt(cut, 48000, 1000) + 1e-20));
+    check(lowDrop > 20 && std::fabs(keep) < 1, fmt("audio high-pass: 200 Hz down %.1f dB, 1 kHz changed %.2f dB", lowDrop, keep));
+    // The RDS switch, on the demo band's first FM station (5 s, as the FM test).
+    DemoSource demo(rate, 100e6);
+    ReceiverConfig w = makeConfig(rate, demo.stations()[0].offsetHz, Mode::WFM);
+    Receiver on(48000), off(48000);
+    w.rds = true;
+    on.configure(w);
+    w.rds = false;
+    off.configure(w);
+    std::vector<std::uint8_t> bytes;
+    std::vector<Complex> blk;
+    std::vector<float> a1, a2;
+    for (int k = 0; k < 250; ++k) {
+        demo.generate(40960, bytes);
+        convertU8(&bytes[0], bytes.size(), blk);
+        on.process(&blk[0], blk.size(), a1);
+        off.process(&blk[0], blk.size(), a2);
+        a1.clear();
+        a2.clear();
+    }
+    check(on.rds().groups > 0 && off.rds().groups == 0, fmt("RDS switch: %.0f groups with it on, %.0f with it off", static_cast<double>(on.rds().groups), static_cast<double>(off.rds().groups)));
+}
+
 void testPerformance() {
     std::printf("\n== Performance (input MS/s processed per CPU second; %% of one core at 2.4 MS/s)\n");
     const double rate = 2400000;
@@ -500,6 +574,7 @@ int main() {
     testFmBand();
     testHfBand();
     testSideband();
+    testNewModes();
     testPerformance();
     std::printf("\n%d checks, %d failed: %s\n", g_checks, g_failures, g_failures ? "FAIL" : "ALL PASS");
     return g_failures ? 1 : 0;

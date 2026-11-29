@@ -1,0 +1,139 @@
+// ============================================================================
+//  TUIRadio - a terminal software-defined radio receiver, in C++11.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+// ----------------------------------------------------------------------------
+//  File:   tools/screenshots.cpp
+//  Layer:  Developer tool (not part of the receiver)
+//
+//  What this file does
+//  -------------------
+//  Makes the README's pictures: runs the real interface offscreen on the
+//  demo band (no hardware, no terminal) through Graphicx's TestScreen,
+//  and saves what it draws as PNG files (Graphicx's screenshot()):
+//
+//      main.png          the whole screen, FM with RDS, at 160 x 50
+//      controlbar.png    the header, toolbar and control bar
+//      settings.png      the Settings panel (Source and Radio sections)
+//      device-menu.png   the Device menu open
+//      radio-menu.png    the Radio menu open
+//      rtty.png          the RTTY decoder printing text
+//      dab.png           the DAB decoder's station list
+//      narrow.png        an 80 x 30 window (the bar on two rows)
+//
+//    make screenshots          (writes docs/img/*.png)
+//    bin/screenshots DIR       (anywhere)
+//
+//  How it fits in
+//  --------------
+//  The same setup as tests/test_ui_layout.cpp: Options, Store (in a
+//  temporary directory), Radio on the demo source, Ui, TestScreen.  The
+//  pictures change only when the interface does, so they are kept in git.
+// ============================================================================
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <unistd.h>
+
+#include <graphicx/actions.h>
+#include <graphicx/export.h>
+#include <graphicx/png.h>
+#include <graphicx/testing.h>
+
+#include "app/Options.h"
+#include "app/Radio.h"
+#include "app/Source.h"
+#include "app/Store.h"
+#include "app/Ui.h"
+#include "audio/AudioOutput.h"
+
+namespace {
+
+std::string g_dir;
+int g_saved = 0, g_failed = 0;
+
+void run(app::Ui& ui, gfx::ui::TestScreen& screen, double seconds) {
+    const int frames = static_cast<int>(seconds * 30);
+    for (int i = 0; i < frames; ++i) {
+        ui.tick();
+        screen.advance(1.0 / 30);
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+    }
+}
+
+// Saves the cells (x, y, w, h) of the last frame as DIR/name.png.
+void shot(app::Ui& ui, const std::string& name, int x, int y, int w, int h) {
+    gfx::ui::ScreenshotOptions big;
+    big.cellWidth = 12;   // (a 5x7 font at 2 x 3: sharp on a README)
+    big.cellHeight = 24;
+    const gfx::Image img = gfx::ui::screenshot(ui.app().surface(), gfx::rect(x, y, w, h), big);
+    std::string error;
+    const std::string path = g_dir + "/" + name + ".png";
+    if (gfx::savePng(path, img, error)) {
+        std::printf("saved %s (%dx%d)\n", path.c_str(), img.width(), img.height());
+        ++g_saved;
+    } else {
+        std::printf("FAILED %s: %s\n", path.c_str(), error.c_str());
+        ++g_failed;
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    g_dir = argc > 1 ? argv[1] : "docs/img";
+    char config[] = "/tmp/tuiradio-shots-XXXXXX";
+    if (!mkdtemp(config)) return 1;
+    setenv("TUIRADIO_CONFIG", config, 1);
+
+    const char* args[] = {"tuiradio", "--demo", "--no-audio", "-f", "100.3"};
+    app::Options o;
+    std::string err = app::parse(5, const_cast<char**>(args), o);
+    app::Store store;
+    store.load(err);
+    app::Radio radio(app::makeDemoSource(o.sampleRate, o.radio.frequency), audio::AudioOutput::createNull());
+    if (!radio.start(o.radio, err)) {
+        std::printf("radio: %s\n", err.c_str());
+        return 1;
+    }
+    {
+        app::Ui ui(radio, o, store);
+        gfx::ui::TestScreen screen(ui.app(), 160, 50);
+        run(ui, screen, 1.0);
+        screen.key(gfx::terminal::KeyEscape);  // (the first-run welcome)
+        run(ui, screen, 5.0);                  // RDS, the waterfall fills
+        shot(ui, "main", 0, 0, 160, 50);
+        shot(ui, "controlbar", 0, 0, 160, 7);
+        shot(ui, "settings", 119, 19, 41, 29);
+
+        screen.clickText("Device \xE2\x96\xBE");
+        run(ui, screen, 0.2);
+        shot(ui, "device-menu", 0, 2, 64, 9);
+        screen.key(gfx::terminal::KeyEscape);
+        screen.clickText("Radio \xE2\x96\xBE");
+        run(ui, screen, 0.2);
+        shot(ui, "radio-menu", 30, 2, 50, 17);
+        screen.key(gfx::terminal::KeyEscape);
+
+        radio.tune(7312500);
+        ui.app().trigger("decoder.RTTY");
+        run(ui, screen, 12);
+        shot(ui, "rtty", 0, 0, 160, 50);
+
+        screen.resize(80, 30);
+        run(ui, screen, 1.0);
+        shot(ui, "narrow", 0, 0, 80, 30);
+
+        screen.resize(160, 50);
+        ui.app().trigger("decoder.off");
+        radio.tune(223.936e6);
+        ui.app().trigger("decoder.DAB");
+        run(ui, screen, 9);
+        shot(ui, "dab", 0, 0, 160, 50);
+        ui.app().trigger("decoder.off");
+    }
+    radio.stop();
+    std::printf("%d pictures, %d failed\n", g_saved, g_failed);
+    return g_failed ? 1 : 0;
+}

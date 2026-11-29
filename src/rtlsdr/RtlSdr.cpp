@@ -123,6 +123,7 @@ struct RtlSdr::Impl {
     int directSamplingMethod;      // what the user chose (0 off, 1 I, 2 Q)
     int directSampling;            // what is engaged right now
     bool biasTee;
+    bool rtlAgc;                   // the RTL2832U's digital AGC (off by default)
     bool streaming;
 
     Impl()
@@ -135,12 +136,13 @@ struct RtlSdr::Impl {
           directSamplingMethod(0),
           directSampling(0),
           biasTee(false),
+          rtlAgc(false),
           streaming(false) {}
 
     // setGain() in rtl2832u.ts.
     void applyGain() {
         if (directSampling != 0) {
-            rtl->enableRtlAgc(autoGain);
+            rtl->enableRtlAgc(autoGain || rtlAgc);
         } else {
             rtl->openI2C();
             if (autoGain) {
@@ -162,12 +164,12 @@ struct RtlSdr::Impl {
         if (method != 0) {
             if (tunerWasOn) tuner->close();
             rtl->enterDirectSampling(method);
-            rtl->enableRtlAgc(autoGain);
+            rtl->enableRtlAgc(autoGain || rtlAgc);
         } else {
             tuner->open();
             rtl->setIfFrequency(tuner->intermediateFrequency(), ppm);  // (0 for a zero-IF tuner)
             rtl->leaveDirectSampling(tuner->invertedSpectrum());
-            rtl->enableRtlAgc(false);
+            rtl->enableRtlAgc(rtlAgc);
             applyGain();
         }
     }
@@ -196,10 +198,20 @@ struct RtlSdr::Impl {
         if (requestedRate != 0) realRate = rtl->setSampleRate(requestedRate, ppm);
     }
 
+    // The IF and the frequency again: with offset tuning both depend on the
+    // rate (no-op for a low-IF tuner beyond setting the same IF).
+    void applyTuning() {
+        if (directSampling != 0) return;
+        rtl->setIfFrequency(tuner->intermediateFrequency(), ppm);
+        if (centerFrequency != 0) tune(centerFrequency);
+    }
+
     // The tuner's analogue filters follow the sample rate (librtlsdr's
     // set_bw on every rate change; a no-op for the R82xx).
     void applyBandwidth() {
-        if (directSampling != 0 || realRate == 0) return;
+        if (realRate == 0) return;
+        tuner->setSampleRate(realRate);  // (the offset of offset tuning follows the rate)
+        if (directSampling != 0) return;
         rtl->openI2C();
         try {
             tuner->setBandwidth(realRate);
@@ -303,6 +315,7 @@ void RtlSdr::close() {
     impl_->directSamplingMethod = fresh.directSamplingMethod;
     impl_->directSampling = fresh.directSampling;
     impl_->biasTee = fresh.biasTee;
+    impl_->rtlAgc = fresh.rtlAgc;
     impl_->streaming = fresh.streaming;
 }
 
@@ -327,6 +340,7 @@ bool RtlSdr::setSampleRate(std::uint32_t hz) {
         impl_->requestedRate = hz;
         impl_->realRate = impl_->rtl->setSampleRate(hz, impl_->ppm);
         impl_->applyBandwidth();
+        impl_->applyTuning();
     } catch (const std::exception& e) {
         error_ = e.what();
         return false;
@@ -386,6 +400,46 @@ std::uint64_t RtlSdr::minimumFrequency() const {
     // Direct sampling (when chosen) reaches below the tuner.
     return impl_->directSamplingMethod != 0 ? 0 : impl_->tuner->minimumFrequency();
 }
+
+bool RtlSdr::setOffsetTuning(bool on) {
+    if (!isOpen()) {
+        error_ = "RTL-SDR not open";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    try {
+        if (!impl_->tuner->setOffsetTuning(on)) {
+            error_ = "Offset tuning is for zero-IF tuners (the E4000); this tuner has a low IF already";
+            return false;
+        }
+        impl_->applyBandwidth();
+        impl_->applyTuning();
+    } catch (const std::exception& e) {
+        error_ = e.what();
+        return false;
+    }
+    return true;
+}
+
+bool RtlSdr::setRtlAgc(bool on) {
+    if (!isOpen()) {
+        error_ = "RTL-SDR not open";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    try {
+        impl_->rtlAgc = on;
+        impl_->rtl->enableRtlAgc(impl_->directSampling != 0 ? (impl_->autoGain || on) : on);
+    } catch (const std::exception& e) {
+        error_ = e.what();
+        return false;
+    }
+    return true;
+}
+
+bool RtlSdr::rtlAgc() const { return impl_->rtlAgc; }
+
+bool RtlSdr::offsetTuning() const { return impl_->tuner && impl_->tuner->offsetTuning(); }
 
 std::uint64_t RtlSdr::maximumFrequency() const { return impl_->tuner ? impl_->tuner->maximumFrequency() : 0; }
 

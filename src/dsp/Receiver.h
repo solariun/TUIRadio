@@ -44,10 +44,13 @@ typedef std::complex<float> Complex;
 // Unsigned 8-bit IQ bytes (RTL-SDR) -> complex samples in -1..1.
 void convertU8(const std::uint8_t* bytes, std::size_t count, std::vector<Complex>& out);
 
-enum class Mode { WFM, NFM, AM, SAM, USB, LSB, CW };
+// DSB: both sidebands, product-detected (no carrier needed).  RAW: the
+// channel's I and Q, unfiltered by any demodulator, as left and right.
+// (New modes go at the end: saved settings keep their meaning.)
+enum class Mode { WFM, NFM, AM, SAM, USB, LSB, CW, DSB, RAW };
 const char* modeName(Mode mode);              // "WFM", "NFM", ...
 bool parseMode(const std::string& name, Mode& mode);
-double defaultBandwidth(Mode mode);           // Hz: WFM 150k, NFM 12.5k, AM 10k, SAM 10k, SSB 2.8k, CW 500
+double defaultBandwidth(Mode mode);           // Hz: WFM 150k, NFM 12.5k, AM 10k, SAM 10k, SSB 2.8k, CW 500, DSB 6k, RAW 40k
 
 struct ReceiverConfig {
     ReceiverConfig();
@@ -61,6 +64,9 @@ struct ReceiverConfig {
     double cwPitchHz;    // CW: tone of the received carrier (default 700)
     bool agc;            // automatic audio level for AM/SAM/SSB/CW (default true)
     double volume;       // 0..2 linear (default 1)
+    bool rds;            // WFM: decode RDS (default true; off: rds() stays empty)
+    bool audioHighPass;  // a 300 Hz high-pass on the sound, every mode (default false)
+    bool audioLowPass;   // WFM: the 15 kHz audio low-pass (default true; off: the full audio width)
 
     // ---- Audio clean-up filters (AudioFilters.h, VoiceCleaner.h): ports of
     //      OFFgrid-SDR's.  All off by default (as the JS), and with all of

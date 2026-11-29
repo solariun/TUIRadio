@@ -78,6 +78,10 @@ public:
     virtual bool setPpm(double) { return false; }
     virtual bool setBiasTee(bool) { return false; }
     virtual bool setDirectSampling(int) { return false; }
+    // RTL-SDR only (false elsewhere): librtlsdr's offset tuning (E4000) and
+    // the RTL2832U's digital AGC.
+    virtual bool setOffsetTuning(bool) { return false; }
+    virtual bool setRtlAgc(bool) { return false; }
     virtual bool tunable() const { return true; }  // files: no
     // The highest frequency it tunes to (Hz): the R82xx's 1.766 GHz unless
     // the source knows better (an E4000 stick: 2.2 GHz).

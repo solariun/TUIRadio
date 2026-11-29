@@ -40,6 +40,7 @@
 #define TUIRADIO_APP_SAFETEXT_H
 
 #include <cstdio>
+#include <ctime>
 #include <string>
 
 namespace app {
@@ -63,6 +64,16 @@ std::string fileNamePart(const std::string& text, std::size_t maxBytes = 48);
 
 // Writes content to path atomically (temporary + rename), mode e.g. 0600.
 bool writeFileAtomic(const std::string& path, const std::string& content, int mode, std::string& error);
+
+// A recording's file name from a template (SDR++'s): $t the type ("audio"
+// or "baseband"), $f the frequency in Hz, $h $m $s the time, $d $M $y the
+// date (local), $$ a dollar sign; anything else kept.  The result is one
+// file-name component (fileNamePart: never a path, never hidden), without
+// an extension; an empty template gives "tuiradio".
+std::string recordingName(const std::string& tmpl, const std::string& type, double frequencyHz, const std::tm& when);
+
+// True when `dir` is an existing directory (a recording's folder).
+bool isDirectory(const std::string& dir);
 
 // Opens a NEW file for writing ("wb"): fails if it already exists or is a
 // symbolic link.  0 on failure (errno set).

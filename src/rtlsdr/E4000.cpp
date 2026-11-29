@@ -209,7 +209,18 @@ std::vector<double> E4000::gainSteps() const {
 
 // ------------------------------------------------------------- registers --
 
-E4000::E4000(Rtl2832u& rtl) : rtl_(rtl), fosc_(Rtl2832u::kXtalFrequency), pllLocked_(false) {}
+E4000::E4000(Rtl2832u& rtl)
+    : rtl_(rtl), fosc_(Rtl2832u::kXtalFrequency), pllLocked_(false), offsetTuning_(true), offset_(0), rate_(0) {}
+
+bool E4000::setOffsetTuning(bool on) {
+    offsetTuning_ = on;
+    return true;
+}
+
+void E4000::setSampleRate(std::uint32_t hz) {
+    rate_ = hz;
+    offset_ = static_cast<std::uint32_t>(static_cast<std::uint64_t>(hz / 2) * 170 / 100);
+}
 
 std::uint8_t E4000::read(std::uint8_t reg) { return rtl_.getI2CReg(kAddress, reg); }
 
@@ -335,8 +346,11 @@ void E4000::close() {
 
 std::int64_t E4000::setFrequency(std::int64_t freq) {
     pllLocked_ = false;
-    if (freq < 0 || static_cast<std::uint64_t>(freq) > kMaxFrequency) return 0;
-    const Pll p = computePll(fosc_, static_cast<std::uint32_t>(freq));
+    // Offset tuning: the oscillator sits `offset` below (librtlsdr:
+    // set_freq(freq - offs_freq)); the RTL2832U's IF mixer moves it back.
+    const std::int64_t lo = freq - static_cast<std::int64_t>(intermediateFrequency());
+    if (lo < 0 || static_cast<std::uint64_t>(lo) > kMaxFrequency) return 0;
+    const Pll p = computePll(fosc_, static_cast<std::uint32_t>(lo));
     if (p.flo == 0) return 0;
     // e4k_tune_params(): R and two/three-phase mixing, Z, X.
     write(kSynth7, p.synth7);
@@ -348,7 +362,7 @@ std::int64_t E4000::setFrequency(std::int64_t freq) {
     setBand(band);
     setMask(kFilt1, 0x0f, static_cast<std::uint8_t>(rfFilterOf(band, p.flo)));
     pllLocked_ = (read(kSynth1) & 0x01) != 0;
-    return p.flo;
+    return static_cast<std::int64_t>(p.flo) + intermediateFrequency();
 }
 
 // Automatic: the chip's LNA and mixer AGC.  An addition to librtlsdr:
@@ -374,6 +388,9 @@ void E4000::setManualGain(double dB) {
 
 // e4000_set_bw(): all three IF filters to the nearest of the rate.
 void E4000::setBandwidth(std::uint32_t hz) {
+    // With offset tuning the band reaches offset + rate / 2: librtlsdr opens
+    // the filters to twice the offset.
+    if (offsetTuning_ && offset_ > 0) hz = 2 * offset_;
     setIfFilter(kFilterMix, hz);
     setIfFilter(kFilterRc, hz);
     setIfFilter(kFilterChan, hz);

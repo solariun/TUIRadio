@@ -77,6 +77,14 @@ public:
     // Analogue filter bandwidth for this sample rate (Hz).  Default: the
     // tuner keeps its own filters.
     virtual void setBandwidth(std::uint32_t /*hz*/) {}
+    // Offset tuning (librtlsdr's rtlsdr_set_offset_tuning): a zero-IF tuner
+    // puts its oscillator below the wanted frequency and the RTL2832U's
+    // digital mixer shifts it back, so the DC spike falls outside the band.
+    // false when the tuner has no use for it (a low-IF tuner).
+    virtual bool setOffsetTuning(bool /*on*/) { return false; }
+    virtual bool offsetTuning() const { return false; }
+    // Called after the sample rate changes (the offset follows it).
+    virtual void setSampleRate(std::uint32_t /*hz*/) {}
 
     // ---- properties
     // The reference crystal after the ppm correction (also feeds the PLL).

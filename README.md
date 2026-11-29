@@ -11,18 +11,19 @@ TUIRadio grew out of a C++ port of [OFFgrid-SDR](https://github.com/solariun/off
 diddy-boy's browser receiver: its signal chain, decoders and demo signals are where
 much of this code comes from (see *Credits*), but TUIRadio is its own program.
 
-```
- █▀█ █▀█ █▀█ ▀▀█   WFM  NFM  AM  SAM  USB  LSB  CW           S ▮▮▮▮▮▮▮▮▮▮▮▮▮▮┃▯▯▯ -16.0 dB SNR 13
- █▄█ █▄█ █▄█ ▄█    FM broadcast   step 100 kHz   filter 150 kHz       -100 -80  -60 -40
-              MHz  ● ST  ● RDS  ○ SQL  ○ OVL  ○ REC  ○ MUTE                         11:42:59 UTC
- -32 ┊        ⣰⣶⣦⡀          ┊          ⢀⣴⣦            ┊ ╭ Bands ─────────────╮
-     ┊      ⣴⣿⣿⣿⣿⣦          ┊         ⣰⣿⣿⣿⡄           ┊ │ FM broadcast  Broad│
- -72 ⣀⣀⣀⣀⣠⣴⣿⣿⣿⣿⣿⣿⣷⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣾⣿⣿⣿⣿⣿⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ │ LW            Broad│
-     98.76      99.10      99.45      99.79      100.13 │ ...                 │
-     ▀▀▀▀▀▀▀▀▀▀▀▀ waterfall (colormap, 15 rows/s) ▀▀▀▀▀▀ ╰─────────────────────╯
- RDS  VERONICA   PI 83E1   Pop Music   "VERONICA"
- NESDR SMArt v5 (R820T)  2.048 MS/s  DSP 5%  audio CoreAudio 80 ms        F1 help  q quit
-```
+![TUIRadio on the demo band: FM with RDS, spectrum, waterfall, audio panel, side panel and the control bar](docs/img/main.png)
+
+## Screenshots
+
+All pictures are the real interface on the demo band (`make screenshots` makes them
+again, offscreen, with no hardware).
+
+| | |
+|---|---|
+| ![RTTY decoder printing text](docs/img/rtty.png) | ![DAB+ station list with its slide](docs/img/dab.png) |
+| **Decoders:** RTTY on 41 m, the text as it is decoded | **DAB/DAB+:** the ensemble's stations, the programme text and the slide |
+| ![An 80-column window](docs/img/narrow.png) | ![The Device menu](docs/img/device-menu.png) ![The Radio menu](docs/img/radio-menu.png) |
+| **Any window size:** at 80 columns the toolbar and the control bar wrap, nothing is lost | **Menus:** the Device menu (choose the receiver) and the Radio menu (each action with its key) |
 
 ## What it does
 
@@ -156,24 +157,48 @@ bin/tuiradio --headless 10 -f 94.0    # no interface: one status line per second
 
 `tuiradio --help` lists every option.
 
+### The Settings panel
+
+The side bar's **Settings** panel has the receiver's options in sections, like SDR++'s
+side bar (click a section's title to fold it; **,** or *View ▾ > Settings* shows it in
+place of the spectrum in narrow windows):
+
+![The Settings panel: Source and Radio sections](docs/img/settings.png)
+
+| Section | Options |
+|---|---|
+| **Source** | device (and *Refresh devices*), sample rate, direct sampling (off / I / Q), PPM correction, gain, tuner AGC, bias-T, **offset tuning** (E4000: moves the DC spike out of the band), **RTL AGC** (the RTL2832U's digital AGC), **IQ correction** (removes the DC offset), **Invert IQ** (puts a mirrored spectrum right), offset mode and MHz (SpyVerter, Ham It Up or a custom upconverter) |
+| **Radio** | mode (WFM, NFM, AM, SAM, USB, LSB, CW, **DSB**, **RAW**), bandwidth, snap interval (the tuning step), de-emphasis (none / 50 / 75 µs), squelch, noise reduction, **high pass** (300 Hz), **low pass** (WFM 15 kHz), stereo, **decode RDS**, volume |
+| **Display** | zoom, waterfall floor and range, hide the DC spike |
+| **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
+
+Everything is saved with the other settings (except bias-T, which powers the antenna).
+
 ### Keys and mouse
 
-Every key also has something to click: the toolbar's menus list each action
+Every key also has something to click. The everyday controls are always on
+screen, at every window width, in the **control bar** under the toolbar (the
+bottom row here):
+
+![The header, the toolbar and the control bar](docs/img/controlbar.png)
+
+Click ◀ or ▶ (or turn the mouse wheel over a box) to change it; *Gain* below
+its lowest step is automatic. The toolbar's menus list every other action
 with its key.
 
 | Key | Does | Mouse |
 |-----|------|-------|
-| ← / → | tune one step (Shift: ten); with DAB, the next / previous channel | *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
-| ↑ / ↓ | larger / smaller step | *Tune ▾* |
+| ← / → | tune one step (Shift: ten); with DAB, the next / previous channel | *Freq* ◀ ▶; *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
+| ↑ / ↓ | larger / smaller step | *Step* ◀ ▶; *Tune ▾* |
 | PgUp / PgDn | ±1 MHz | *Tune ▾* |
 | Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) | click the frequency; *Tune ▾* |
-| 1 … 7, m | WFM, NFM, AM, SAM, USB, LSB, CW; next mode | the mode buttons; *Tune ▾* |
+| 1 … 9, m | WFM, NFM, AM, SAM, USB, LSB, CW, DSB (both sidebands), RAW (the channel's I and Q as left and right); next mode | the mode buttons; *Tune ▾* |
 | b | the side list: Bands, Memories, Log, Heard, Monitor tabs (← → change tab, ↑ ↓ Enter) | click a tab or a line; *View ▾* |
 | Tab / Esc | move through the side controls / give the keys back to tuning | (keyboard focus only) |
-| + / -, space | volume, mute | the Volume slider; *Radio ▾* |
-| g / G, a | RF gain down / up, automatic gain | the RF gain slider, Auto gain box; *Radio ▾* |
-| s / S | squelch down / up | the Squelch slider; *Radio ▾* |
-| w / W | filter narrower / wider | the Filter slider; *Radio ▾* |
+| + / -, space | volume, mute | *Vol* ◀ ▶, *Mute*; the Volume slider; *Radio ▾* |
+| g / G, a | RF gain down / up, automatic gain | *Gain* ◀ ▶ (below the lowest: auto); the RF gain slider, Auto gain box; *Radio ▾* |
+| s / S | squelch down / up | *Squelch* ◀ ▶; the Squelch slider; *Radio ▾* |
+| w / W | filter narrower / wider | *Filter* ◀ ▶; the Filter slider; *Radio ▾* |
 | z / Z | zoom the spectrum and waterfall in / out | the Zoom slider; *View ▾* |
 | [ ] { } | waterfall floor, waterfall range | the WF floor / range sliders; *View ▾* |
 | t, c | next theme, next waterfall colors | *Theme*; *View ▾* |
@@ -194,7 +219,7 @@ with its key.
 | q | quit | *Quit* |
 
 The side panel (sliders, lists) needs a window at least 90 columns wide; below
-that every one of its actions is still in the menus. `--no-mouse` leaves the
+that the control bar and the menus still have every one of its actions. `--no-mouse` leaves the
 mouse to the terminal (text selection).
 
 ### Over SSH

@@ -62,6 +62,58 @@ void check(bool ok, const std::string& what, const std::string& detail = std::st
 }
 
 // Real time passes (the demo band), the interface updates and draws.
+// Clicks the left (false) or right (true) arrow of the control bar's box
+// called `label` ("Vol", "Gain" ...).  false when the box is not on screen.
+bool clickArrow(gfx::ui::TestScreen& screen, const std::string& label, bool right) {
+    int x, y;
+    if (!screen.find(label + ": \xE2\x97\x80", x, y)) return false;
+    const int left = x + gfx::ui::columns(label) + 2;
+    if (!right) {
+        screen.click(left, y);
+        return true;
+    }
+    const std::string rowText = screen.row(y);
+    // the first right arrow after the box's left one
+    int col = 0;
+    for (std::size_t i = 0; i < rowText.size();) {
+        std::size_t len = 1;
+        const unsigned char c = static_cast<unsigned char>(rowText[i]);
+        if (c >= 0xF0) len = 4;
+        else if (c >= 0xE0) len = 3;
+        else if (c >= 0xC0) len = 2;
+        if (col > left && rowText.compare(i, len, "\xE2\x96\xB6") == 0) {
+            screen.click(col, y);
+            return true;
+        }
+        i += len;
+        ++col;
+    }
+    return false;
+}
+
+// Clicks the check box ("[ ]" / "[x]") on the row of the Settings panel's
+// field called `label`.  false when it is not on screen.
+bool clickField(gfx::ui::TestScreen& screen, const std::string& label) {
+    int x, y;
+    if (!screen.find(label, x, y)) return false;
+    const std::string rowText = screen.row(y);
+    int col = 0;
+    for (std::size_t i = 0; i < rowText.size();) {
+        std::size_t len = 1;
+        const unsigned char c = static_cast<unsigned char>(rowText[i]);
+        if (c >= 0xF0) len = 4;
+        else if (c >= 0xE0) len = 3;
+        else if (c >= 0xC0) len = 2;
+        if (col > x + static_cast<int>(label.size()) && rowText[i] == '[') {
+            screen.click(col + 1, y);
+            return true;
+        }
+        i += len;
+        ++col;
+    }
+    return false;
+}
+
 void run(app::Ui& ui, gfx::ui::TestScreen& screen, double seconds) {
     const int frames = static_cast<int>(seconds * 30);
     for (int i = 0; i < frames; ++i) {
@@ -112,7 +164,7 @@ int main() {
         screen.key('I');
         check(screen.contains("Demo band (simulated stations)"), "I opens the Device menu");
         screen.key(gfx::terminal::KeyEscape);
-        check(screen.contains("Bands") && screen.contains("Controls"), "side panel at 160 columns");
+        check(screen.contains("Bands") && screen.contains("Settings"), "side panel at 160 columns: the lists and the Settings panel");
         check(screen.contains("L \xE2\x96\xAE") || screen.contains("L \xE2\x96\xAF"), "audio panel: the L level meter");
         check(rowHas(screen, 49, "demo (simulated stations)"), "status bar on the last row", screen.row(49));
         check(rowHas(screen, 48, "RDS"), "RDS line above it", screen.row(48));
@@ -140,6 +192,63 @@ int main() {
             std::string list;
             for (size_t i = 0; i < missing.size(); ++i) list += missing[i] + " ";
             check(missing.empty(), "every action with a key is a toolbar button, a menu item or a mode button", list);
+        }
+
+        // ---- the control bar, by mouse (every everyday control visible)
+        {
+            screen.key(gfx::terminal::KeyEscape);
+            const double v0 = radio.settings().volume;
+            check(clickArrow(screen, "Vol", true) && radio.settings().volume > v0 + 0.04, "control bar: Vol \xE2\x96\xB6 raises the volume");
+            check(clickArrow(screen, "Vol", false) && std::abs(radio.settings().volume - v0) < 0.001, "control bar: Vol \xE2\x97\x80 lowers it");
+            run(ui, screen, 0.1);
+            check(ui.app().focused() == 0, "control bar: a click leaves the keyboard to tuning (by the next frame)");
+            const double f1 = radio.settings().frequency;
+            check(clickArrow(screen, "Freq", true) && radio.settings().frequency > f1, "control bar: Freq \xE2\x96\xB6 tunes up one step");
+            check(clickArrow(screen, "Freq", false) && std::abs(radio.settings().frequency - f1) < 1, "control bar: Freq \xE2\x97\x80 tunes back");
+            for (int i = 0; i < 80 && radio.settings().gainDb >= 0; ++i) clickArrow(screen, "Gain", false);
+            clickArrow(screen, "Gain", true);
+            check(radio.gains().empty() ? radio.settings().gainDb < 0 : radio.settings().gainDb >= 0,
+                  "control bar: Gain \xE2\x96\xB6 from auto sets a manual gain (the demo band has no steps: stays auto)");
+            for (int i = 0; i < 80 && radio.settings().gainDb >= 0; ++i) clickArrow(screen, "Gain", false);
+            check(radio.settings().gainDb < 0 && screen.contains("Gain: \xE2\x97\x80 auto"), "control bar: Gain \xE2\x97\x80 down to automatic");
+            const double sq0 = radio.settings().squelchDb;
+            clickArrow(screen, "Squelch", true);
+            check(radio.settings().squelchDb > sq0, "control bar: Squelch \xE2\x96\xB6 opens the squelch level");
+            clickArrow(screen, "Squelch", false);
+            check(screen.clickText("Mute") && radio.settings().muted, "control bar: Mute mutes");
+            check(screen.clickText("Mute") && !radio.settings().muted, "control bar: Mute again unmutes");
+            check(clickArrow(screen, "Filter", true) && clickArrow(screen, "Step", true), "control bar: Filter and Step arrows are there");
+            clickArrow(screen, "Step", false);
+        }
+
+        // ---- the Settings panel (SDR++'s Source / Radio sections)
+        {
+            screen.key(gfx::terminal::KeyEscape);
+            check(screen.contains("\xE2\x96\xBC Source") && screen.contains("\xE2\x96\xBC Radio") && screen.contains("Offset tuning") &&
+                      screen.contains("RTL AGC") && screen.contains("IQ correction") && screen.contains("Invert IQ") &&
+                      screen.contains("Sample rate") && screen.contains("PPM correction"),
+                  "Settings: the Source section's options", screen.text());
+            check(radio.settings().iqCorrection && clickField(screen, "IQ correction") && !radio.settings().iqCorrection,
+                  "Settings: IQ correction off by a click");
+            check(clickField(screen, "IQ correction") && radio.settings().iqCorrection, "Settings: and on again");
+            check(!radio.settings().invertIq && clickField(screen, "Invert IQ") && radio.settings().invertIq, "Settings: Invert IQ on");
+            clickField(screen, "Invert IQ");
+            check(clickField(screen, "RTL AGC") && radio.settings().rtlAgc, "Settings: RTL AGC on (kept even on the demo band)");
+            clickField(screen, "RTL AGC");
+            // The Radio section follows the radio: DSB picked in the header shows in it.
+            check(screen.clickText("DSB") && radio.settings().mode == dsp::Mode::DSB, "header: the DSB mode button");
+            run(ui, screen, 0.1);
+            check(screen.contains("[ DSB"), "Settings: the Mode field shows DSB", screen.text());
+            screen.clickText("WFM");
+            // Folding a section.
+            check(screen.clickText("\xE2\x96\xBC Source") && screen.contains("\xE2\x96\xB6 Source") && !screen.contains("Offset tuning"),
+                  "Settings: a click on \xE2\x96\xBC Source folds it");
+            check(screen.contains("Noise reduction") && screen.contains("Decode RDS"), "Settings: the Radio section moves up into view");
+            check(radio.settings().rds && clickField(screen, "Decode RDS") && !radio.settings().rds, "Settings: Decode RDS off");
+            clickField(screen, "Decode RDS");
+            check(!radio.settings().audioHighPass && clickField(screen, "High pass") && radio.settings().audioHighPass, "Settings: High pass on");
+            clickField(screen, "High pass");
+            check(screen.clickText("\xE2\x96\xB6 Source") && screen.contains("Offset tuning"), "Settings: and unfolds again");
         }
 
         // ---- menus by mouse
@@ -180,8 +289,18 @@ int main() {
         check(screen.contains("Bands"), "side panel at 100 columns");
         check(rowHas(screen, 4, "Scan") || rowHas(screen, 4, "Label"), "toolbar wraps onto a second row", screen.row(4));
         screen.resize(80, 30);
+        run(ui, screen, 0.3);
+        check(screen.contains("Freq: \xE2\x97\x80") && screen.contains("Vol: \xE2\x97\x80") && screen.contains("Gain: \xE2\x97\x80"),
+              "80 columns: the control bar is still there (two rows)", screen.text());
         run(ui, screen, 0.2);
-        check(!screen.contains("Bands") && !screen.contains("Controls"), "no side panel at 80 columns");
+        check(!screen.contains("Bands") && !screen.contains("\xE2\x96\xBC Source"), "no side panel at 80 columns");
+        screen.key(',');
+        run(ui, screen, 0.2);
+        check(screen.contains("\xE2\x96\xBC Source") && screen.contains("Offset tuning"), ", shows the Settings panel in place of the spectrum (80 columns)");
+        screen.key(gfx::terminal::KeyEscape);
+        screen.key(',');
+        run(ui, screen, 0.2);
+        check(!screen.contains("\xE2\x96\xBC Source"), ", again: back to the spectrum");
         check(rowHas(screen, 6, "Quit") || rowHas(screen, 5, "Quit") || rowHas(screen, 4, "Quit"), "the whole toolbar still reachable",
               screen.row(5) + " / " + screen.row(6));
         check(screen.contains("RTTY"), "decoder panel still there at 80 columns");

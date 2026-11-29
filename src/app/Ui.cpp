@@ -49,10 +49,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <ctime>
 
 #include <graphicx/actions.h>
+#include <graphicx/controls.h>
+#include <graphicx/form.h>
 #include <graphicx/dialogs.h>
 #include <graphicx/export.h>
 #include <graphicx/image_io.h>
@@ -87,8 +90,9 @@ namespace {
 
 const double kSteps[] = {1, 10, 50, 100, 500, 1000, 2500, 5000, 8333.333333, 9000, 10000, 12500, 25000, 50000, 100000, 200000, 1000000};
 const int kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
-const dsp::Mode kModes[] = {dsp::Mode::WFM, dsp::Mode::NFM, dsp::Mode::AM, dsp::Mode::SAM, dsp::Mode::USB, dsp::Mode::LSB, dsp::Mode::CW};
-const int kModeCount = 7;
+const dsp::Mode kModes[] = {dsp::Mode::WFM, dsp::Mode::NFM, dsp::Mode::AM,  dsp::Mode::SAM, dsp::Mode::USB,
+                            dsp::Mode::LSB, dsp::Mode::CW,  dsp::Mode::DSB, dsp::Mode::RAW};
+const int kModeCount = 9;
 
 std::string fmt(const char* f, double v) {
     char b[64];
@@ -116,6 +120,8 @@ void bandwidthRange(dsp::Mode m, double& lo, double& hi, double& step) {
         case dsp::Mode::SAM: lo = 2000; hi = 20000; step = 500; break;
         case dsp::Mode::USB:
         case dsp::Mode::LSB: lo = 1000; hi = 4500; step = 100; break;
+        case dsp::Mode::DSB: lo = 1000; hi = 20000; step = 500; break;
+        case dsp::Mode::RAW: lo = 4000; hi = 40000; step = 1000; break;
         default: lo = 100; hi = 2000; step = 50; break;
     }
 }
@@ -163,10 +169,35 @@ struct Ui::Impl {
     gfx::ui::Label rdsLabel;
     // side
     Panel listPanel, controlsPanel;
+    // The Settings panel (as SDR++'s side bar): Source, Radio, Display and
+    // Recorder sections of one Graphicx Form.  The sliders and toggles of
+    // the old Controls panel live in it; new options are bound variables
+    // applied by applySetting() as soon as they change.
+    Form settings;
+    bool settingsShown = false;     // narrow windows: the panel in place of the spectrum
+    bool lastInputMouse = false;    // the last event was the mouse (App::eventFilter)
+    std::vector<DeviceChoice> settingsDevices;
+    std::vector<double> rateChoices;
+    int setDevice = 0, setRate = 0, setDirect = 0, setPpm = 0, setOffsetMode = 0, setModeIdx = 0, setStep = 0, setDeemph = 1,
+        setNr = 0, setRecType = 0;
+    double setOffsetMhz = 0;
+    bool setOffsetTuning = true, setRtlAgc = false, setIqCorr = true, setInvert = false, setHighPass = false, setLowPass = true,
+         setRds = true, setHideSpike = true;
+    std::string recFolder = ".", recTemplate = "$t_$f_$h-$m-$s_$d-$M-$y";
+    void buildSettings();
+    void syncSettings();
+    void applySetting(const std::string& label);
     Tabs listTabs;
     ListBox list;
     Slider volume, squelch, gain, bandwidth, zoom, wfFloor, wfRange;
     Toggle autoGain, stereo, biasTee;
+    // The control bar under the toolbar, at every width: the everyday
+    // controls with clickable arrows (and the wheel), mirroring the sliders
+    // and the keys (they call the same set() / tune()).
+    SpinBox tuneSpin, stepSpin, filterSpin, volSpin, sqlSpin, gainSpin;
+    Toggle muteToggle;
+    void setupControlBar();
+    void syncControlBar();
     StatusBar status;
     // popups (message, ask and confirm are the App's own: app.message() ...)
     Dialog help;
@@ -286,7 +317,7 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
       ledScan("SCAN"),
       ledDecoder("DEC"),
       listPanel(""),
-      controlsPanel("Controls"),
+      controlsPanel("Settings"),
       volume("Volume", 0, 200, 80),
       squelch("Squelch", -120, 0, -120),
       gain("RF gain", 0, 1, 0),
@@ -347,6 +378,7 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
     if (store.has("zoom")) zoom.set(store.getNumber("zoom", 0));            // (set() clamps to the slider's range)
     if (store.has("wf_range")) wfRange.set(store.getNumber("wf_range", 50));
     showAudio = store.get("audio_panel", "1") == "1";
+    radio.setHideCentreSpike(store.get("hide_centre_spike", "1") == "1");
 }
 
 void Ui::Impl::passband(double& lo, double& hi) const {
@@ -411,18 +443,34 @@ void Ui::Impl::ask(const std::string& title, const std::string& label, const std
     app.ask(title, label, initial, action, hint);
 }
 
+// Record (R, the toolbar, the Settings panel's Recorder): the sound as WAV
+// or the baseband as .cu8, into the Recorder's folder, named from its
+// template (SafeText recordingName: one safe file-name component, numbered
+// rather than over another file).
 void Ui::Impl::toggleRecording() {
-    if (radio.recording()) {
+    if (radio.recording() || radio.basebandRecording()) {
+        const bool iq = radio.basebandRecording();
         radio.stopRecording();
+        radio.stopBasebandRecording();
+        say(iq ? "baseband recording stopped" : "recording stopped");
+        return;
+    }
+    const std::string folder = recFolder.empty() ? std::string(".") : recFolder;
+    if (!isDirectory(folder)) {
+        showMessage("Recording", "The Recorder's folder \"" + printable(folder, false, 120) +
+                                     "\" is not a folder that exists (Settings, Recorder).");
         return;
     }
     std::time_t now = std::time(0);
-    char name[64] = "tuiradio-recording";
     std::tm local;
-    if (localtime_r(&now, &local)) std::strftime(name, sizeof(name), "tuiradio-%Y%m%d-%H%M%S", &local);
+    std::memset(&local, 0, sizeof local);
+    localtime_r(&now, &local);
+    const bool iq = setRecType == 1;
+    const std::string base = folder + "/" + recordingName(recTemplate, iq ? "baseband" : "audio", radio.settings().frequency, local);
     std::string error, path;
-    if (!radio.startRecording(name, error, true, &path)) showMessage("Recording", error);
-    else say("recording to " + path);
+    const bool ok = iq ? radio.startBasebandRecording(base, error, true, &path) : radio.startRecording(base, error, true, &path);
+    if (!ok) showMessage("Recording", error);
+    else say(std::string(iq ? "recording the baseband to " : "recording to ") + printable(path, false, 160));
 }
 
 // ------------------------------------------------------- decoders, scan, cal --
@@ -936,6 +984,8 @@ double Ui::Impl::audioSpan() const {
             case dsp::Mode::AM:
             case dsp::Mode::SAM: span = s.bandwidth > 0 ? std::max(3000.0, s.bandwidth / 2 + 500) : 6000; break;
             case dsp::Mode::CW: span = 2000; break;
+            case dsp::Mode::DSB: span = s.bandwidth > 0 ? std::max(3000.0, s.bandwidth / 2 + 500) : 4000; break;
+            case dsp::Mode::RAW: span = 24000; break;
             default: span = s.bandwidth > 0 ? std::max(2000.0, s.bandwidth + 500) : 3500; break;  // USB, LSB
         }
     }
@@ -1116,12 +1166,24 @@ void Ui::Impl::saveState() {
     store.set("auto_notch", s.autoNotch ? "1" : "0");
     store.setNumber("voice_cleaner", s.voiceCleaner);
     store.set("limiter", s.limiter ? "1" : "0");
+    // The Settings panel (bias-tee is never saved: it powers the antenna).
+    store.set("offset_tuning", s.offsetTuning ? "1" : "0");
+    store.set("rtl_agc", s.rtlAgc ? "1" : "0");
+    store.set("iq_correction", s.iqCorrection ? "1" : "0");
+    store.set("invert_iq", s.invertIq ? "1" : "0");
+    store.set("rds", s.rds ? "1" : "0");
+    store.set("audio_high_pass", s.audioHighPass ? "1" : "0");
+    store.set("audio_low_pass", s.audioLowPass ? "1" : "0");
+    if (snap.sampleRate > 0) store.setNumber("sample_rate", snap.sampleRate);
     store.set("theme", themes[themeIndex]);
     store.set("colormap", mapIndex < 0 ? std::string() : std::string(colormapName(maps[static_cast<size_t>(mapIndex)])));
     store.setNumber("step", stepIndex);
     store.setNumber("zoom", zoom.value);
     store.setNumber("wf_range", wfRange.value);
     store.set("audio_panel", showAudio ? "1" : "0");
+    store.set("rec_type", setRecType ? "1" : "0");
+    store.set("rec_folder", recFolder);
+    store.set("rec_template", recTemplate);
     std::string error;
     store.save(error);  // nothing useful to do with an error at exit
 }
@@ -1306,6 +1368,13 @@ void Ui::Impl::build() {
     };
     bandwidth.format = [](double v) { return formatShort(v); };
     bandwidth.onChange = [this](double v) { radio.setBandwidth(v); };
+    setupControlBar();
+    recFolder = store.get("rec_folder", ".");
+    recTemplate = store.get("rec_template", recTemplate);
+    setRecType = store.get("rec_type", "0") == "1" ? 1 : 0;
+    setOffsetMhz = store.getNumber("upconverter", 0) / 1e6;
+    setOffsetMode = setOffsetMhz <= 0 ? 0 : std::fabs(setOffsetMhz - 120) < 1e-6 ? 2 : std::fabs(setOffsetMhz - 125) < 1e-6 ? 3 : 1;
+    buildSettings();
     zoom.step = 1;
     zoom.format = [](double v) { return fmt("x%.0f", std::pow(2.0, std::floor(v + 0.5))); };
     wfFloor.step = 1;
@@ -1318,7 +1387,14 @@ void Ui::Impl::build() {
 
     headerBack.border = Border::None;
     Slider* sliders[] = {&volume, &squelch, &gain, &bandwidth, &zoom, &wfFloor, &wfRange};
-    for (size_t i = 0; i < 7; ++i) sliders[i]->labelWidth = 9;
+    // In the Settings form, whose label column names them.
+    for (size_t i = 0; i < 7; ++i) {
+        sliders[i]->label.clear();
+        sliders[i]->labelWidth = 0;
+    }
+    autoGain.label.clear();
+    stereo.label.clear();
+    biasTee.label.clear();
     registerActions();
     buildLayout();
     syncControls();
@@ -1349,7 +1425,16 @@ void Ui::Impl::buildLayout() {
                         .add(column().add(meter, fixed(2)).add(row().add(spacer(), fixed(2)).add(levelHistory, flex()).add(clockLabel, fixed(13)), fixed(1)),
                              flex().atMost(45))
                         .add(spacer(), fixed(1));
-    Layout top = overlay().add(headerBack).add(column().add(header, fixed(3)).add(Layout(toolbar).padding(0, 0, 0, 1), fit()));
+    // The control bar: one row when it fits, two below 120 columns.
+    Layout bar1 = row().gap(2).add(tuneSpin, fit()).add(stepSpin, fit()).add(filterSpin, fit());
+    Layout bar2 = row().gap(2).add(volSpin, fit()).add(muteToggle, fit()).add(sqlSpin, fit()).add(gainSpin, fit());
+    Layout controlBar = responsive()
+                            .when(120, row().gap(3).add(bar1, fit()).add(bar2, fit()).padding(0, 0, 0, 1))
+                            .otherwise(column().add(Layout(bar1).padding(0, 0, 0, 1), fixed(1)).add(Layout(bar2).padding(0, 0, 0, 1), fixed(1)));
+    Layout top = overlay().add(headerBack).add(column()
+                                                   .add(header, fixed(3))
+                                                   .add(Layout(toolbar).padding(0, 0, 0, 1), fit())
+                                                   .add(controlBar, fit()));
     // The audio panel: 6 rows when the spectrum and waterfall keep 12.
     Layout audio = row()
                        .add(audioSpectrum, flex())
@@ -1357,7 +1442,7 @@ void Ui::Impl::buildLayout() {
                        .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44))
                        .showIf([this]() {
                            const Rect sc = app.screen();
-                           const int mainH = sc.height - 5 - toolbar.preferredSize(sc.width, 0).height;
+                           const int mainH = sc.height - 5 - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the control bar)
                            const int decH = decoderShown ? std::max(5, mainH / 3) : 0;
                            return showAudio && mainH - decH >= 18;
                        });
@@ -1378,24 +1463,18 @@ void Ui::Impl::buildLayout() {
                           .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3))  // under the plot area
                           .add(audio, fixed(6))
                           .add(decoderArea, percent(33.4).atLeast(5));
-    Layout controls = column()
-                          .padding(0, 1, 0, 1)
-                          .add(volume, fixed(1))
-                          .add(squelch, fixed(1))
-                          .add(gain, fixed(1))
-                          .add(autoGain, fixed(1))
-                          .add(bandwidth, fixed(1))
-                          .add(zoom, fixed(1))
-                          .add(wfFloor, fixed(1))
-                          .add(wfRange, fixed(1))
-                          .add(row().add(stereo).add(biasTee), fixed(1));
+    // The side bar: the lists, and the Settings panel (a Graphicx Form with
+    // sections; the old Controls sliders are in it).
     Layout side = column()
                       .add(framed(listPanel, column().add(listTabs, fixed(1)).add(list, flex())), flex().atLeast(8))
-                      .add(framed(controlsPanel, controls), fixed(15));
+                      .add(framed(controlsPanel, Layout(settings).padding(0, 1, 0, 1)), flex(2).atLeast(10));
+    // Narrow windows: no side bar; Settings (",", View) takes the main area's place.
+    Layout narrow = stack().add(mainArea).add(framed(controlsPanel, Layout(settings).padding(0, 1, 0, 1)))
+                        .page([this]() { return settingsShown ? 1 : 0; });
     Layout body = responsive()
-                      .when(110, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(34)))
-                      .when(90, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(28)))
-                      .otherwise(mainArea);
+                      .when(110, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(40)))
+                      .when(90, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(34)))
+                      .otherwise(narrow);
     app.setLayout(column()
                       .add(top, fit())
                       .add(body, flex())
@@ -1524,7 +1603,7 @@ void Ui::Impl::registerActions() {
     a.add("radio.record", "Record", [this]() { toggleRecording(); })
         .key('R')
         .group("Radio")
-        .checked([this]() { return radio.recording(); })
+        .checked([this]() { return radio.recording() || radio.basebandRecording(); })
         .help("record the sound to a WAV file");
     // ---- clean-up filters
     static const char* nr[] = {"off", "low", "medium", "high"};
@@ -1588,6 +1667,11 @@ void Ui::Impl::registerActions() {
          extras.setPeakHold(peakHold);
          if (spectrum.series.size() > 1 && !peakHold) spectrum.series[1].y.clear();
      }).group("View").checked([this]() { return peakHold; });
+    a.add("view.dc", "Hide the centre spike", [this]() {
+         radio.setHideCentreSpike(!radio.hideCentreSpike());
+         store.set("hide_centre_spike", radio.hideCentreSpike() ? "1" : "0");
+     }).group("View").checked([this]() { return radio.hideCentreSpike(); })
+        .help("the receiver's DC offset at the centre of the span (only the picture: the sound is never taken from there)");
     a.add("view.avg", "Averaging", [this]() {
          averaging = !averaging;
          extras.setAveraging(averaging);
@@ -1698,6 +1782,21 @@ void Ui::Impl::registerActions() {
      }).group("Tools");
     a.add("snapshot", "Snapshot", [this]() { snapshotPicture(); }).group("Tools");
     a.add("setup", "Setup", [this]() { setup(); }).group("Tools");
+    app.eventFilter = [this](const Event& e) {
+        // A key right after a click in the Settings panel goes to the radio
+        // (Space mutes, the arrows tune), unless a text field is being typed in.
+        if (e.type == EventType::Key && lastInputMouse && app.focused() == &settings) {
+            Widget* field = settings.focusedWidget();
+            if (!field || !dynamic_cast<TextInput*>(field)) app.clearFocus();
+        }
+        lastInputMouse = e.type == EventType::Mouse;
+        return false;  // (only watching)
+    };
+    a.add("view.settings", "Settings", [this]() {
+         settingsShown = !settingsShown;
+         if (settingsShown) settings.focusFirst();
+     }).key(',').group("View").checked([this]() { return settingsShown; })
+        .help("the Settings panel (Source, Radio, Display, Recorder); in narrow windows it takes the spectrum's place");
     a.add("survey", "Survey", [this]() { toggleSurvey(); }).group("Tools").checked([this]() { return surveyNext > 0; });
     a.add("app.quit", "Quit", [this]() { app.quit(); }).key('q').key('Q').keyText("q").group("Tools");
     // Focus keys (keyboard only: the mouse clicks what it wants).
@@ -1718,7 +1817,7 @@ void Ui::Impl::registerActions() {
                         "radio.gainUp", "radio.gainDown", "radio.autoGain"})
         .menu("Filters", {"filter.blanker", "filter.nr", "filter.hum", "filter.notch", "filter.voice", "filter.limiter", "-", "filter.off"})
         .menu("Monitor", {"monitor.watch", "monitor.list", "monitor.follow", "mem.delete", "monitor.csv"})
-        .menu("View", {"view.peak", "view.avg", "view.alerts", "view.audio", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
+        .menu("View", {"view.peak", "view.avg", "view.dc", "view.alerts", "view.audio", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
                        "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help"})
         .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
         .action("label")
@@ -1731,6 +1830,7 @@ void Ui::Impl::registerActions() {
         .action("replay")
         .action("iq.save")
         .action("snapshot")
+        .action("view.settings")
         .action("setup")
         .action("survey")
         .action("view.theme", "Theme")
@@ -1748,9 +1848,253 @@ void Ui::Impl::registerActions() {
 
 // ------------------------------------------------------------------ update --
 
+// ---------------------------------------------------------------- settings --
+
+namespace {
+
+// Sample rates the Settings panel offers, by receiver.
+std::vector<double> ratesFor(const std::string& id, double current) {
+    std::vector<double> r;
+    if (id.compare(0, 4, "rtl:") == 0) {
+        const double k[] = {250000, 1024000, 1536000, 1792000, 1920000, 2048000, 2160000, 2400000, 2560000, 2880000, 3200000};
+        r.assign(k, k + sizeof k / sizeof k[0]);
+    } else if (id.compare(0, 7, "hackrf:") == 0) {
+        const double k[] = {2000000, 2048000, 4000000, 8000000, 10000000, 12500000, 16000000, 20000000};
+        r.assign(k, k + sizeof k / sizeof k[0]);
+    }
+    if (std::find(r.begin(), r.end(), current) == r.end() && current > 0) {
+        r.push_back(current);
+        std::sort(r.begin(), r.end());
+    }
+    return r;
+}
+
+// Upconverters (Offset mode): none, custom, then the usual HF ones.
+const char* const kOffsetModes[] = {"None", "Custom", "SpyVerter (120 MHz)", "Ham It Up (125 MHz)"};
+const double kOffsetMhz[] = {0, 0, 120, 125};
+
+}  // namespace
+
+void Ui::Impl::buildSettings() {
+    settings.clear();
+    settingsDevices = availableDevices();
+    std::vector<std::string> devices;
+    for (size_t i = 0; i < settingsDevices.size(); ++i) devices.push_back(settingsDevices[i].label);
+    const double rate = snap.sampleRate > 0 ? snap.sampleRate : options.sampleRate;
+    rateChoices = ratesFor(radio.sourceId(), rate);
+    std::vector<std::string> rates;
+    for (size_t i = 0; i < rateChoices.size(); ++i) rates.push_back(fmt("%.3f MS/s", rateChoices[i] / 1e6));
+    if (rates.empty()) rates.push_back("(fixed by the source)");
+    std::vector<std::string> modeNames, steps, offsets;
+    for (int i = 0; i < kModeCount; ++i) modeNames.push_back(dsp::modeName(kModes[i]));
+    for (int i = 0; i < kStepCount; ++i) steps.push_back(formatShort(kSteps[i]));
+    for (size_t i = 0; i < sizeof kOffsetModes / sizeof kOffsetModes[0]; ++i) offsets.push_back(kOffsetModes[i]);
+    const char* direct[] = {"Off", "I branch", "Q branch"};
+    const char* deemph[] = {"None", "50 us", "75 us"};
+    const char* nr[] = {"Off", "Low", "Medium", "High"};
+    const char* rec[] = {"Audio (WAV)", "Baseband (IQ .cu8)"};
+    syncSettings();
+    settings.section("Source", true)
+        .choice("Device", devices, &setDevice)
+        .button("Refresh devices", [this]() { buildSettings(); })
+        .choice("Sample rate", rates, &setRate)
+        .choice("Direct sampling", std::vector<std::string>(direct, direct + 3), &setDirect)
+        .number("PPM correction", &setPpm, -200, 200)
+        .add("Gain", gain)
+        .add("Tuner AGC", autoGain)
+        .add("Bias T", biasTee)
+        .check("Offset tuning", &setOffsetTuning)
+        .check("RTL AGC", &setRtlAgc)
+        .check("IQ correction", &setIqCorr)
+        .check("Invert IQ", &setInvert)
+        .choice("Offset mode", offsets, &setOffsetMode)
+        .number("Offset (MHz)", &setOffsetMhz, 0, 10000, 0.1, 3)
+        .section("Radio", true)
+        .choice("Mode", modeNames, &setModeIdx)
+        .add("Bandwidth", bandwidth)
+        .choice("Snap interval", steps, &setStep)
+        .choice("De-emphasis", std::vector<std::string>(deemph, deemph + 3), &setDeemph)
+        .add("Squelch", squelch)
+        .choice("Noise reduction", std::vector<std::string>(nr, nr + 4), &setNr)
+        .check("High pass", &setHighPass)
+        .check("Low pass", &setLowPass)
+        .add("Stereo", stereo)
+        .check("Decode RDS", &setRds)
+        .add("Volume", volume)
+        .section("Display", false)
+        .add("Zoom", zoom)
+        .add("WF floor", wfFloor)
+        .add("WF range", wfRange)
+        .check("Hide DC spike", &setHideSpike)
+        .section("Recorder", false)
+        .choice("Record", std::vector<std::string>(rec, rec + 2), &setRecType)
+        .text("Folder", &recFolder)
+        .text("Name template", &recTemplate)
+        .note("$t type  $f frequency  $h $m $s time  $d $M $y date")
+        .button("Start / stop", [this]() { toggleRecording(); });
+    settings.onFieldChange = [this](const std::string& label) { applySetting(label); };
+    settings.labelWidth = 16;
+}
+
+// The bound variables from the radio (every frame: keys, menus and the
+// control bar change the same settings).
+void Ui::Impl::syncSettings() {
+    const RadioSettings s = radio.settings();
+    const std::string id = radio.sourceId();
+    for (size_t i = 0; i < settingsDevices.size(); ++i)
+        if (settingsDevices[i].id == id) setDevice = static_cast<int>(i);
+    for (size_t i = 0; i < rateChoices.size(); ++i)
+        if (std::fabs(rateChoices[i] - snap.sampleRate) < 1) setRate = static_cast<int>(i);
+    setDirect = s.directSampling;
+    setPpm = static_cast<int>(std::floor(s.ppm + 0.5));
+    setOffsetTuning = s.offsetTuning;
+    setRtlAgc = s.rtlAgc;
+    setIqCorr = s.iqCorrection;
+    setInvert = s.invertIq;
+    setModeIdx = modeIndex(s.mode);
+    setStep = stepIndex;
+    setDeemph = s.deemphasisUs < 1 ? 0 : s.deemphasisUs < 62.5 ? 1 : 2;
+    setNr = std::max(0, std::min(3, s.noiseReduction));
+    setHighPass = s.audioHighPass;
+    setLowPass = s.audioLowPass;
+    setRds = s.rds;
+    setHideSpike = radio.hideCentreSpike();
+}
+
+void Ui::Impl::applySetting(const std::string& label) {
+    if (label == "Device") {
+        if (setDevice >= 0 && setDevice < static_cast<int>(settingsDevices.size())) {
+            const DeviceChoice c = settingsDevices[static_cast<size_t>(setDevice)];
+            if (c.id != radio.sourceId()) {
+                useSource(makeSource(c, snap.sampleRate > 0 ? snap.sampleRate : 2048000, radio.settings().frequency), c.label);
+                buildSettings();  // (other rates, other gain steps)
+            }
+        }
+    } else if (label == "Sample rate") {
+        if (setRate >= 0 && setRate < static_cast<int>(rateChoices.size()) && !radio.setSampleRate(rateChoices[static_cast<size_t>(setRate)]))
+            say("the receiver refused that sample rate");
+    } else if (label == "Direct sampling") {
+        radio.setDirectSampling(setDirect);
+    } else if (label == "PPM correction") {
+        radio.setPpm(setPpm);
+    } else if (label == "Offset tuning") {
+        radio.setOffsetTuning(setOffsetTuning);
+    } else if (label == "RTL AGC") {
+        radio.setRtlAgc(setRtlAgc);
+    } else if (label == "IQ correction") {
+        radio.setIqCorrection(setIqCorr);
+    } else if (label == "Invert IQ") {
+        radio.setInvertIq(setInvert);
+    } else if (label == "Offset mode") {
+        const int i = std::max(0, std::min(3, setOffsetMode));
+        if (i != 1) setOffsetMhz = kOffsetMhz[i];
+        radio.setUpconverter(setOffsetMhz * 1e6);
+        store.setNumber("upconverter", setOffsetMhz * 1e6);
+    } else if (label == "Offset (MHz)") {
+        setOffsetMode = setOffsetMhz > 0 ? 1 : 0;
+        radio.setUpconverter(setOffsetMhz * 1e6);
+        store.setNumber("upconverter", setOffsetMhz * 1e6);
+    } else if (label == "Mode") {
+        setMode(kModes[std::max(0, std::min(kModeCount - 1, setModeIdx))]);
+    } else if (label == "Snap interval") {
+        stepIndex = std::max(0, std::min(kStepCount - 1, setStep));
+    } else if (label == "De-emphasis") {
+        radio.setDeemphasis(setDeemph == 0 ? 0 : setDeemph == 1 ? 50 : 75);
+    } else if (label == "Noise reduction") {
+        RadioSettings f = radio.settings();
+        f.noiseReduction = std::max(0, std::min(3, setNr));
+        radio.setFilters(f);
+    } else if (label == "High pass") {
+        radio.setAudioHighPass(setHighPass);
+    } else if (label == "Low pass") {
+        radio.setAudioLowPass(setLowPass);
+    } else if (label == "Decode RDS") {
+        radio.setRds(setRds);
+    } else if (label == "Hide DC spike") {
+        radio.setHideCentreSpike(setHideSpike);
+        store.set("hide_centre_spike", setHideSpike ? "1" : "0");
+    } else if (label == "Record" || label == "Folder" || label == "Name template") {
+        store.set("rec_type", setRecType ? "1" : "0");
+        store.set("rec_folder", recFolder);
+        store.set("rec_template", recTemplate);
+    }
+}
+
+// ------------------------------------------------------------- control bar --
+
+void Ui::Impl::setupControlBar() {
+    tuneSpin.label = "Freq";
+    tuneSpin.tooltip = "click the arrows (or turn the wheel) to tune by one step";
+    tuneSpin.setFormat([](double v) { return formatShort(v); });
+    tuneSpin.onChange = [this](double v) { tune(v); };
+    stepSpin.label = "Step";
+    stepSpin.tooltip = "the tuning step";
+    stepSpin.setRange(0, kStepCount - 1);
+    stepSpin.setFormat([](double v) { return formatShort(kSteps[std::max(0, std::min(kStepCount - 1, static_cast<int>(v + 0.5)))]); });
+    stepSpin.onChange = [this](double v) { stepIndex = std::max(0, std::min(kStepCount - 1, static_cast<int>(v + 0.5))); };
+    filterSpin.label = "Filter";
+    filterSpin.tooltip = "the receive filter's width";
+    filterSpin.setFormat([](double v) { return formatShort(v); });
+    filterSpin.onChange = [this](double v) { bandwidth.set(v); };
+    volSpin.label = "Vol";
+    volSpin.tooltip = "volume (+ / -)";
+    volSpin.setRange(0, 100).setStep(5).setFormat([](double v) { return fmt("%.0f%%", v); });
+    volSpin.onChange = [this](double v) { volume.set(v); };
+    sqlSpin.label = "Squelch";
+    sqlSpin.tooltip = "squelch (S / s): silences the sound below this level";
+    sqlSpin.setRange(-120, 0).setStep(2).setFormat([](double v) { return v <= -120 ? std::string("off") : fmt("%.0f dB", v); });
+    sqlSpin.onChange = [this](double v) { squelch.set(v); };
+    gainSpin.label = "Gain";
+    gainSpin.tooltip = "RF gain (G / g); below the lowest step: automatic";
+    gainSpin.setFormat([this](double v) {
+        const int i = static_cast<int>(std::floor(v + 0.5));
+        if (i < 0 || gainSteps.empty()) return std::string("auto");
+        return fmt("%.1f dB", gainSteps[std::min(static_cast<size_t>(i), gainSteps.size() - 1)]);
+    });
+    gainSpin.onChange = [this](double v) {
+        if (v < -0.5) app.trigger("radio.autoGain");
+        else gain.set(v);
+    };
+    muteToggle.label = "Mute";
+    muteToggle.tooltip = "mute (Space)";
+    muteToggle.onChange = [this](bool on) { radio.setMuted(on); };
+    syncControlBar();
+}
+
+// The bar shows what is true now, whoever changed it (keys, menus, sliders).
+void Ui::Impl::syncControlBar() {
+    // A click on the bar must not keep the keyboard: the arrow keys tune.
+    // (A box being typed into keeps it until Enter or Esc.)  The same for
+    // the Settings panel after a click, unless a text field there is being
+    // typed into; entered from the keyboard (, or Tab) it keeps the keys.
+    Widget* f = app.focused();
+    if (f == &settings && lastInputMouse) {
+        Widget* field = settings.focusedWidget();
+        if (!field || !dynamic_cast<TextInput*>(field)) app.clearFocus();
+    }
+    SpinBox* spins[] = {&tuneSpin, &stepSpin, &filterSpin, &volSpin, &sqlSpin, &gainSpin};
+    for (size_t i = 0; i < 6; ++i)
+        if (f == spins[i] && !spins[i]->editing()) app.clearFocus();
+    if (f == &muteToggle) app.clearFocus();
+    const RadioSettings s = radio.settings();
+    const double top = radio.maxFrequency();
+    tuneSpin.setRange(24e3, top > 0 ? top : 1.766e9).setStep(step());
+    if (!tuneSpin.editing()) tuneSpin.setValue(s.frequency);
+    if (!stepSpin.editing()) stepSpin.setValue(stepIndex);
+    filterSpin.setRange(bandwidth.min, bandwidth.max).setStep(bandwidth.step);
+    if (!filterSpin.editing()) filterSpin.setValue(s.bandwidth > 0 ? s.bandwidth : dsp::defaultBandwidth(s.mode));
+    if (!volSpin.editing()) volSpin.setValue(volume.value);
+    if (!sqlSpin.editing()) sqlSpin.setValue(squelch.value);
+    gainSpin.setRange(-1, gainSteps.empty() ? -1 : static_cast<double>(gainSteps.size() - 1));
+    if (!gainSpin.editing()) gainSpin.setValue(s.gainDb < 0 ? -1 : gain.value);
+    muteToggle.checked = s.muted;
+}
+
 void Ui::Impl::update() {
     radio.snapshot(snap);
     RadioSettings s = radio.settings();
+    syncControlBar();
+    syncSettings();
     const Theme& t = app.theme();
     ++framesSinceStart;
     if (showMessageLater && framesSinceStart == 3) {
@@ -1801,7 +2145,7 @@ void Ui::Impl::update() {
     ledOverload.on = snap.overload;
     ledOverload.useColor = true;
     ledOverload.color = t.bad;
-    ledRecord.on = radio.recording();
+    ledRecord.on = radio.recording() || radio.basebandRecording();
     ledRecord.useColor = true;
     ledRecord.color = t.bad;
     ledMute.on = s.muted;
@@ -2055,6 +2399,7 @@ void Ui::Impl::update() {
         status.addLeft(fmt("decoder behind %.0f", static_cast<double>(snap.decoderBlocksDropped)), t.accentText, t.warn);
     if (snap.samplesDropped) status.addLeft(fmt("dropped %.0f", static_cast<double>(snap.samplesDropped)), t.accentText, t.warn);
     if (radio.recording()) status.addLeft(fmt("REC %.0f s", radio.recordedSeconds()), t.accentText, t.bad);
+    if (radio.basebandRecording()) status.addLeft(fmt("REC IQ %.0f s", radio.basebandSeconds()), t.accentText, t.bad);
     if (surveyNext > 0) status.addLeft("SURVEY " + formatShort(surveyDials[surveyIndex]), t.accentText, t.warn);
     if (radio.replaying()) status.addLeft(fmt("REPLAY %.1f s", radio.replayPosition()), t.accentText, t.warn);
     if (scanKind != ScanOff)

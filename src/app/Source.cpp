@@ -209,6 +209,8 @@ public:
     bool setPpm(double ppm) { return rtl_.setFrequencyCorrection(ppm); }
     bool setBiasTee(bool on) { return rtl_.setBiasTee(on); }
     bool setDirectSampling(int mode) { return rtl_.setDirectSampling(mode); }
+    bool setOffsetTuning(bool on) { return rtl_.setOffsetTuning(on); }
+    bool setRtlAgc(bool on) { return rtl_.setRtlAgc(on); }
     std::string lastError() const { return rtl_.error(); }
 
 private:

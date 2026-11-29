@@ -132,7 +132,7 @@ std::string parse(int argc, char** argv, Options& o) {
             freqGiven = true;
             ++i;
         } else if ((a == "-m" || a == "--mode") && hasValue) {
-            if (!dsp::parseMode(v, o.radio.mode)) return "--mode: one of wfm, nfm, am, sam, usb, lsb, cw";
+            if (!dsp::parseMode(v, o.radio.mode)) return "--mode: one of wfm, nfm, am, sam, usb, lsb, cw, dsb, raw";
             ++i;
         } else if ((a == "-r" || a == "--rate") && hasValue) {
             if (!parseFrequency(v, o.sampleRate)) return "--rate: not a rate: " + v;  // "2.4" = 2.4 MS/s
@@ -235,7 +235,7 @@ std::string usage() {
            "\n"
            "Radio\n"
            "  -f, --freq FREQ         dial frequency: 100.3, 7074k, 145.8M, 1090MHz (default 100 MHz)\n"
-           "  -m, --mode MODE         wfm, nfm, am, sam, usb, lsb, cw (default wfm)\n"
+           "  -m, --mode MODE         wfm, nfm, am, sam, usb, lsb, cw, dsb, raw (default wfm)\n"
            "  -r, --rate RATE         sample rate, e.g. 2.048 or 2400000 (default 2.048 MS/s)\n"
            "  -g, --gain DB|auto      tuner gain (default auto)\n"
            "  --ppm N                 frequency correction in ppm\n"
@@ -276,7 +276,7 @@ std::string usage() {
            "\n"
            "Keys (F1 in the program shows them all)\n"
            "  Left/Right tune by the step   Up/Down step size   PgUp/PgDn 1 MHz\n"
-           "  Enter or f type a frequency   1-7 WFM NFM AM SAM USB LSB CW   b bands\n"
+           "  Enter or f type a frequency   1-9 WFM NFM AM SAM USB LSB CW DSB RAW   b bands\n"
            "  +/- volume  space mute  g/G gain (a auto)  s/S squelch  z/Z zoom\n"
            "  [ ] waterfall floor  { } waterfall range  t theme  c colors  R record  q quit\n"
            "  d decoder  M memory  l label  L log  n/N scan band/memories  K calibrate\n"

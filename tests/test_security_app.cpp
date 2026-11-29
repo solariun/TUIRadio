@@ -718,6 +718,31 @@ void testSdrConnect() {
     peer.shutdown();
 }
 
+// The recorder's name template: every code, and never a path.
+void testRecordingName() {
+    std::tm t;
+    std::memset(&t, 0, sizeof t);
+    t.tm_year = 2026 - 1900;
+    t.tm_mon = 10;
+    t.tm_mday = 29;
+    t.tm_hour = 7;
+    t.tm_min = 5;
+    t.tm_sec = 9;
+    check(app::recordingName("$t_$f_$h-$m-$s_$d-$M-$y", "audio", 98900000, t) == "audio_98900000_07-05-09_29-11-2026",
+          "recordingName: SDR++'s default template (" + app::recordingName("$t_$f_$h-$m-$s_$d-$M-$y", "audio", 98900000, t) + ")");
+    check(app::recordingName("x$$y$q", "baseband", 1, t) == "x_y_q", "recordingName: $$ and an unknown code are kept as text (then made safe)");
+    const std::string evil = app::recordingName("../../etc/passwd", "audio", 1, t);
+    check(evil.find('/') == std::string::npos && evil[0] != '.', "recordingName: a path in the template never escapes the folder (" + evil + ")");
+    check(app::recordingName("$f/../$t", "audio", 1e300, t).find('/') == std::string::npos &&
+              app::recordingName("$f", "audio", std::nan(""), t) == "0",
+          "recordingName: no path from the codes, an absurd frequency as 0");
+    check(app::recordingName("a\x1b[2Jb\n", "audio", 1, t) == "a_2Jb_" && terminalSafe(app::recordingName("\xe2\x80\xae", "audio", 1, t)),
+          "recordingName: control and bidi characters gone");
+    check(app::recordingName("", "audio", 1, t) == "tuiradio" && app::recordingName(std::string(5000, 'a'), "audio", 1, t).size() <= 120,
+          "recordingName: empty template named, long one capped");
+    check(app::isDirectory(g_dir) && !app::isDirectory(g_dir + "/no-such") && !app::isDirectory(""), "isDirectory: only existing folders");
+}
+
 // The final review's fixes: FIFOs and links never written, numbered new
 // files, whole-number settings clamped, keys / names never a comment.
 void testFinalReview() {
@@ -783,6 +808,7 @@ int main() {
     testWebSocket();
     testSdrConnect();
     testFinalReview();
+    testRecordingName();
     std::string cmd = "rm -rf '" + g_dir + "'";
     if (std::system(cmd.c_str()) != 0) std::printf("(could not remove %s)\n", g_dir.c_str());
     std::printf("%d checks, %d failed\n", g_pass + g_fail, g_fail);

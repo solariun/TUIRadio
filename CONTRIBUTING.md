@@ -62,6 +62,7 @@ Every library works without the program; each directory has a README.
 git clone --recursive https://github.com/solariun/TUIRadio.git
 make            # bin/tuiradio
 make test       # every test program and check-no-render
+make screenshots  # docs/img/*.png for the README (run it when the interface changes)
 bin/tuiradio --demo   # no hardware needed: a band of simulated stations
 ```
 

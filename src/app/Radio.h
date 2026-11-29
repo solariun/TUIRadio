@@ -73,6 +73,15 @@ struct RadioSettings {
     bool autoNotch;
     int voiceCleaner;     // AI voice cleaner (RNNoise): 0 off, 1 light, 2 medium, 3 strong, 4 full
     bool limiter;         // peak limiter + a short mute after a retune
+    // Source options (the Settings panel, as SDR++'s Source section).
+    bool offsetTuning;    // RTL-SDR E4000: librtlsdr's offset tuning (default on)
+    bool rtlAgc;          // RTL-SDR: the RTL2832U's digital AGC (default off)
+    bool iqCorrection;    // remove the DC offset from the IQ (default on)
+    bool invertIq;        // swap I and Q: a mirrored spectrum put right (default off)
+    // Radio options (as SDR++'s Radio section).
+    bool rds;             // decode RDS in WFM (default on)
+    bool audioHighPass;   // 300 Hz high-pass on the sound (default off)
+    bool audioLowPass;    // WFM: 15 kHz audio low-pass (default on)
 };
 
 // The sound being played, measured (the audio panel): what comes out of the
@@ -139,6 +148,16 @@ public:
     void setStereo(bool on);
     void setDeemphasis(double us);
     void setBiasTee(bool on);
+    // The Settings panel's options (each kept in settings()).
+    bool setSampleRate(double hz);        // re-centres and re-tunes; false if the source refused
+    void setDirectSampling(int mode);     // 0 off, 1 I, 2 Q
+    void setOffsetTuning(bool on);
+    void setRtlAgc(bool on);
+    void setIqCorrection(bool on);
+    void setInvertIq(bool on);
+    void setRds(bool on);
+    void setAudioHighPass(bool on);
+    void setAudioLowPass(bool on);
     void setMuted(bool on);
     void setFftSize(int n);
     // The clean-up filter fields of `f` (noiseBlanker ... limiter).
@@ -220,11 +239,28 @@ public:
     void stopRecording();
     bool recording() const;
     double recordedSeconds() const;
+    // Baseband recording: the raw unsigned 8-bit IQ as it arrives (rtl_sdr's
+    // .cu8; play it back with --file NAME --center HZ --rate RATE).  Same
+    // file rules as startRecording.
+    bool startBasebandRecording(const std::string& path, std::string& error, bool numbered = false, std::string* used = 0);
+    void stopBasebandRecording();
+    bool basebandRecording() const;
+    double basebandSeconds() const;
 
     RadioSettings settings() const;
     void snapshot(Snapshot& out) const;
     std::string sourceName() const;
     std::string sourceId() const;  // Source::deviceId()
+    // The centre spike in the spectrum and waterfall (on by default): the
+    // receiver's DC offset and the noise around it, strongest on zero-IF
+    // tuners (E4000, HackRF), flattened to the floor around it in the
+    // pictures only (the sound never comes from there: the dial is a
+    // quarter span away).
+    void setHideCentreSpike(bool on) { hideCentre_ = on; }
+    bool hideCentreSpike() const { return hideCentre_; }
+    // The flattening itself (dB per bin, DC in the middle), for tests.
+    static void flattenCentre(std::vector<float>& db, double binHz, double maxHz = 12000);
+    double maxFrequency() const;   // the receiver's top (Hz)
     std::string audioName() const;
     std::vector<double> gains() const;
     bool tunable() const;
@@ -247,6 +283,7 @@ private:
     double center_;  // guarded by mutex_ (the DSP thread copies it per block)
 
     std::atomic<bool> running_;
+    std::atomic<bool> hideCentre_;
 
     // The receiver link: watchLoop() reopens a source that failed to start
     // or stopped sending samples, every kRetrySeconds (guarded by mutex_).
@@ -340,6 +377,9 @@ private:
     void writeWav(const std::vector<float>& audio);
     void finishWav();
     FILE* wav_;
+    FILE* iqRec_;                 // baseband recording (guarded by mutex_)
+    unsigned long long iqRecBytes_;
+    double iqRecRate_;
     unsigned long wavFrames_;
 };
 

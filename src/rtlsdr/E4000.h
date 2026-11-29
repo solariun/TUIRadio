@@ -84,9 +84,16 @@ public:
     void setBandwidth(std::uint32_t hz) override;
 
     void setXtalFrequency(std::uint32_t hz) override { fosc_ = hz; }
-    std::uint32_t intermediateFrequency() const override { return 0; }
+    // 0 without offset tuning; with it, the offset (the RTL2832U shifts by it).
+    std::uint32_t intermediateFrequency() const override { return offsetTuning_ ? offset_ : 0; }
+    // On by default: the E4000's DC spike is large (librtlsdr's offset tuning).
+    bool setOffsetTuning(bool on) override;
+    bool offsetTuning() const override { return offsetTuning_; }
+    // The offset is 1.7 x half the rate (librtlsdr, after keenerd's 1/f
+    // noise measurements): 1.74 MHz at 2.048 MS/s.
+    void setSampleRate(std::uint32_t hz) override;
     bool invertedSpectrum() const override { return false; }
-    std::uint32_t minimumFrequency() const override { return kMinFrequency; }
+    std::uint32_t minimumFrequency() const override { return kMinFrequency + intermediateFrequency(); }
     std::uint64_t maximumFrequency() const override { return kMaxFrequency; }
     bool pllLocked() const override { return pllLocked_; }
     std::vector<double> gainSteps() const override;
@@ -119,6 +126,9 @@ private:
     Rtl2832u& rtl_;
     std::uint32_t fosc_;
     bool pllLocked_;
+    bool offsetTuning_;
+    std::uint32_t offset_;  // the oscillator's distance below the wanted frequency (Hz)
+    std::uint32_t rate_;
 };
 
 }  // namespace detail
