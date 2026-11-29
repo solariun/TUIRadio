@@ -54,6 +54,7 @@
 #include <graphicx/widgets.h>
 
 #include <deque>
+#include <map>
 #include <fstream>
 #include <sstream>
 #include <sys/time.h>
@@ -73,6 +74,10 @@ using namespace gfx::ui;
 using terminal::Event;
 
 namespace {
+
+// Actions with no key of their own (menu items), and Shift+arrows.
+const int kActShiftRight = 0x200001, kActShiftLeft = 0x200002, kActPeakHold = 0x200003, kActAveraging = 0x200004,
+          kActAlerts = 0x200005, kActShowMemories = 0x200006, kActDeleteMemory = 0x200007;
 
 const double kSteps[] = {1, 10, 50, 100, 500, 1000, 2500, 5000, 8333.333333, 9000, 10000, 12500, 25000, 50000, 100000, 200000, 1000000};
 const int kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
@@ -355,6 +360,9 @@ struct Ui::Impl {
     // main
     Plot spectrum;
     Waterfall waterfall;
+    // the audio panel: the played sound's spectrum, waveform and levels
+    Plot audioSpectrum, audioScope;
+    Meter audioL, audioR;
     DecoderView decoderView;
     gfx::ui::Label rdsLabel;
     // side
@@ -442,6 +450,28 @@ struct Ui::Impl {
     void snapshotPicture();
     // Clean-up filters, AUTO, the Signal Monitor, peak hold and alerts.
     void openMenu(Menu& m, int x);
+    // Every key's action, by key (and actions with no key, by an id above
+    // 0x200000): the keys and the toolbar menus run the same code, so each
+    // key has something to click (Gustavo: "all keys must have at least a
+    // mouse button of clickable object to interact with").
+    std::map<int, std::function<void()> > actions;
+    void bindAction(int key, std::function<void()> fn);
+    void act(int key);
+    struct MenuEntry {
+        std::string text, shortcut;
+        int action;     // 0: a separator
+        bool checked;
+    };
+    static MenuEntry entry(const std::string& text, const std::string& key, int action, bool checked = false);
+    static MenuEntry separator();
+    std::map<const Menu*, std::vector<int> > menuActions;
+    void setMenu(Menu& m, const std::vector<MenuEntry>& entries);
+    Menu tuneMenu, radioMenu, memoryMenu;
+    void fillTuneMenu();
+    void fillRadioMenu();
+    void fillMemoryMenu();
+    Rect menuAnchor;           // the toolbar button that opened a menu
+    bool menuAnchored;
     void fillFilterMenu();
     void fillViewMenu();
     void startAuto();
@@ -453,6 +483,12 @@ struct Ui::Impl {
     double monitorStart;       // Unix time of the monitor's first signal
     dsp::SpectrumExtras extras;
     bool peakHold, averaging, alerts;
+    bool showAudio;            // the audio panel (v, View menu)
+    AudioView audioNow;
+    std::vector<double> audioAvg;  // the audio spectrum, smoothed (dB)
+    void updateAudio();
+    double audioSpan() const;  // Hz shown by the audio spectrum
+    double scopeScale;         // the waveform's ± range (follows the sound)
     void setup();
     static double pcNow() {
         timeval tv;
@@ -512,12 +548,15 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
       showMessageLater(false),
       surveyIndex(0),
       surveyNext(0),
+      menuAnchored(false),
       autoWaiting(false),
       autoDabUntil(0),
       monitorStart(0),
       peakHold(false),
       averaging(false),
-      alerts(false) {
+      alerts(false),
+      showAudio(true),
+      scopeScale(0.1) {
     themes = themeNames();
     for (size_t i = 0; i < themes.size(); ++i)
         if (themes[i] == o.theme) themeIndex = i;
@@ -537,6 +576,7 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
     if (store.has("step")) stepIndex = std::max(0, std::min(kStepCount - 1, static_cast<int>(store.getNumber("step", stepIndex))));
     if (store.has("zoom")) zoom.value = store.getNumber("zoom", 0);
     if (store.has("wf_range")) wfRange.value = store.getNumber("wf_range", 50);
+    showAudio = store.get("audio_panel", "1") == "1";
 }
 
 void Ui::Impl::passband(double& lo, double& hi) const {
@@ -946,7 +986,8 @@ void Ui::Impl::savePicture(const Image& img, const std::string& kind) {
 // ------------------------------------------- filters, AUTO, monitor, view --
 
 void Ui::Impl::openMenu(Menu& m, int x) {
-    m.place(x, 4, screen());
+    if (menuAnchored) m.place(menuAnchor.x, menuAnchor.y + 1, screen());  // under its button
+    else m.place(x, 4, screen());
     app.openPopup(m);
 }
 
@@ -968,11 +1009,115 @@ void Ui::Impl::fillFilterMenu() {
     filterMenu.addItem("All off");
 }
 
+void Ui::Impl::bindAction(int key, std::function<void()> fn) {
+    actions[key] = fn;
+    app.bindKey(key, fn);
+}
+
+void Ui::Impl::act(int key) {
+    std::map<int, std::function<void()> >::iterator it = actions.find(key);
+    if (it == actions.end()) return;
+    app.clearFocus();  // as a key with nothing focused (the arrows tune)
+    it->second();
+}
+
+void Ui::Impl::setMenu(Menu& m, const std::vector<MenuEntry>& entries) {
+    m.items.clear();
+    std::vector<int>& ids = menuActions[&m];
+    ids.clear();
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!entries[i].action) m.addSeparator();
+        else m.addItem(entries[i].text, entries[i].shortcut, entries[i].checked);
+        ids.push_back(entries[i].action);
+    }
+    Menu* mp = &m;
+    m.onPick = [this, mp](int i) {
+        const std::vector<int>& k = menuActions[mp];
+        if (i >= 0 && i < static_cast<int>(k.size()) && k[static_cast<size_t>(i)]) act(k[static_cast<size_t>(i)]);
+    };
+}
+
+Ui::Impl::MenuEntry Ui::Impl::entry(const std::string& text, const std::string& key, int action, bool checked) {
+    MenuEntry e;
+    e.text = text;
+    e.shortcut = key;
+    e.action = action;
+    e.checked = checked;
+    return e;
+}
+Ui::Impl::MenuEntry Ui::Impl::separator() { return entry(std::string(), std::string(), 0); }
+
 void Ui::Impl::fillViewMenu() {
-    viewMenu.items.clear();
-    viewMenu.addItem("Peak hold", std::string(), peakHold);
-    viewMenu.addItem("Averaging", std::string(), averaging);
-    viewMenu.addItem("New-signal alerts", std::string(), alerts);
+    using namespace terminal;
+    std::vector<MenuEntry> e;
+    e.push_back(entry("Peak hold", "", kActPeakHold, peakHold));
+    e.push_back(entry("Averaging", "", kActAveraging, averaging));
+    e.push_back(entry("New-signal alerts", "", kActAlerts, alerts));
+    e.push_back(entry("Audio panel (spectrum, waveform, levels)", "v", 'v', showAudio));
+    e.push_back(separator());
+    e.push_back(entry(fmt("Zoom in (now x%.0f)", std::pow(2.0, std::floor(zoom.value + 0.5))), "z", 'z'));
+    e.push_back(entry("Zoom out", "Z", 'Z'));
+    e.push_back(entry("Waterfall floor up", "]", ']'));
+    e.push_back(entry("Waterfall floor down", "[", '['));
+    e.push_back(entry("Waterfall range wider", "}", '}'));
+    e.push_back(entry("Waterfall range narrower", "{", '{'));
+    e.push_back(entry("Next waterfall colors", "c", 'c'));
+    e.push_back(entry("Next theme", "t", 't'));
+    e.push_back(separator());
+    e.push_back(entry("The side list (bands, memories ...)", "b", 'b'));
+    e.push_back(entry("Keys and help", "F1", KeyF1));
+    setMenu(viewMenu, e);
+}
+
+void Ui::Impl::fillTuneMenu() {
+    using namespace terminal;
+    const bool dab = snap.decoderOn && snap.decoderKind == dec::Kind::Dab;
+    const bool services = decoderView.serviceMode && !decoderView.services.empty();
+    std::vector<MenuEntry> e;
+    e.push_back(entry(dab ? "Next DAB channel" : "Up one step (" + formatShort(step()) + ")", "\xE2\x86\x92", KeyRight));
+    e.push_back(entry(dab ? "Previous DAB channel" : "Down one step", "\xE2\x86\x90", KeyLeft));
+    e.push_back(entry("Up ten steps", "Shift+\xE2\x86\x92", kActShiftRight));
+    e.push_back(entry("Down ten steps", "Shift+\xE2\x86\x90", kActShiftLeft));
+    e.push_back(entry("Up 1 MHz", "PgUp", KeyPageUp));
+    e.push_back(entry("Down 1 MHz", "PgDn", KeyPageDown));
+    e.push_back(separator());
+    e.push_back(entry("Larger step", "\xE2\x86\x91", KeyUp));
+    e.push_back(entry("Smaller step", "\xE2\x86\x93", KeyDown));
+    e.push_back(separator());
+    e.push_back(entry("Type a frequency...", "Enter", 'f'));
+    e.push_back(entry("Next mode", "m", 'm'));
+    if (services) {
+        e.push_back(entry("Next station (DAB / DRM)", "j", 'j'));
+        e.push_back(entry("Previous station (DAB / DRM)", "k", 'k'));
+    }
+    setMenu(tuneMenu, e);
+}
+
+void Ui::Impl::fillRadioMenu() {
+    RadioSettings s = radio.settings();
+    std::vector<MenuEntry> e;
+    e.push_back(entry("Mute", "space", ' ', s.muted));
+    e.push_back(entry(fmt("Volume up (now %.0f%%)", volume.value), "+", '+'));
+    e.push_back(entry("Volume down", "-", '-'));
+    e.push_back(separator());
+    e.push_back(entry("Squelch up (" + squelch.format(squelch.value) + ")", "S", 'S'));
+    e.push_back(entry("Squelch down", "s", 's'));
+    e.push_back(entry("Filter wider (" + formatShort(bandwidth.value) + ")", "W", 'W'));
+    e.push_back(entry("Filter narrower", "w", 'w'));
+    e.push_back(separator());
+    e.push_back(entry("RF gain up", "G", 'G'));
+    e.push_back(entry("RF gain down", "g", 'g'));
+    e.push_back(entry("Automatic gain", "a", 'a', s.gainDb < 0));
+    setMenu(radioMenu, e);
+}
+
+void Ui::Impl::fillMemoryMenu() {
+    std::vector<MenuEntry> e;
+    e.push_back(entry("Save a memory here", "M", 'M'));
+    e.push_back(entry("Delete the selected memory", "Del", kActDeleteMemory));
+    e.push_back(entry("Show the memories", "", kActShowMemories));
+    e.push_back(entry(scanKind == ScanMemories ? "Stop scanning the memories" : "Scan the memories", "N", 'N'));
+    setMenu(memoryMenu, e);
 }
 
 void Ui::Impl::startAuto() {
@@ -1057,6 +1202,83 @@ void Ui::Impl::saveMonitorCsv() {
     f << radio.monitorCsv(monitorStart);
     if (f) say(std::string("saved ") + name);
     else say(std::string("cannot write ") + name);
+}
+
+// ------------------------------------------------------------- audio panel --
+
+// What the audio spectrum spans: the sound the mode can carry.
+double Ui::Impl::audioSpan() const {
+    RadioSettings s = radio.settings();
+    double span;
+    if (snap.decoderOn && (snap.decoderKind == dec::Kind::Dab || snap.decoderKind == dec::Kind::Drm)) span = 16000;
+    else {
+        switch (s.mode) {
+            case dsp::Mode::WFM: span = 16000; break;
+            case dsp::Mode::NFM: span = 5000; break;
+            case dsp::Mode::AM:
+            case dsp::Mode::SAM: span = s.bandwidth > 0 ? std::max(3000.0, s.bandwidth / 2 + 500) : 6000; break;
+            case dsp::Mode::CW: span = 2000; break;
+            default: span = s.bandwidth > 0 ? std::max(2000.0, s.bandwidth + 500) : 3500; break;  // USB, LSB
+        }
+    }
+    return audioNow.rate > 0 ? std::min(span, audioNow.rate / 2) : span;
+}
+
+void Ui::Impl::updateAudio() {
+    if (!audioSpectrum.visible) return;
+    const Theme& t = app.theme();
+    // 4096 points: ~12 Hz bins at 48 kHz; the scope shows 20 ms.
+    const int scopeSamples = static_cast<int>((audioNow.rate > 0 ? audioNow.rate : 48000) * 0.02);
+    radio.audioView(4096, scopeSamples, audioNow);
+    const double span = audioSpan();
+    audioSpectrum.xMin = 0;
+    audioSpectrum.xMax = span;
+    // Round grid steps (250 Hz ... 4 kHz), at most 8 divisions.
+    {
+        static const double steps[] = {250, 500, 1000, 2000, 4000};
+        double step = steps[4];
+        for (size_t i = 0; i < 5; ++i)
+            if (span / steps[i] <= 8.01) {
+                step = steps[i];
+                break;
+            }
+        audioSpectrum.xTicks = std::max(1, static_cast<int>(span / step + 0.5));
+    }
+    if (audioNow.rate > 0 && !audioNow.spectrum.empty()) {
+        const double binHz = audioNow.rate / (2.0 * (audioNow.spectrum.size() - 1));
+        const size_t n = std::min(audioNow.spectrum.size(), static_cast<size_t>(span / binHz) + 1);
+        if (audioAvg.size() != n) audioAvg.assign(audioNow.spectrum.begin(), audioNow.spectrum.begin() + static_cast<long>(n));
+        // rises at once, falls smoothly (easier to read than the raw FFT)
+        for (size_t k = 0; k < n; ++k) {
+            const double v = audioNow.spectrum[k];
+            audioAvg[k] = v > audioAvg[k] ? v : audioAvg[k] + 0.35 * (v - audioAvg[k]);
+        }
+        audioSpectrum.series[0].y = audioAvg;
+        audioScope.series[0].y.assign(audioNow.scope.begin(), audioNow.scope.end());
+        // The scope follows the sound's size (quiet audio still shows its
+        // shape): up at once, down slowly; the meters give the level.
+        double pk = 0;
+        for (size_t i = 0; i < audioNow.scope.size(); ++i) pk = std::max(pk, std::fabs(static_cast<double>(audioNow.scope[i])));
+        const double want = std::max(0.005, pk * 1.15);
+        scopeScale = want > scopeScale ? want : scopeScale + 0.05 * (want - scopeScale);
+        audioScope.yMin = -scopeScale;
+        audioScope.yMax = scopeScale;
+        audioScope.tooltip = fmt("waveform, 20 ms; full height = %.2f of full scale", scopeScale);
+        audioScope.xMin = 0;
+        audioScope.xMax = static_cast<double>(audioNow.scope.size());
+    } else {
+        audioSpectrum.series[0].y.clear();
+        audioScope.series[0].y.clear();
+    }
+    audioScope.series[0].useColor = true;
+    audioScope.series[0].color = audioNow.levels.clipped ? t.bad : t.good;
+    const dsp::AudioLevels& l = audioNow.levels;
+    audioL.update(std::max(-60.0, l.rmsL), 0.5);
+    audioR.update(std::max(-60.0, l.rmsR), 0.5);
+    audioL.valueText = l.rmsL <= -119 ? std::string("   -- dB") : fmt("%5.1f dB", l.rmsL);
+    audioR.valueText = l.rmsR <= -119 ? std::string("   -- dB") : fmt("%5.1f dB", l.rmsR);
+    audioL.tooltip = fmt("left: RMS %.1f dBFS", l.rmsL) + fmt(", peak %.1f dBFS", l.peakL);
+    audioR.tooltip = fmt("right: RMS %.1f dBFS", l.rmsR) + fmt(", peak %.1f dBFS", l.peakR);
 }
 
 // ------------------------------------------------------------------- lists --
@@ -1191,6 +1413,7 @@ void Ui::Impl::saveState() {
     store.setNumber("step", stepIndex);
     store.setNumber("zoom", zoom.value);
     store.setNumber("wf_range", wfRange.value);
+    store.set("audio_panel", showAudio ? "1" : "0");
     std::string error;
     store.save(error);  // nothing useful to do with an error at exit
 }
@@ -1220,6 +1443,49 @@ void Ui::Impl::build() {
     meter.scale.push_back(std::make_pair(-20.0, std::string("-20 dB")));
     levelHistory.min = -120;
     levelHistory.max = -10;
+
+    // The audio panel.
+    audioSpectrum.showGrid = true;
+    audioSpectrum.maxDecimation = true;
+    audioSpectrum.xTicks = 6;
+    audioSpectrum.yTicks = 2;
+    audioSpectrum.yMin = -100;
+    audioSpectrum.yMax = 0;
+    audioSpectrum.formatX = [](double hz) {
+        char b[32];
+        if (hz < 999.5) std::snprintf(b, sizeof(b), "%.0f", hz);
+        else std::snprintf(b, sizeof(b), "%gk", std::floor(hz / 10 + 0.5) / 100);
+        return std::string(b);
+    };
+    audioSpectrum.formatY = [](double v) { return fmt("%.0f", v); };
+    {
+        Plot::Series as;
+        as.fill = true;
+        as.useColor = false;
+        as.color = rgb(0, 0, 0);
+        audioSpectrum.series.push_back(as);
+        Plot::Series wave;
+        wave.fill = false;
+        wave.useColor = false;
+        wave.color = rgb(0, 0, 0);
+        audioScope.series.push_back(wave);
+    }
+    audioScope.showAxes = false;
+    audioScope.showGrid = true;
+    audioScope.xTicks = 4;
+    audioScope.yTicks = 2;
+    audioScope.yMin = -1;
+    audioScope.yMax = 1;
+    Meter* audioMeters[] = {&audioL, &audioR};
+    for (int i = 0; i < 2; ++i) {
+        Meter& m = *audioMeters[i];
+        m.label = i == 0 ? "L" : "R";
+        m.min = -60;
+        m.max = 0;
+        m.warnAt = -12;
+        m.badAt = -1;
+        m.segmented = true;
+    }
 
     spectrum.showGrid = true;
     spectrum.maxDecimation = true;
@@ -1279,6 +1545,14 @@ void Ui::Impl::build() {
     Tool tools[] = {
         {"Decoder \xE2\x96\xBE", [this]() { openDecoderMenu(); }},
         {"AUTO", [this]() { startAuto(); }},
+        {"Tune \xE2\x96\xBE", [this]() {
+             fillTuneMenu();
+             openMenu(tuneMenu, 12);
+         }},
+        {"Radio \xE2\x96\xBE", [this]() {
+             fillRadioMenu();
+             openMenu(radioMenu, 20);
+         }},
         {"Filters \xE2\x96\xBE", [this]() {
              fillFilterMenu();
              openMenu(filterMenu, 12);
@@ -1288,16 +1562,15 @@ void Ui::Impl::build() {
              fillViewMenu();
              openMenu(viewMenu, 32);
          }},
-        {"Memory +", [this]() { saveMemory(); }},
+        {"Memory \xE2\x96\xBE", [this]() {
+             fillMemoryMenu();
+             openMenu(memoryMenu, 40);
+         }},
         {"Label", [this]() { labelHere(); }},
         {"Log", [this]() { logHere(); }},
         {"Scan", [this]() {
              if (scanKind != ScanOff) stopScan();
              else startScan(ScanBand);
-         }},
-        {"Scan mem", [this]() {
-             if (scanKind != ScanOff) stopScan();
-             else startScan(ScanMemories);
          }},
         {"Calibrate", [this]() { calibrate(); }},
         {"Record", [this]() { toggleRecording(); }},
@@ -1342,7 +1615,14 @@ void Ui::Impl::build() {
     for (size_t i = 0; i < sizeof(tools) / sizeof(tools[0]); ++i) {
         std::unique_ptr<Button> b(new Button(tools[i].label));
         b->brackets = false;
-        b->onPress = tools[i].action;
+        Button* raw = b.get();
+        std::function<void()> action = tools[i].action;
+        b->onPress = [this, raw, action]() {  // menus open under their button
+            menuAnchor = raw->bounds;
+            menuAnchored = true;
+            action();
+            menuAnchored = false;
+        };
         toolbar.push_back(std::move(b));
     }
 
@@ -1510,19 +1790,6 @@ void Ui::Impl::build() {
         } else if (i == 4) saveMonitorCsv();
     };
     viewMenu.title = "Spectrum";
-    viewMenu.onPick = [this](int i) {
-        if (i == 0) peakHold = !peakHold;
-        else if (i == 1) averaging = !averaging;
-        else if (i == 2) {
-            alerts = !alerts;
-            if (alerts) extras.restart();
-            say(alerts ? "alerts on: learning the band for 10 s, then new signals are announced" : "alerts off");
-        }
-        extras.setPeakHold(peakHold);
-        extras.setAveraging(averaging);
-        extras.setAlerts(alerts);
-        if (spectrum.series.size() > 1 && !peakHold) spectrum.series[1].y.clear();
-    };
 
     help.title = "Keys";
     help.buttons.assign(1, "Close");
@@ -1538,16 +1805,19 @@ void Ui::Impl::build() {
         "T           set the clock from a time signal (time decoder)\n"
         "A           AUTO: work out what the signal is      F  clean-up filters (blanker, NR, AI voice)\n"
         "O           watch this signal (Signal Monitor)    Del  stop watching (Monitor list)\n"
+        "v           the audio panel: the sound's spectrum, waveform and L/R levels\n"
         "j / k       DAB / DRM: next / previous station (or click it); DAB: Left/Right step channels\n"
         "+ / -, space  volume, mute                       g / G, a  RF gain down / up, auto\n"
         "s / S       squelch down / up                    w / W  filter narrower / wider\n"
         "z / Z       zoom in / out                        [ ] { }  waterfall floor / range\n"
         "t / c       theme / waterfall colors             F1, h, ?  this help    q  quit\n"
         "\n"
-        "Mouse: click or drag on the spectrum or waterfall to tune, the wheel steps.";
+        "Mouse: click or drag on the spectrum or waterfall to tune, the wheel steps. Every key is also\n"
+        "in a toolbar menu (Tune, Radio, View, Memory, ...), each item showing its key.";
 
     Widget* all[] = {&freqText, &unitLabel, &infoLabel, &clockLabel, &modes, &ledStereo, &ledRds, &ledSquelch, &ledOverload,
-                     &ledRecord, &ledMute, &ledScan, &ledDecoder, &meter, &levelHistory, &spectrum, &waterfall, &decoderView,
+                     &ledRecord, &ledMute, &ledScan, &ledDecoder, &meter, &levelHistory, &spectrum, &waterfall,
+                     &audioSpectrum, &audioScope, &audioL, &audioR, &decoderView,
                      &rdsLabel, &listPanel, &listTabs, &list, &controlsPanel, &volume, &squelch, &gain, &autoGain,
                      &bandwidth, &zoom, &wfFloor, &wfRange, &stereo, &biasTee, &status};
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i) app.add(*all[i]);
@@ -1602,12 +1872,25 @@ void Ui::Impl::layout(const Rect& r) {
     rdsLabel.bounds = rect(1, h - 2, w - 2, 1);
     Rect main = rect(0, 5, w - side - (side ? 1 : 0), h - 5 - 2);
     int decH = decoderView.visible ? std::max(5, main.height / 3) : 0;
-    int rest = main.height - decH;
+    // The audio panel: 6 rows when there is room for it (and the
+    // spectrum and waterfall keep at least 12).
+    int audioH = showAudio && main.height - decH >= 18 ? 6 : 0;
+    int rest = main.height - decH - audioH;
     int specH = std::max(4, rest * 2 / 5);
     spectrum.bounds = rect(main.x, main.y, main.width, specH);
     Rect pa = spectrum.plotArea();
     waterfall.bounds = rect(main.x + pa.x, main.y + specH, std::max(1, main.width - pa.x), rest - specH);
-    decoderView.bounds = rect(main.x, main.y + rest, main.width, decH);
+    {
+        Widget* aw[] = {&audioSpectrum, &audioScope, &audioL, &audioR};
+        for (size_t i = 0; i < 4; ++i) aw[i]->visible = audioH > 0;
+        int ay = main.y + rest, rw = std::min(44, main.width / 3);
+        audioSpectrum.bounds = rect(main.x, ay, main.width - rw - 1, audioH);
+        int rx = main.x + main.width - rw;
+        audioL.bounds = rect(rx, ay, rw, 1);
+        audioR.bounds = rect(rx, ay + 1, rw, 1);
+        audioScope.bounds = rect(rx, ay + 2, rw, std::max(1, audioH - 2));
+    }
+    decoderView.bounds = rect(main.x, main.y + rest + audioH, main.width, decH);
     bool showSide = side > 0;
     Widget* sideWidgets[] = {&listPanel, &listTabs, &list, &controlsPanel, &volume, &squelch, &gain, &autoGain, &bandwidth,
                              &zoom, &wfFloor, &wfRange, &stereo, &biasTee};
@@ -1641,7 +1924,7 @@ void Ui::Impl::bindKeys() {
     using namespace terminal;
     // Tuning keys also stop a scan.
     // (With the side list focused, Left/Right change its tab instead.)
-    app.bindKey(KeyRight, [this]() {
+    bindAction(KeyRight, [this]() {
         if (app.focused() == &list) {
             listTabs.selected = (listTabs.selected + 1) % 5;
             listTabs.onChange(listTabs.selected);
@@ -1657,7 +1940,7 @@ void Ui::Impl::bindKeys() {
         }
         tune(radio.settings().frequency + step());
     });
-    app.bindKey(KeyLeft, [this]() {
+    bindAction(KeyLeft, [this]() {
         if (app.focused() == &list) {
             listTabs.selected = (listTabs.selected + 4) % 5;
             listTabs.onChange(listTabs.selected);
@@ -1673,78 +1956,82 @@ void Ui::Impl::bindKeys() {
         }
         tune(radio.settings().frequency - step());
     });
-    app.bindKey(KeyUp, [this]() { stepIndex = std::min(kStepCount - 1, stepIndex + 1); });
-    app.bindKey(KeyDown, [this]() { stepIndex = std::max(0, stepIndex - 1); });
-    app.bindKey(KeyPageUp, [this]() {
+    bindAction(KeyUp, [this]() { stepIndex = std::min(kStepCount - 1, stepIndex + 1); });
+    bindAction(KeyDown, [this]() { stepIndex = std::max(0, stepIndex - 1); });
+    bindAction(KeyPageUp, [this]() {
         stopScan();
         tune(radio.settings().frequency + 1e6, false);
     });
-    app.bindKey(KeyPageDown, [this]() {
+    bindAction(KeyPageDown, [this]() {
         stopScan();
         tune(radio.settings().frequency - 1e6, false);
     });
     std::function<void()> askFrequency = [this]() { this->askFrequency(); };
-    app.bindKey(KeyEnter, askFrequency);
-    app.bindKey('f', askFrequency);
+    bindAction(KeyEnter, askFrequency);
+    bindAction('f', askFrequency);
     for (int i = 0; i < kModeCount; ++i) {
         dsp::Mode m = kModes[i];
-        app.bindKey('1' + i, [this, m]() { setMode(m); });
+        bindAction('1' + i, [this, m]() { setMode(m); });
     }
-    app.bindKey('m', [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); });
-    app.bindKey('b', [this]() {
+    bindAction('m', [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); });
+    bindAction('b', [this]() {
         if (list.visible) app.focus(list);
     });
-    app.bindKey(KeyTab, [this]() { app.focusNext(false); });
-    app.bindKey(KeyEscape, [this]() {
+    bindAction(KeyTab, [this]() { app.focusNext(false); });
+    bindAction(KeyEscape, [this]() {
         if (scanKind != ScanOff) stopScan();
         else app.clearFocus();
     });
-    app.bindKey('+', [this]() { volume.set(volume.value + 5); });
-    app.bindKey('=', [this]() { volume.set(volume.value + 5); });
-    app.bindKey('-', [this]() { volume.set(volume.value - 5); });
-    app.bindKey(' ', [this]() { radio.setMuted(!radio.settings().muted); });
-    app.bindKey('g', [this]() { gain.set(gain.value - 1); });
-    app.bindKey('G', [this]() { gain.set(gain.value + 1); });
-    app.bindKey('a', [this]() {
+    bindAction('+', [this]() { volume.set(volume.value + 5); });
+    bindAction('=', [this]() { volume.set(volume.value + 5); });
+    bindAction('-', [this]() { volume.set(volume.value - 5); });
+    bindAction(' ', [this]() { radio.setMuted(!radio.settings().muted); });
+    bindAction('g', [this]() { gain.set(gain.value - 1); });
+    bindAction('G', [this]() { gain.set(gain.value + 1); });
+    bindAction('a', [this]() {
         autoGain.checked = true;
         radio.setGain(-1);
     });
-    app.bindKey('s', [this]() { squelch.set(squelch.value - 2); });
-    app.bindKey('S', [this]() { squelch.set(squelch.value + 2); });
-    app.bindKey('w', [this]() { bandwidth.set(bandwidth.value - bandwidth.step); });
-    app.bindKey('W', [this]() { bandwidth.set(bandwidth.value + bandwidth.step); });
-    app.bindKey('z', [this]() { zoom.set(zoom.value + 1); });
-    app.bindKey('Z', [this]() { zoom.set(zoom.value - 1); });
-    app.bindKey('[', [this]() {
+    bindAction('s', [this]() { squelch.set(squelch.value - 2); });
+    bindAction('S', [this]() { squelch.set(squelch.value + 2); });
+    bindAction('w', [this]() { bandwidth.set(bandwidth.value - bandwidth.step); });
+    bindAction('W', [this]() { bandwidth.set(bandwidth.value + bandwidth.step); });
+    bindAction('z', [this]() { zoom.set(zoom.value + 1); });
+    bindAction('Z', [this]() { zoom.set(zoom.value - 1); });
+    bindAction('[', [this]() {
         autoFloor = false;
         wfFloor.set(wfFloor.value - 2);
     });
-    app.bindKey(']', [this]() {
+    bindAction(']', [this]() {
         autoFloor = false;
         wfFloor.set(wfFloor.value + 2);
     });
-    app.bindKey('{', [this]() { wfRange.set(wfRange.value - 5); });
-    app.bindKey('}', [this]() { wfRange.set(wfRange.value + 5); });
-    app.bindKey('t', [this]() {
+    bindAction('{', [this]() { wfRange.set(wfRange.value - 5); });
+    bindAction('}', [this]() { wfRange.set(wfRange.value + 5); });
+    bindAction('t', [this]() {
         themeIndex = (themeIndex + 1) % themes.size();
         app.setTheme(theme(themes[themeIndex]));
         waterfall.clear();
     });
-    app.bindKey('c', [this]() {
+    bindAction('c', [this]() {
         mapIndex = mapIndex + 1 >= static_cast<int>(maps.size()) ? -1 : mapIndex + 1;
         waterfall.clear();
     });
-    app.bindKey('R', [this]() { toggleRecording(); });
-    app.bindKey('A', [this]() { startAuto(); });
-    app.bindKey('F', [this]() {
+    bindAction('R', [this]() { toggleRecording(); });
+    bindAction('A', [this]() { startAuto(); });
+    bindAction('v', [this]() {
+        showAudio = !showAudio;
+        app.relayout();
+    });
+    bindAction('F', [this]() {
         fillFilterMenu();
         openMenu(filterMenu, 12);
     });
-    app.bindKey('O', [this]() { monitorHere(); });
-    app.bindKey('d', [this]() { openDecoderMenu(); });
-    app.bindKey('D', [this]() { stopDecoder(); });
-    app.bindKey('M', [this]() { saveMemory(); });
-    app.bindKey(KeyDelete, [this]() {
+    bindAction('O', [this]() { monitorHere(); });
+    bindAction('d', [this]() { openDecoderMenu(); });
+    bindAction('D', [this]() { stopDecoder(); });
+    bindAction('M', [this]() { saveMemory(); });
+    bindAction(KeyDelete, [this]() {
         if (listTabs.selected == 1 && list.selected >= 0 && list.selected < static_cast<int>(store.memories.size())) {
             store.memories.erase(store.memories.begin() + list.selected);
             fillList();
@@ -1753,17 +2040,17 @@ void Ui::Impl::bindKeys() {
             fillList();
         }
     });
-    app.bindKey('l', [this]() { labelHere(); });
-    app.bindKey('L', [this]() { logHere(); });
-    app.bindKey('n', [this]() {
+    bindAction('l', [this]() { labelHere(); });
+    bindAction('L', [this]() { logHere(); });
+    bindAction('n', [this]() {
         if (scanKind == ScanBand) stopScan();
         else startScan(ScanBand);
     });
-    app.bindKey('N', [this]() {
+    bindAction('N', [this]() {
         if (scanKind == ScanMemories) stopScan();
         else startScan(ScanMemories);
     });
-    app.bindKey('K', [this]() { calibrate(); });
+    bindAction('K', [this]() { calibrate(); });
     // DAB / DRM: next / previous station.
     std::function<void(int)> stepService = [this](int dir) {
         const std::vector<dec::Service>& sv = decoderView.services;
@@ -1775,15 +2062,56 @@ void Ui::Impl::bindKeys() {
         unsigned id = sv[static_cast<size_t>(next)].id;
         radio.decoderCommand([id](dec::Decoder& d) { d.selectService(id); });
     };
-    app.bindKey('j', [stepService]() { stepService(1); });
-    app.bindKey('k', [stepService]() { stepService(-1); });
-    app.bindKey('T', [this]() { setClock(); });
+    bindAction('j', [stepService]() { stepService(1); });
+    bindAction('k', [stepService]() { stepService(-1); });
+    bindAction('T', [this]() { setClock(); });
     std::function<void()> showHelp = [this]() { this->showHelp(); };
-    app.bindKey(KeyF1, showHelp);
-    app.bindKey('h', showHelp);
-    app.bindKey('?', showHelp);
-    app.bindKey('q', [this]() { app.quit(); });
-    app.bindKey('Q', [this]() { app.quit(); });
+    bindAction(KeyF1, showHelp);
+    bindAction('h', showHelp);
+    bindAction('?', showHelp);
+    bindAction('q', [this]() { app.quit(); });
+    bindAction('Q', [this]() { app.quit(); });
+    // Shift+arrows (seen by onUnhandled) and the menu-only actions.
+    actions[kActShiftRight] = [this]() {
+        stopScan();
+        tune(radio.settings().frequency + 10 * step());
+    };
+    actions[kActShiftLeft] = [this]() {
+        stopScan();
+        tune(radio.settings().frequency - 10 * step());
+    };
+    actions[kActPeakHold] = [this]() {
+        peakHold = !peakHold;
+        extras.setPeakHold(peakHold);
+        if (spectrum.series.size() > 1 && !peakHold) spectrum.series[1].y.clear();
+    };
+    actions[kActAveraging] = [this]() {
+        averaging = !averaging;
+        extras.setAveraging(averaging);
+    };
+    actions[kActAlerts] = [this]() {
+        alerts = !alerts;
+        if (alerts) extras.restart();
+        extras.setAlerts(alerts);
+        say(alerts ? "alerts on: learning the band for 10 s, then new signals are announced" : "alerts off");
+    };
+    actions[kActShowMemories] = [this]() {
+        listTabs.selected = 1;
+        fillList();
+    };
+    actions[kActDeleteMemory] = [this]() {
+        if (listTabs.selected != 1 || list.selected < 0 || list.selected >= static_cast<int>(store.memories.size())) {
+            listTabs.selected = 1;
+            fillList();
+            say("choose the memory in the Memories list, then Delete again");
+            return;
+        }
+        const std::string name = store.memories[static_cast<size_t>(list.selected)].name;
+        store.memories.erase(store.memories.begin() + list.selected);
+        fillList();
+        say("memory deleted: " + name);
+    };
+
     app.onUnhandled = [this](const Event& e) {
         // The frequency display: click types a new one, the wheel tunes.
         if (e.type == EventType::Mouse && freqText.bounds.contains(e.x, e.y)) {
@@ -1793,8 +2121,8 @@ void Ui::Impl::bindKeys() {
             return;
         }
         if (e.type != EventType::Key || !e.shift) return;
-        if (e.key == KeyRight) tune(radio.settings().frequency + 10 * step());
-        if (e.key == KeyLeft) tune(radio.settings().frequency - 10 * step());
+        if (e.key == KeyRight) act(kActShiftRight);
+        if (e.key == KeyLeft) act(kActShiftLeft);
     };
 }
 
@@ -1994,6 +2322,8 @@ void Ui::Impl::update() {
         Plot::Marker wm = {(s.frequency - winLow) / (winHigh - winLow), t.accent, std::string()};
         waterfall.markers.push_back(wm);
     }
+
+    updateAudio();
 
     // Decoder panel.
     if (decoderView.visible) {

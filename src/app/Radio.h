@@ -38,6 +38,7 @@
 #include "../audio/AudioOutput.h"
 #include "../decoders/Decoder.h"
 #include "../decoders/Heard.h"
+#include "../dsp/AudioAnalyzer.h"
 #include "../dsp/AutoMode.h"
 #include "../dsp/Receiver.h"
 #include "../dsp/SignalMonitor.h"
@@ -72,6 +73,16 @@ struct RadioSettings {
     bool autoNotch;
     int voiceCleaner;     // AI voice cleaner (RNNoise): 0 off, 1 light, 2 medium, 3 strong, 4 full
     bool limiter;         // peak limiter + a short mute after a retune
+};
+
+// The sound being played, measured (the audio panel): what comes out of the
+// speakers now (the sound card's queue taken into account).
+struct AudioView {
+    AudioView() : rate(0) {}
+    double rate;                  // Hz (0: no sound yet)
+    std::vector<float> spectrum;  // dBFS, bins 0 .. rate / 2
+    std::vector<float> scope;     // mono samples, from a rising zero crossing
+    dsp::AudioLevels levels;      // over the last 50 ms
 };
 
 // What the user interface shows, copied out of the DSP thread.
@@ -142,6 +153,9 @@ public:
     std::vector<dec::Service> decoderServices() const;
     // Whole pictures from the decoder (DAB/DRM slideshow) since the last call.
     void takeDecoderImages(std::vector<dec::Decoder::EncodedImage>& out);
+    // The played sound's spectrum (fftSize points), waveform (scopeSamples)
+    // and levels, as heard now (any thread).
+    void audioView(int fftSize, int scopeSamples, AudioView& out) const;
     // Centre the stick exactly on the dial (DAB: the 1.5 MHz ensemble must
     // fit in the span) instead of a quarter span away.
     void setCenterOnDial(bool on);
@@ -264,6 +278,12 @@ private:
     std::string decText_;                          // waiting for the UI
     std::vector<std::vector<float> > decColumns_;  // waiting for the UI
     std::vector<dec::PictureLine> decLines_;       // waiting for the UI
+
+    // Every block sent to the sound card (receiver, decoder, replay), for
+    // audioView().
+    void tapAudio(const float* stereo, std::size_t frames);
+    mutable std::mutex audioTapMutex_;
+    dsp::AudioAnalyzer audioTap_;
 
     // AUTO and the monitor (guarded by analysisMutex_, used by the DSP thread).
     mutable std::mutex analysisMutex_;

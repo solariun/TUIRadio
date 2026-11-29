@@ -44,12 +44,13 @@ much of this code comes from (see *Credits*), but TUIRadio is its own program.
 | **AUTO** | **A** (or *AUTO*) listens about 2 s near the dial and says what the signal is (CW, RTTY, NAVTEX, DSC, PSK31, Hell, fax, SSTV, FT8, WWV, WSPR, DRM, AM, SSB voice to within a few Hz, NFM; DAB, airband, AIS, APRS, ACARS by frequency), then tunes, sets the mode and starts the decoder |
 | **Clean-up filters** | **F** (or *Filters ▾*): noise blanker (clicks, ignition), noise reduction (low / medium / high), hum filter (50 / 60 Hz), auto notch (whistles), the **AI voice cleaner** (RNNoise, light … full), limiter with a short mute after each retune; for AM, SAM, USB, LSB (blanker and hum also CW) |
 | **Signal Monitor** | **O** watches the signal you are on (up to 8 at once, measured all the time from the stick's samples): level, S/N, how often and how long it transmits ("every 10.0 s"), occupancy, fades, drift, optionally followed as it drifts; the *Monitor* tab lists them (Enter tunes, Del stops), *Monitor ▾* saves a CSV log |
+| **Audio panel** | the sound you hear, measured: its spectrum (to 16 kHz in WFM, the passband in SSB/AM/CW), a 20 ms waveform (it follows the sound's size; red when clipping) and left/right level meters in dBFS; in step with the speakers (the sound card's queue is allowed for); **v** or *View ▾* shows / hides it |
 | **Spectrum extras** | *View ▾*: peak hold, averaging, **new-signal alerts** (a signal where there was none for 2 minutes is announced and marked "new") |
 | **Likely bands open** | the *Heard* tab starts with the HF bands probably open now (ham and broadcast), from your locator (*Setup*) and the time of day |
 | **Band survey** | *Survey*: FT8 on every band from 80 m to 10 m in turn, so the Heard tab shows which bands are open |
 | **Replay, IQ, snapshot** | *Replay* plays the last 20 s again (tune around in it); *Save IQ* writes them as a `.cu8` recording (`--file` plays it); *Snapshot* saves the spectrum and waterfall as a PNG |
 | **Backup** | `--backup FILE` / `--restore FILE`: the settings, memories, labels and clock in one file |
-| **Mouse** | everything: a toolbar under the header for every action (Decoder ▾, AUTO, Filters ▾, Monitor ▾, View ▾, Memory +, Label, Log, Scan, Scan mem, Calibrate, Record, Save picture, Set clock, Replay, Save IQ, Snapshot, Setup, Survey, Theme, Help, Quit; it wraps onto a second row in narrow windows), OK / Cancel in prompts, the tabs, lists, sliders and check boxes; click the frequency to type one, the wheel over it tunes; click on the spectrum or waterfall to tune; click the decoder panel's title to change decoder |
+| **Mouse** | everything, every key included: a toolbar under the header (Decoder ▾, AUTO, Tune ▾, Radio ▾, Filters ▾, Monitor ▾, View ▾, Memory ▾, Label, Log, Scan, Calibrate, Record, Save picture, Set clock, Replay, Save IQ, Snapshot, Setup, Survey, Theme, Help, Quit; it wraps onto a second row in narrow windows; each menu item shows its key), OK / Cancel in prompts, the tabs, lists, sliders and check boxes; click the frequency to type one, the wheel over it tunes; click on the spectrum or waterfall to tune; click the decoder panel's title to change decoder |
 | **Memories, labels, log** | named memories (frequency, mode, filter); your own labels drawn on the spectrum; a logbook (`logbook.csv`: UTC time, frequency, mode, level, SNR, station, notes) |
 | **Scan** | the current band in its channel steps, or the memories; stops on a signal, goes on 2 s after it ends |
 | **Calibration** | K on a station of known frequency (FM broadcast, a time signal): the stick's error in ppm is measured and corrected |
@@ -149,42 +150,46 @@ bin/tuiradio --headless 10 -f 94.0    # no interface: one status line per second
 
 `tuiradio --help` lists every option.
 
-### Keys
+### Keys and mouse
 
-| Key | Does |
-|-----|------|
-| ← / → | tune one step (Shift: ten) |
-| ↑ / ↓ | larger / smaller step |
-| PgUp / PgDn | ±1 MHz |
-| Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) |
-| 1 … 7, m | WFM, NFM, AM, SAM, USB, LSB, CW; next mode |
-| b | the side list: Bands, Memories, Log, Heard, Monitor tabs (← → change tab, ↑ ↓ Enter) |
-| Tab / Esc | move through the side controls / give the keys back to tuning |
-| + / -, space | volume, mute |
-| g / G, a | RF gain down / up, automatic gain |
-| s / S | squelch down / up |
-| w / W | filter narrower / wider |
-| z / Z | zoom the spectrum and waterfall in / out |
-| [ ] { } | waterfall floor, waterfall range |
-| t, c | next theme, next waterfall colors |
-| R | record the sound to `tuiradio-DATE-TIME.wav` |
-| d / D | decoder menu / decoder off |
-| M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory |
-| l | label this frequency on the spectrum (empty text removes it) |
-| L | log what you hear (with your notes) |
-| n / N | scan this band / the memories (Esc or any tuning key stops) |
-| K | calibrate on a station of known frequency |
-| T | set the clock from the time decoder's last full time code |
-| A | AUTO: find out what the signal near the dial is, and set everything for it |
-| F | the clean-up filters |
-| O, Del | watch this signal (Signal Monitor) / stop watching the selected one (Monitor tab) |
-| j / k | DAB, DRM: next / previous station; with DAB, ← / → step the channels |
-| F1, h, ? | help |
-| q | quit |
+Every key also has something to click: the toolbar's menus list each action
+with its key.
 
-**Mouse:** click or drag on the spectrum or waterfall to tune; the wheel steps;
-every control on the right (lists, sliders, check boxes) works with the mouse.
-`--no-mouse` leaves the mouse to the terminal (text selection).
+| Key | Does | Mouse |
+|-----|------|-------|
+| ← / → | tune one step (Shift: ten); with DAB, the next / previous channel | *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
+| ↑ / ↓ | larger / smaller step | *Tune ▾* |
+| PgUp / PgDn | ±1 MHz | *Tune ▾* |
+| Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) | click the frequency; *Tune ▾* |
+| 1 … 7, m | WFM, NFM, AM, SAM, USB, LSB, CW; next mode | the mode buttons; *Tune ▾* |
+| b | the side list: Bands, Memories, Log, Heard, Monitor tabs (← → change tab, ↑ ↓ Enter) | click a tab or a line; *View ▾* |
+| Tab / Esc | move through the side controls / give the keys back to tuning | (keyboard focus only) |
+| + / -, space | volume, mute | the Volume slider; *Radio ▾* |
+| g / G, a | RF gain down / up, automatic gain | the RF gain slider, Auto gain box; *Radio ▾* |
+| s / S | squelch down / up | the Squelch slider; *Radio ▾* |
+| w / W | filter narrower / wider | the Filter slider; *Radio ▾* |
+| z / Z | zoom the spectrum and waterfall in / out | the Zoom slider; *View ▾* |
+| [ ] { } | waterfall floor, waterfall range | the WF floor / range sliders; *View ▾* |
+| t, c | next theme, next waterfall colors | *Theme*; *View ▾* |
+| v | the audio panel (the sound's spectrum, waveform and L/R levels) | *View ▾* |
+| R | record the sound to `tuiradio-DATE-TIME.wav` | *Record* |
+| d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
+| M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
+| l | label this frequency on the spectrum (empty text removes it) | *Label* |
+| L | log what you hear (with your notes) | *Log* |
+| n / N | scan this band / the memories (Esc or any tuning key stops) | *Scan*; *Memory ▾* |
+| K | calibrate on a station of known frequency | *Calibrate* |
+| T | set the clock from the time decoder's last full time code | *Set clock* |
+| A | AUTO: find out what the signal near the dial is, and set everything for it | *AUTO* |
+| F | the clean-up filters | *Filters ▾* |
+| O, Del | watch this signal (Signal Monitor) / stop watching the selected one (Monitor tab) | *Monitor ▾* |
+| j / k | DAB, DRM: next / previous station | click the station; *Tune ▾* |
+| F1, h, ? | help | *Help*; *View ▾* |
+| q | quit | *Quit* |
+
+The side panel (sliders, lists) needs a window at least 90 columns wide; below
+that every one of its actions is still in the menus. `--no-mouse` leaves the
+mouse to the terminal (text selection).
 
 ### Over SSH
 

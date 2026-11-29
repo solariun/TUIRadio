@@ -465,6 +465,28 @@ void Radio::writeWav(const std::vector<float>& audio) {
     wavFrames_ += audio.size() / 2;
 }
 
+// ------------------------------------------------------------ audio panel --
+
+void Radio::tapAudio(const float* stereo, std::size_t frames) {
+    std::lock_guard<std::mutex> lock(audioTapMutex_);
+    audioTap_.push(stereo, frames, audio_->rate());
+}
+
+void Radio::audioView(int fftSize, int scopeSamples, AudioView& out) const {
+    const double queued = audio_ ? audio_->queuedSeconds() : 0;
+    std::lock_guard<std::mutex> lock(audioTapMutex_);
+    out.rate = audioTap_.frames() ? audioTap_.rate() : 0;
+    if (!out.rate) {
+        out.spectrum.clear();
+        out.scope.clear();
+        out.levels = dsp::AudioLevels();
+        return;
+    }
+    audioTap_.spectrum(fftSize, queued, out.spectrum);
+    audioTap_.waveform(scopeSamples, queued, out.scope);
+    out.levels = audioTap_.levels(0.05, queued);
+}
+
 // ---------------------------------------------------------- AUTO, monitor --
 
 void Radio::startAuto() {
@@ -626,7 +648,10 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
         dsp::convertU8(&bytes[at], n, iq);
         sound.clear();
         rx.process(&iq[0], iq.size(), sound);
-        if (!sound.empty()) audio_->write(&sound[0], sound.size() / 2);
+        if (!sound.empty()) {
+            audio_->write(&sound[0], sound.size() / 2);
+            tapAudio(&sound[0], sound.size() / 2);
+        }
         replayPos_ = static_cast<double>(at) / (2 * rate);
         // Real time: sleep until this chunk is due.
         std::this_thread::sleep_until(begin + std::chrono::microseconds(static_cast<long long>((at + n) / (2 * rate) * 1e6)));
@@ -762,6 +787,7 @@ void Radio::decoderLoop() {
                     std::vector<float> out(decFifo_.begin(), decFifo_.begin() + static_cast<long>(2 * n));
                     decFifo_.erase(decFifo_.begin(), decFifo_.begin() + static_cast<long>(2 * n));
                     audio_->write(&out[0], n);
+                    tapAudio(&out[0], n);
                 }
                 if (decFifo_.empty() && queued < 0.02) decPlaying_ = false;  // ran dry: buffer again
             }
@@ -892,7 +918,10 @@ void Radio::loop() {
         receiver_->process(&iq[0], iq.size(), audio);
         size_t frames = audio.size() / 2;
         // Keep the audio delay bounded (clock drift between stick and card).
-        if (!decoderAudio_ && !replaying_ && audio_->queuedSeconds() < 0.25) audio_->write(audio.empty() ? 0 : &audio[0], frames);
+        if (!decoderAudio_ && !replaying_ && audio_->queuedSeconds() < 0.25) {
+            audio_->write(audio.empty() ? 0 : &audio[0], frames);
+            tapAudio(audio.empty() ? 0 : &audio[0], frames);
+        }
         if (wav_) {
             std::lock_guard<std::mutex> lock(mutex_);
             writeWav(audio);

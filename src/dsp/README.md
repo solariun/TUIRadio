@@ -9,6 +9,7 @@ simulated band. No dependencies beyond the C++11 standard library.
 | `dsp::SpectrumAnalyzer` | windowed FFT (Blackman-Harris), dBFS, averaging, frame-rate limit |
 | `dsp::DemoSource` | a band of simulated stations as u8 IQ (FM with RDS, AM, SSB, CW, NFM), plus `addAudioStation` for any audio as an SSB signal |
 | `dsp::convertU8` | the stick's unsigned bytes to complex samples |
+| `dsp::AudioAnalyzer` (`AudioAnalyzer.h`) | the sound being played, measured: L/R RMS and peak (dBFS), the audio spectrum (Hann FFT, a full-scale sine's bin = 0 dB) and a triggered waveform, for any moment of the last seconds (allow for the sound card's queue) |
 
 Everything public is in **`dsp/Receiver.h`**; the other headers are internals
 (`Fft.h` is shared with libtuiradio-decoders).

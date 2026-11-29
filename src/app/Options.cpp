@@ -35,7 +35,7 @@ Options::Options()
       fresh(false),
       upconverter(0) {}
 
-const char* versionString() { return "tuiradio 0.5.0 (C++11 terminal radio, based on OFFgrid-SDR 2.5)"; }
+const char* versionString() { return "tuiradio 0.6.0 (C++11 terminal radio, based on OFFgrid-SDR 2.5)"; }
 
 std::string parse(int argc, char** argv, Options& o) {
     bool freqGiven = false;
