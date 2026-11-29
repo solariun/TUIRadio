@@ -8,7 +8,7 @@
 //
 //  What this file does
 //  -------------------
-//  The four sources of Source.h and the SampleQueue.
+//  The sources of Source.h, the SampleQueue and the device list.
 //
 //  Protocol notes
 //  --------------
@@ -69,6 +69,7 @@
 #include "../decoders/TimeEncoders.h"
 #include "../decoders/PskEncoders.h"
 #include "../dsp/Receiver.h"
+#include "../hackrf/HackRf.h"
 #include "../rtlsdr/RtlSdr.h"
 #include "../sdrconnect/SdrConnect.h"
 
@@ -201,6 +202,7 @@ public:
             if (all[i] >= 0) steps.push_back(all[i]);
         return steps;
     }
+    std::string deviceId() const { return rtl_.isOpen() ? "rtl:" + info_.serial : std::string(); }
     double maxFrequency() const {
         return rtl_.isOpen() && rtl_.maximumFrequency() > 0 ? static_cast<double>(rtl_.maximumFrequency()) : 1.766e9;
     }
@@ -831,6 +833,7 @@ class DemoSourceImpl : public PacedSource {
 public:
     DemoSourceImpl(double rate, double center) : PacedSource(rate, center), demo_(rate, center), stickHz_(center), dabPhase_(0) {}
     ~DemoSourceImpl() { stopThread(); }
+    std::string deviceId() const { return "demo"; }
     bool start(std::string&) {
         // Built now, just before the first sample: the time stations' code
         // then starts at the computer's present time.
@@ -890,7 +893,102 @@ private:
 
 }  // namespace
 
+// ----------------------------------------------------------------- HackRF --
+
+class HackRfSource : public Source {
+public:
+    explicit HackRfSource(int index) : index_(index), rate_(2048000), center_(100e6) {}
+    ~HackRfSource() { stop(); }
+
+    bool start(std::string& error) {
+        std::vector<usb::DeviceInfo> boards = hackrf::HackRf::find();
+        if (index_ < 0 || index_ >= static_cast<int>(boards.size())) {
+            error = boards.empty() ? std::string("no HackRF found") : "no HackRF number " + std::to_string(index_);
+            return false;
+        }
+        info_ = boards[static_cast<size_t>(index_)];
+        if (!rf_.open(info_)) {
+            error = rf_.error();
+            return false;
+        }
+        if (!rf_.setSampleRate(clampRate(rate_)) || !rf_.setCenterFrequency(clampHz(center_))) {
+            error = rf_.error();
+            rf_.close();
+            return false;
+        }
+        rate_ = rf_.sampleRate();
+        SampleQueue* q = &queue_;
+        std::vector<std::uint8_t>* buf = &convert_;
+        // Signed I/Q to the unsigned form the rest of the program uses
+        // (one buffer: the stream thread is the only caller).
+        if (!rf_.start(
+                [q, buf](const std::int8_t* data, std::size_t n) {
+                    if (buf->size() < n) buf->resize(n);
+                    hackrf::HackRf::toUnsigned(data, &(*buf)[0], n);
+                    q->push(&(*buf)[0], n);
+                },
+                32768, 16)) {
+            error = rf_.error();
+            rf_.close();
+            return false;
+        }
+        return true;
+    }
+    void stop() {
+        if (!rf_.isOpen()) return;
+        rf_.stop();
+        rf_.close();
+    }
+    std::string name() const {
+        std::string n = rf_.boardName().empty() ? std::string("HackRF") : rf_.boardName();
+        return n + (rf_.firmwareVersion().empty() ? std::string() : " (" + printable(rf_.firmwareVersion()) + ")");
+    }
+    double sampleRate() const { return rate_; }
+    bool setSampleRate(double hz) {
+        if (!(hz > 0 && hz < 1e9)) return false;
+        rate_ = clampRate(hz);
+        if (!rf_.isOpen()) return true;
+        bool ok = rf_.setSampleRate(static_cast<std::uint32_t>(rate_));
+        queue_.clear();
+        return ok;
+    }
+    double centerFrequency() const { return rf_.isOpen() ? static_cast<double>(rf_.centerFrequency()) : center_; }
+    bool setCenterFrequency(double hz) {
+        if (!(hz > 0 && hz < 1e10)) return false;
+        center_ = hz;
+        if (!rf_.isOpen()) return true;
+        bool ok = rf_.setCenterFrequency(clampHz(hz));
+        queue_.clear();
+        return ok;
+    }
+    bool setGain(double dB) { return dB < 0 ? rf_.setAutoGain() : rf_.setGain(dB); }
+    std::vector<double> gains() const { return rf_.gains(); }
+    bool setPpm(double ppm) { return rf_.setFrequencyCorrection(ppm); }
+    bool setBiasTee(bool on) { return rf_.setAntennaPower(on); }  // (the antenna port's 3.3 V)
+    double maxFrequency() const { return static_cast<double>(hackrf::HackRf::kMaxFrequency); }
+    std::string deviceId() const { return rf_.isOpen() ? "hackrf:" + info_.serial : std::string(); }
+    double minSampleRate() const { return hackrf::HackRf::kMinSampleRate; }
+    std::string lastError() const { return rf_.error(); }
+
+private:
+    static std::uint32_t clampRate(double hz) {
+        return static_cast<std::uint32_t>(std::max<double>(hackrf::HackRf::kMinSampleRate,
+                                                           std::min<double>(hackrf::HackRf::kMaxSampleRate, hz)));
+    }
+    static std::uint64_t clampHz(double hz) {
+        return static_cast<std::uint64_t>(std::max<double>(hackrf::HackRf::kMinFrequency,
+                                                           std::min<double>(hackrf::HackRf::kMaxFrequency, hz + 0.5)));
+    }
+
+    int index_;
+    double rate_, center_;
+    usb::DeviceInfo info_;
+    hackrf::HackRf rf_;
+    std::vector<std::uint8_t> convert_;
+};
+
 std::unique_ptr<Source> makeRtlSource(int index) { return std::unique_ptr<Source>(new RtlSource(index)); }
+std::unique_ptr<Source> makeHackRfSource(int index) { return std::unique_ptr<Source>(new HackRfSource(index)); }
 std::unique_ptr<Source> makeTcpSource(const std::string& hostPort) { return std::unique_ptr<Source>(new TcpSource(hostPort)); }
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort) {
     return std::unique_ptr<Source>(new SdrConnectSource(hostPort));
@@ -900,6 +998,44 @@ std::unique_ptr<Source> makeFileSource(const std::string& path, double rate, dou
 }
 std::unique_ptr<Source> makeDemoSource(double rate, double center) {
     return std::unique_ptr<Source>(new DemoSourceImpl(rate, center));
+}
+
+// ------------------------------------------------------------ device list --
+
+namespace {
+
+std::string usbLabel(const char* kind, const usb::DeviceInfo& d) {
+    std::string name = printable(d.product.empty() ? d.manufacturer : d.product, false, 48);
+    std::string serial = printable(d.serial, false, 40);
+    return std::string(kind) + ": " + (name.empty() ? std::string("(unnamed)") : name) +
+           (serial.empty() ? std::string() : " (serial " + serial + ")");
+}
+
+}  // namespace
+
+std::vector<DeviceChoice> availableDevices() {
+    std::vector<DeviceChoice> out;
+    std::vector<usb::DeviceInfo> rtl = rtlsdr::RtlSdr::find();
+    for (size_t i = 0; i < rtl.size(); ++i) {
+        DeviceChoice c = {DeviceChoice::Rtl, static_cast<int>(i), usbLabel("RTL-SDR", rtl[i]), "rtl:" + rtl[i].serial};
+        out.push_back(c);
+    }
+    std::vector<usb::DeviceInfo> rf = hackrf::HackRf::find();
+    for (size_t i = 0; i < rf.size(); ++i) {
+        DeviceChoice c = {DeviceChoice::HackRf, static_cast<int>(i), usbLabel("HackRF", rf[i]), "hackrf:" + rf[i].serial};
+        out.push_back(c);
+    }
+    DeviceChoice demo = {DeviceChoice::Demo, 0, "Demo band (simulated stations)", "demo"};
+    out.push_back(demo);
+    return out;
+}
+
+std::unique_ptr<Source> makeSource(const DeviceChoice& c, double sampleRate, double centerHz) {
+    switch (c.kind) {
+        case DeviceChoice::Rtl: return makeRtlSource(c.index);
+        case DeviceChoice::HackRf: return makeHackRfSource(c.index);
+        default: return makeDemoSource(sampleRate, centerHz);
+    }
 }
 
 }  // namespace app

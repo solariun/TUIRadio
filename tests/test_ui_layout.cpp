@@ -100,6 +100,18 @@ int main() {
         check(rowHas(screen, 0, "WFM") && rowHas(screen, 0, "CW"), "header: the mode buttons", screen.row(0));
         check(rowHas(screen, 2, "MHz") && rowHas(screen, 2, "RDS"), "header: unit and lights", screen.row(2));
         check(rowHas(screen, 3, "Decoder \xE2\x96\xBE") && rowHas(screen, 3, "Tune \xE2\x96\xBE"), "toolbar under the header", screen.row(3));
+        check(screen.row(3).find("Device \xE2\x96\xBE") != std::string::npos &&
+                  screen.row(3).find("Device \xE2\x96\xBE") < screen.row(3).find("Decoder \xE2\x96\xBE"),
+              "the Device menu comes first in the toolbar", screen.row(3));
+        screen.key(gfx::terminal::KeyEscape);  // (the first-run welcome message)
+        const bool clicked = screen.clickText("Device \xE2\x96\xBE");
+        check(clicked && screen.contains("Demo band (simulated stations)") &&
+                  screen.contains("rtl_tcp server...") && screen.contains("SDRconnect (SDRplay)..."),
+              "Device menu: the receivers on the bus, the demo band, the network ones", screen.text());
+        screen.key(gfx::terminal::KeyEscape);
+        screen.key('I');
+        check(screen.contains("Demo band (simulated stations)"), "I opens the Device menu");
+        screen.key(gfx::terminal::KeyEscape);
         check(screen.contains("Bands") && screen.contains("Controls"), "side panel at 160 columns");
         check(screen.contains("L \xE2\x96\xAE") || screen.contains("L \xE2\x96\xAF"), "audio panel: the L level meter");
         check(rowHas(screen, 49, "demo (simulated stations)"), "status bar on the last row", screen.row(49));
@@ -115,8 +127,8 @@ int main() {
                 const gfx::ui::Action& a = *all[i];
                 if (a.keys.empty()) continue;
                 bool found = offered.find(a.currentLabel()) != std::string::npos;
-                const char* menus[] = {"Decoder", "Tune", "Radio", "Filters", "Monitor", "View", "Memory"};
-                for (size_t m = 0; m < 7 && !found; ++m) {
+                const char* menus[] = {"Device", "Decoder", "Tune", "Radio", "Filters", "Monitor", "View", "Memory"};
+                for (size_t m = 0; m < 8 && !found; ++m) {
                     screen.clickText(std::string(menus[m]) + " \xE2\x96\xBE");
                     found = screen.contains(a.currentLabel());
                     screen.key(gfx::terminal::KeyEscape);
@@ -170,7 +182,8 @@ int main() {
         screen.resize(80, 30);
         run(ui, screen, 0.2);
         check(!screen.contains("Bands") && !screen.contains("Controls"), "no side panel at 80 columns");
-        check(rowHas(screen, 5, "Quit") || rowHas(screen, 4, "Quit"), "the whole toolbar still reachable", screen.row(5));
+        check(rowHas(screen, 6, "Quit") || rowHas(screen, 5, "Quit") || rowHas(screen, 4, "Quit"), "the whole toolbar still reachable",
+              screen.row(5) + " / " + screen.row(6));
         check(screen.contains("RTTY"), "decoder panel still there at 80 columns");
 
         // ---- Hell strip and DAB station list

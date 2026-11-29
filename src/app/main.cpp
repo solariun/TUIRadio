@@ -39,6 +39,7 @@
 
 
 #include "../decoders/Clock.h"
+#include "../hackrf/HackRf.h"
 #include "../rtlsdr/RtlSdr.h"
 #include "Bands.h"
 #include "Options.h"
@@ -53,18 +54,23 @@ namespace {
 volatile sig_atomic_t gStop = 0;
 void onSignal(int) { gStop = 1; }
 
+void listUsb(const char* what, const char* option, const std::vector<usb::DeviceInfo>& found) {
+    std::printf("%s (%s N):\n", what, option);
+    if (found.empty()) std::printf("  none\n");
+    for (size_t i = 0; i < found.size(); ++i) {
+        const usb::DeviceInfo& d = found[i];
+        std::printf("  [%zu] %04x:%04x  %s / %s  serial %s\n", i, d.vendorId, d.productId,
+                    app::printable(d.manufacturer).c_str(), app::printable(d.product).c_str(),
+                    app::printable(d.serial).c_str());
+    }
+}
+
 int listSticks() {
     std::vector<usb::DeviceInfo> sticks = rtlsdr::RtlSdr::find();
-    if (sticks.empty()) {
-        std::printf("No RTL-SDR stick found.\n");
-        return 1;
-    }
-    for (size_t i = 0; i < sticks.size(); ++i) {
-        const usb::DeviceInfo& d = sticks[i];
-        std::printf("[%zu] %04x:%04x  %s / %s  serial %s\n", i, d.vendorId, d.productId, app::printable(d.manufacturer).c_str(),
-                    app::printable(d.product).c_str(), app::printable(d.serial).c_str());
-    }
-    return 0;
+    std::vector<usb::DeviceInfo> boards = hackrf::HackRf::find();
+    listUsb("RTL-SDR sticks", "--device", sticks);
+    listUsb("HackRF boards", "--hackrf", boards);
+    return sticks.empty() && boards.empty() ? 1 : 0;
 }
 
 // Headless pictures (FAX, SSTV): kept row by row and saved as PNG when the
@@ -259,7 +265,14 @@ int main(int argc, char** argv) {
         case app::SourceKind::Tcp: source = app::makeTcpSource(o.tcp); break;
         case app::SourceKind::SdrConnect: source = app::makeSdrConnectSource(o.sdrconnect); break;
         case app::SourceKind::File: source = app::makeFileSource(o.file, o.sampleRate, o.fileCenter); break;
-        default: source = app::makeRtlSource(o.device); break;
+        case app::SourceKind::HackRf: source = app::makeHackRfSource(o.device); break;
+        default:
+            // No RTL-SDR stick but a HackRF: use the board (the Device menu switches).
+            if (o.device == 0 && rtlsdr::RtlSdr::find().empty() && !hackrf::HackRf::find().empty())
+                source = app::makeHackRfSource(0);
+            else
+                source = app::makeRtlSource(o.device);
+            break;
     }
     source->setSampleRate(o.sampleRate);
     std::unique_ptr<audio::AudioOutput> out = o.audio ? audio::AudioOutput::create(o.audioDevice) : audio::AudioOutput::createNull();

@@ -11,6 +11,7 @@
 //  app::Source: a stream of unsigned 8-bit IQ bytes at a sample rate and a
 //  centre frequency, from one of:
 //    RtlSource    an RTL-SDR stick (src/rtlsdr, our own driver)
+//    HackRfSource a HackRF One (src/hackrf, our own driver)
 //    TcpSource    an rtl_tcp server on the network (host:port)
 //    FileSource   a recording of raw u8 IQ (.cu8 / .iq / .bin; rtl_sdr's
 //                 output), played in real time, looping
@@ -81,7 +82,12 @@ public:
     // The highest frequency it tunes to (Hz): the R82xx's 1.766 GHz unless
     // the source knows better (an E4000 stick: 2.2 GHz).
     virtual double maxFrequency() const { return 1.766e9; }
+    // The lowest sample rate it runs at (a HackRF: 2 MS/s).
+    virtual double minSampleRate() const { return 0; }
     virtual std::string lastError() const { return std::string(); }
+    // Which receiver this is, as DeviceChoice::id ("rtl:<serial>",
+    // "hackrf:<serial>", "demo"; "" for the others).
+    virtual std::string deviceId() const { return std::string(); }
 
     SampleQueue& queue() { return queue_; }
 
@@ -91,11 +97,24 @@ protected:
 
 // Factories.
 std::unique_ptr<Source> makeRtlSource(int index);  // index into RtlSdr::find()
+std::unique_ptr<Source> makeHackRfSource(int index);  // index into HackRf::find()
 std::unique_ptr<Source> makeTcpSource(const std::string& hostPort);
 // An SDRplay RSP through SDRplay's SDRconnect (WebSocket API, port 5454).
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort);
 std::unique_ptr<Source> makeFileSource(const std::string& path, double sampleRate, double centerHz);
 std::unique_ptr<Source> makeDemoSource(double sampleRate, double centerHz);
+
+// The receivers that can be chosen right now (the Device menu, --list):
+// every RTL-SDR stick and HackRF board on the bus, then the demo band.
+struct DeviceChoice {
+    enum Kind { Rtl, HackRf, Demo };
+    Kind kind;
+    int index;          // into RtlSdr::find() / HackRf::find()
+    std::string label;  // "RTL-SDR: NESDR SMArt XTR (serial 00000001)", printable
+    std::string id;     // as Source::deviceId() (to recognise the current one)
+};
+std::vector<DeviceChoice> availableDevices();
+std::unique_ptr<Source> makeSource(const DeviceChoice& choice, double sampleRate, double centerHz);
 
 }  // namespace app
 

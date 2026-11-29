@@ -9,7 +9,7 @@ out, the rules every change follows, and how to test your work.
 
 | Part | Where | Notes |
 |---|---|---|
-| USB and the RTL-SDR driver | `src/usb`, `src/rtlsdr` | libtuiradio-rtlsdr: Linux usbfs ioctls, macOS IOKit |
+| USB and the drivers | `src/usb`, `src/rtlsdr`, `src/hackrf` | libtuiradio-usb (Linux usbfs ioctls, macOS IOKit), libtuiradio-rtlsdr (RTL2832U + a `detail::Tuner` per chip), libtuiradio-hackrf; each driver takes a `usb::Device`, so tests run it against a fake (`tests/test_rtlsdr.cpp`, `tests/test_hackrf.cpp`) |
 | Signal processing | `src/dsp` | libtuiradio-dsp: receiver chain, RDS, spectrum, filters, voice cleaner, AUTO, monitor, demo band |
 | Decoders | `src/decoders` | libtuiradio-decoders: one `dec::Decoder` per mode, each with an encoder for tests and the demo band |
 | Codecs | `src/codecs` | libtuiradio-codecs: AAC (FAAD2 port), MP2 (pl_mpeg port) |

@@ -1,18 +1,20 @@
 # TUIRadio - a terminal software-defined radio receiver in C++11.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The program is built from four reusable static libraries (each usable on
-# its own; see the README.md in each src/ directory):
+# The program is built from reusable static libraries (each usable on its
+# own; see the README.md in each src/ directory):
 #
-#   build/lib/libtuiradio-rtlsdr.a    src/usb + src/rtlsdr  RTL-SDR driver (no libusb)
+#   build/lib/libtuiradio-usb.a       src/usb               USB without libusb (usbfs / IOKit)
+#   build/lib/libtuiradio-rtlsdr.a    src/rtlsdr            RTL-SDR driver (needs -usb)
+#   build/lib/libtuiradio-hackrf.a    src/hackrf            HackRF driver (needs -usb)
 #   build/lib/libtuiradio-dsp.a       src/dsp               demodulators, RDS, spectrum, demo band
 #   build/lib/libtuiradio-decoders.a  src/decoders          CW, RTTY, PSK, NAVTEX, DSC, Hell (+ encoders)
 #   build/lib/libtuiradio-audio.a     src/audio             sound out (AudioQueue / ALSA / pipe)
 #
 #   make                 bin/tuiradio (static on Linux; OS libraries only on macOS)
-#   make libs            only the four libraries
+#   make libs            only the libraries
 #   make examples        bin/example-* (small programs using one or two libraries)
-#   make tools           bin/rtl-probe
+#   make tools           bin/rtl-probe, bin/hackrf-probe
 #   make test            build and run every test
 #   make install         libraries + headers into $(PREFIX) (default /usr/local)
 #   make check-static    show what bin/tuiradio links against
@@ -44,7 +46,9 @@ endif
 
 obj = $(patsubst %.cpp,build/%.o,$(subst $(GRAPHICX)/,gfx/,$(1)))
 
-RTLSDR_SRCS   := $(wildcard src/usb/*.cpp) $(wildcard src/rtlsdr/*.cpp)
+USB_SRCS      := $(wildcard src/usb/*.cpp)
+RTLSDR_SRCS   := $(wildcard src/rtlsdr/*.cpp)
+HACKRF_SRCS   := $(wildcard src/hackrf/*.cpp)
 DSP_SRCS      := $(wildcard src/dsp/*.cpp)
 DECODERS_SRCS := $(wildcard src/decoders/*.cpp) $(wildcard src/decoders/ax25/*.cpp)
 AUDIO_SRCS    := $(wildcard src/audio/*.cpp)
@@ -53,14 +57,16 @@ CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
 APP_SRCS      := $(wildcard src/app/*.cpp)
 GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 
+LIB_USB      := build/lib/libtuiradio-usb.a
 LIB_RTLSDR   := build/lib/libtuiradio-rtlsdr.a
+LIB_HACKRF   := build/lib/libtuiradio-hackrf.a
 LIB_DSP      := build/lib/libtuiradio-dsp.a
 LIB_DECODERS := build/lib/libtuiradio-decoders.a
 LIB_AUDIO    := build/lib/libtuiradio-audio.a
 LIB_SDRC     := build/lib/libtuiradio-sdrconnect.a
 LIB_CODECS   := build/lib/libtuiradio-codecs.a
 LIB_GFX      := build/lib/libgraphicx.a
-LIBS         := $(LIB_RTLSDR) $(LIB_DSP) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC)
+LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC)
 
 TESTS    := $(patsubst tests/%.cpp,bin/%,$(wildcard tests/test_*.cpp))
 EXAMPLES := $(patsubst examples/%.cpp,bin/example-%,$(wildcard examples/*.cpp))
@@ -71,7 +77,9 @@ all: bin/tuiradio
 
 libs: $(LIBS)
 
+$(LIB_USB): $(call obj,$(USB_SRCS))
 $(LIB_RTLSDR): $(call obj,$(RTLSDR_SRCS))
+$(LIB_HACKRF): $(call obj,$(HACKRF_SRCS))
 $(LIB_DSP): $(call obj,$(DSP_SRCS))
 $(LIB_DECODERS): $(call obj,$(DECODERS_SRCS))
 $(LIB_AUDIO): $(call obj,$(AUDIO_SRCS))
@@ -85,7 +93,7 @@ build/lib/%.a:
 
 # Link order: users before what they use (decoders need dsp's FFT and the
 # codecs: DAB+ and DRM AAC, DAB MP2).
-bin/tuiradio: $(call obj,$(APP_SRCS)) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/tuiradio: $(call obj,$(APP_SRCS)) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -93,28 +101,37 @@ examples: $(EXAMPLES)
 
 bin/example-%: build/examples/%.o $(LIBS)
 	@mkdir -p bin
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_AUDIO) $(SYSLIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(SYSLIBS) -o $@
 
-tools: bin/rtl-probe
+tools: bin/rtl-probe bin/hackrf-probe
 
-bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR)
+bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The interface test runs the whole program's screen offscreen (Graphicx
 # TestScreen): it links the app (without main.o) and every library.
-bin/test_ui_layout: build/tests/test_ui_layout.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_ui_layout: build/tests/test_ui_layout.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The security test feeds hostile files, peers and text to the app's own
 # code (Store, Source, SafeText, Options): it links the app too.
-bin/test_security_app: build/tests/test_security_app.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_security_app: build/tests/test_security_app.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-# The tuner test drives the RTL-SDR driver against a simulated stick.
-bin/test_rtlsdr: build/tests/test_rtlsdr.o $(LIB_RTLSDR)
+bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+# The driver tests drive the RTL-SDR and HackRF drivers against simulated
+# hardware.
+bin/test_rtlsdr: build/tests/test_rtlsdr.o $(LIB_RTLSDR) $(LIB_USB)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+bin/test_hackrf: build/tests/test_hackrf.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -144,7 +161,7 @@ build/%.o: %.cpp
 install: $(LIBS)
 	mkdir -p $(PREFIX)/lib $(PREFIX)/include/tuiradio
 	cp $(LIBS) $(PREFIX)/lib/
-	for d in usb rtlsdr dsp decoders codecs audio sdrconnect; do \
+	for d in usb rtlsdr hackrf dsp decoders codecs audio sdrconnect; do \
 	  mkdir -p $(PREFIX)/include/tuiradio/$$d; cp src/$$d/*.h $(PREFIX)/include/tuiradio/$$d/; done
 
 check-static: bin/tuiradio

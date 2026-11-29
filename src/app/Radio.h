@@ -114,6 +114,11 @@ public:
 
     bool start(const RadioSettings& settings, std::string& error);
     void stop();
+    // Replaces the receiver hardware while running (the Device menu): stops,
+    // starts `next` with the current settings and sample rate; if it fails,
+    // the previous source is started again and false + error is returned.
+    // Interface thread only.
+    bool switchSource(std::unique_ptr<Source> next, std::string& error);
 
     // ---- controls (any thread)
     void tune(double hz);                 // dial; may move the stick's centre
@@ -211,6 +216,7 @@ public:
     RadioSettings settings() const;
     void snapshot(Snapshot& out) const;
     std::string sourceName() const;
+    std::string sourceId() const;  // Source::deviceId()
     std::string audioName() const;
     std::vector<double> gains() const;
     bool tunable() const;

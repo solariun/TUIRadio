@@ -20,13 +20,13 @@
 
 namespace app {
 
-enum class SourceKind { Rtl, Tcp, File, Demo, SdrConnect };
+enum class SourceKind { Rtl, HackRf, Tcp, File, Demo, SdrConnect };
 
 struct Options {
     Options();
 
     SourceKind source;
-    int device;              // --device N (RTL-SDR index)
+    int device;              // --device N (RTL-SDR index) / --hackrf N (HackRF index)
     std::string tcp;         // --tcp host[:port]
     std::string sdrconnect;  // --sdrconnect host[:port] (SDRplay RSP via SDRconnect)
     std::string file;        // --file path.cu8

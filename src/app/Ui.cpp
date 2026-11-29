@@ -207,6 +207,10 @@ struct Ui::Impl {
     void tune(double hz, bool snap = true);
     void setMode(dsp::Mode m);
     void syncControls();
+    // The Device menu: the receivers on the bus now, then network ones.
+    std::vector<DeviceChoice> deviceChoices;
+    void fillDeviceMenu(Menu& m);
+    void useSource(std::unique_ptr<Source> next, const std::string& what);
     void showMessage(const std::string& title, const std::string& text);
     void ask(const std::string& title, const std::string& label, const std::string& initial,
              std::function<void(const std::string&)> action, const std::string& hint = std::string());
@@ -551,7 +555,51 @@ void Ui::Impl::askFrequency() {
 
 // The decoder menu opens under its toolbar button (also from d and the
 // decoder panel's title).
-void Ui::Impl::openDecoderMenu() { toolbar.activate(0); }
+void Ui::Impl::openDecoderMenu() { toolbar.activate(1); }
+
+// ----------------------------------------------------------------- devices --
+
+void Ui::Impl::fillDeviceMenu(Menu& m) {
+    deviceChoices = availableDevices();  // (scanned each time the menu opens: plugged in or out since)
+    const std::string current = radio.sourceId();
+    m.items.clear();
+    for (size_t i = 0; i < deviceChoices.size(); ++i)
+        m.addItem(deviceChoices[i].label, std::string(), deviceChoices[i].id == current);
+    m.addSeparator();
+    m.addItem("rtl_tcp server...");
+    m.addItem("SDRconnect (SDRplay)...");
+    const size_t n = deviceChoices.size();
+    m.onPick = [this, n](int pick) {
+        if (pick < 0) return;
+        const size_t i = static_cast<size_t>(pick);
+        if (i < n) {
+            const DeviceChoice c = deviceChoices[i];
+            if (c.id == radio.sourceId()) return;  // (already on it)
+            useSource(makeSource(c, snap.sampleRate > 0 ? snap.sampleRate : 2048000, radio.settings().frequency), c.label);
+        } else if (i == n + 1) {
+            ask("rtl_tcp server", "Host:port", "localhost:1234", [this](const std::string& text) {
+                if (!text.empty()) useSource(makeTcpSource(text), "rtl_tcp " + printable(text));
+            });
+        } else if (i == n + 2) {
+            ask("SDRconnect", "Host:port", "localhost:5454", [this](const std::string& text) {
+                if (!text.empty()) useSource(makeSdrConnectSource(text), "SDRconnect " + printable(text));
+            });
+        }
+    };
+}
+
+void Ui::Impl::useSource(std::unique_ptr<Source> next, const std::string& what) {
+    std::string error;
+    if (!radio.switchSource(std::move(next), error)) {
+        showMessage("Device", "Could not use " + what + ": " + printable(error));
+        return;
+    }
+    // Another receiver: other gain steps, range and name.
+    gainSteps = radio.gains();
+    gain.max = gainSteps.empty() ? 1 : static_cast<double>(gainSteps.size() - 1);
+    syncControls();
+    say("receiving from " + radio.sourceName());
+}
 
 void Ui::Impl::saveMemory() {
     RadioSettings s = radio.settings();
@@ -1502,7 +1550,7 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return radio.settings().voiceCleaner > 0; });
     a.add("filter.limiter", "Limiter", [this]() { setFilter(5); }).group("Filters").checked([this]() { return radio.settings().limiter; });
     a.add("filter.off", "All off", [this]() { setFilter(6); }).group("Filters");
-    a.add("filter.menu", "Filters", [this]() { toolbar.activate(4); }).key('F').group("Filters").help("the clean-up filters menu");
+    a.add("filter.menu", "Filters", [this]() { toolbar.activate(5); }).key('F').group("Filters").help("the clean-up filters menu");
     // ---- decoders
     std::vector<std::string> decoderIds;
     std::vector<dec::Kind> kinds = dec::allKinds();
@@ -1656,9 +1704,11 @@ void Ui::Impl::registerActions() {
         if (scanKind != ScanOff) stopScan();
         else app.clearFocus();
     });
+    a.add("device.menu", "Device", [this]() { toolbar.activate(0); }).key('I').group("Tools").help("the receiver: sticks, boards, servers");
     // The toolbar: the menus and buttons, from the same actions.  Its item
-    // order matters to toolbar.activate() above: 0 Decoder, 4 Filters.
-    toolbar.menu("Decoder", decoderIds)
+    // order matters to toolbar.activate(): 0 Device, 1 Decoder, 5 Filters.
+    toolbar.menu("Device", [this](Menu& m) { fillDeviceMenu(m); })
+        .menu("Decoder", decoderIds)
         .action("auto")
         .menu("Tune", {"tune.up", "tune.down", "tune.up10", "tune.down10", "tune.mhzUp", "tune.mhzDown", "-", "tune.stepUp", "tune.stepDown",
                        "-", "tune.type", "mode.next", "station.next", "station.prev"})

@@ -70,7 +70,9 @@ registers.
 
 ## Build and link
 
-`make libs` builds `build/lib/libtuiradio-rtlsdr.a`. Link it with
-`-framework IOKit -framework CoreFoundation` on macOS, `-pthread` on Linux.
+`make libs` builds `build/lib/libtuiradio-rtlsdr.a` and the USB layer it needs,
+`build/lib/libtuiradio-usb.a` (shared with the HackRF driver, `src/hackrf`). Link both
+(rtlsdr first) with `-framework IOKit -framework CoreFoundation` on macOS, `-pthread`
+on Linux.
 `examples/fm-radio.cpp` and `tools/rtl-probe.cpp` use it. On Linux, give your user
 the stick with a udev rule (see the top-level README.md).

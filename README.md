@@ -28,7 +28,7 @@ much of this code comes from (see *Credits*), but TUIRadio is its own program.
 
 | | |
 |---|---|
-| **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, and the Elonics E4000 of the Nooelec NESDR SMArt XTR) through our own driver; `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
+| **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, and the Elonics E4000 of the Nooelec NESDR SMArt XTR) and the **HackRF One** (1 MHz–6 GHz), each through our own driver; the **Device ▾** menu (first in the toolbar, or I) lists what is plugged in and switches while running; `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
 | **Modes** | WFM with stereo and **RDS** (station name, programme type, radio text, clock), NFM, AM, SAM (synchronous AM), USB, LSB, CW |
 | **Display** | big frequency, mode buttons, status lights (stereo, RDS, squelch, overload, recording, mute), S-meter with peak hold and level history, spectrum (braille plot with the passband shaded), waterfall (half blocks, 9 colormaps), band list, controls, RDS line, status line |
 | **Controls** | tuning by step / typed frequency / mouse click, step sizes 1 Hz to 1 MHz, 41 bands, volume, mute, squelch, RF gain or auto, filter width, zoom x1-x32, waterfall floor and range (auto floor), stereo/mono, bias-tee, direct sampling, ppm correction |
@@ -120,14 +120,18 @@ Only a C++11 compiler and `make` are needed: no libraries.
   (libSystem, libc++, IOKit, CoreFoundation, AudioToolbox); nothing to install.
   `make check-static` shows the list.
 
-`make tools` builds `bin/rtl-probe` (finds a stick, streams 2 s, reports the
-rate); `make test` runs every test (DSP and decoders).
+`make tools` builds `bin/rtl-probe` and `bin/hackrf-probe` (find a stick or a
+board, stream 2 s, report the rate); `make test` runs every test.
+`bin/tuiradio --list` shows every RTL-SDR stick and HackRF board; `--device N`
+or `--hackrf N` picks one (with no RTL-SDR stick plugged in, the first HackRF
+is used).
 
 ### Linux: give your user the stick
 
 ```bash
 echo 'blacklist dvb_usb_rtl28xxu' | sudo tee /etc/modprobe.d/rtl-sdr-blacklist.conf
 echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-rtlsdr.rules
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="6089", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-hackrf.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
@@ -201,14 +205,16 @@ second and only changed cells are sent (about 0.5 MB/s at 160x46 in truecolor).
 
 ## Reusable libraries
 
-The program is six static libraries plus its interface; each library works on its
+The program is eight static libraries plus its interface; each library works on its
 own (no dependency on the program, the terminal or each other, except that the
-decoders use the DSP library's FFT and the codecs). `make libs` builds them, `make install
+decoders use the DSP library's FFT and the codecs, and both drivers use the USB layer). `make libs` builds them, `make install
 PREFIX=…` installs them with their headers, and each directory has a README:
 
 | Library | What it is |
 |---|---|
-| [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver (no libusb) |
+| [`libtuiradio-usb`](src/rtlsdr/README.md) | USB without libusb (Linux usbfs, macOS IOKit), for both drivers |
+| [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver: R820T/R820T2/R828D and E4000 tuners behind one tuner interface |
+| [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
 | [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, FT8, FT4, WSPR, DAB/DAB+, DRM, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
@@ -223,6 +229,7 @@ WAV file with any decoder).
 
 ```
 src/usb/      USB without libusb: UsbLinux.cpp (usbfs ioctls), UsbMac.cpp (IOKit)
+src/hackrf/   the HackRF driver: HackRf (public class; the firmware's vendor requests)
 src/rtlsdr/   the RTL-SDR driver: Rtl2832u (demodulator chip), Tuner (the tuner contract), R82xx and
               E4000 (tuners), RtlSdr (public class)
 src/dsp/      signal processing: FFT, filters, demodulators, RDS, spectrum, demo band; AudioFilters,

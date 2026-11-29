@@ -48,6 +48,7 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <utility>
 
 namespace app {
 
@@ -136,7 +137,7 @@ double Radio::offset() const { return settings_.frequency - center_; }
 bool Radio::start(const RadioSettings& s, std::string& error) {
     settings_ = s;
     if (!std::isfinite(settings_.frequency)) settings_.frequency = RadioSettings().frequency;
-    settings_.frequency = std::max(24e3, std::min(2.2e9, settings_.frequency));  // (tune() clamps to the source's own top)
+    settings_.frequency = std::max(24e3, std::min(source_->maxFrequency(), settings_.frequency));
     std::string audioError;
     if (!audio_->open(48000, audioError)) {
         // No sound is not fatal: keep the radio running silently.
@@ -169,6 +170,25 @@ bool Radio::start(const RadioSettings& s, std::string& error) {
     thread_ = std::thread(&Radio::loop, this);
     decoderThread_ = std::thread(&Radio::decoderLoop, this);
     return true;
+}
+
+bool Radio::switchSource(std::unique_ptr<Source> next, std::string& error) {
+    if (!next) {
+        error = "no receiver";
+        return false;
+    }
+    const RadioSettings s = settings();
+    const double rate = source_->sampleRate();
+    stop();
+    if (rate > 0) next->setSampleRate(std::max(rate, next->minSampleRate()));
+    std::unique_ptr<Source> previous = std::move(source_);
+    source_ = std::move(next);
+    if (start(s, error)) return true;
+    stop();  // (whatever start() opened: the source, the sound)
+    source_ = std::move(previous);
+    std::string again;
+    if (!start(s, again)) error += "; the previous receiver did not restart either: " + again;
+    return false;
 }
 
 void Radio::stop() {
@@ -312,6 +332,8 @@ void Radio::snapshot(Snapshot& out) const {
 std::string Radio::sourceName() const { return printable(source_->name(), false, 160); }
 std::string Radio::audioName() const { return audio_->name(); }
 std::vector<double> Radio::gains() const { return source_->gains(); }
+
+std::string Radio::sourceId() const { return source_->deviceId(); }
 bool Radio::tunable() const { return source_->tunable(); }
 
 // ----------------------------------------------------------------- decoders --

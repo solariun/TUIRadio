@@ -76,7 +76,7 @@ void sanitize(Options& o) {
     r.bandwidth = clampTo(r.bandwidth, 0, 10e6, 0);
     r.volume = clampTo(r.volume, 0, 2, d.volume);
     r.squelchDb = clampTo(r.squelchDb, -200, 0, d.squelchDb);
-    r.gainDb = clampTo(r.gainDb, -1, 100, d.gainDb);
+    r.gainDb = clampTo(r.gainDb, -1, 120, d.gainDb);  // (a HackRF reaches 116 dB)
     r.ppm = clampTo(r.ppm, -1000, 1000, 0);
     r.deemphasisUs = clampTo(r.deemphasisUs, 0, 1000, d.deemphasisUs);
     r.directSampling = clampTo(r.directSampling, 0, 2);
@@ -108,6 +108,10 @@ std::string parse(int argc, char** argv, Options& o) {
             o.source = SourceKind::Rtl;
             if (!integer(v, o.device) || o.device < 0) return "--device: a stick number from --list: " + v;
             ++i;
+        } else if (a == "--hackrf" && hasValue) {
+            o.source = SourceKind::HackRf;
+            if (!integer(v, o.device) || o.device < 0) return "--hackrf: a board number from --list: " + v;
+            ++i;
         } else if (a == "--tcp" && hasValue) {
             o.source = SourceKind::Tcp;
             o.tcp = v;
@@ -136,7 +140,7 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if ((a == "-g" || a == "--gain") && hasValue) {
             if (v == "auto") o.radio.gainDb = -1;
-            else if (!number(v, o.radio.gainDb) || o.radio.gainDb < 0 || o.radio.gainDb > 100) return "--gain: dB from 0 to 100, or auto: " + v;
+            else if (!number(v, o.radio.gainDb) || o.radio.gainDb < 0 || o.radio.gainDb > 120) return "--gain: dB from 0 to 120, or auto: " + v;
             ++i;
         } else if (a == "--ppm" && hasValue) {
             if (!number(v, o.radio.ppm) || std::fabs(o.radio.ppm) > 1000) return "--ppm: from -1000 to 1000: " + v;
@@ -218,9 +222,11 @@ std::string usage() {
            "\n"
            "Usage: tuiradio [options]\n"
            "\n"
-           "Source (default: the first RTL-SDR stick)\n"
-           "  --list                  list the RTL-SDR sticks and exit\n"
-           "  --device N              use stick N (from --list)\n"
+           "Source (default: the first RTL-SDR stick, else the first HackRF; the Device menu\n"
+           "switches while running)\n"
+           "  --list                  list the RTL-SDR sticks and HackRF boards and exit\n"
+           "  --device N              use RTL-SDR stick N (from --list)\n"
+           "  --hackrf N              use HackRF board N (from --list; 1 MHz-6 GHz, 2-20 MS/s)\n"
            "  --tcp HOST[:PORT]       an rtl_tcp server (port 1234 by default)\n"
            "  --sdrconnect HOST[:PORT]  an SDRplay RSP through SDRconnect (port 5454 by default)\n"
            "  --file PATH             raw unsigned 8-bit IQ (rtl_sdr output), looped\n"
