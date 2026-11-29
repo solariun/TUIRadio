@@ -52,6 +52,8 @@
 
 #include "DabInternal.h"
 #include "dsp/Fft.h"
+#include "dsp/DspCommon.h"
+#include "dsp/Filters.h"
 
 namespace dec {
 
@@ -60,6 +62,12 @@ using namespace dab;
 namespace {
 
 const double kPi = 3.14159265358979323846;
+// The receiver rates taken (D40): the 1.536 MHz block (770 kHz each side,
+// kept flat; stopped from 1.0 MHz, below the 2.048 MS/s Nyquist) must fit.
+const double kMinRate = 1.8e6, kMaxRate = 20.1e6;
+const double kBlockPassHz = 770e3, kBlockStopHz = 1000e3, kAttenDb = 60;
+const double kDecimateFrom = 6e6, kStageRate = 3e6;  // integer decimation first, to at least 3 MS/s
+const int kMaxTaps = 511;
 
 // programme types (as RDS in Europe): their names by number (JS DAB_PTY)
 const char* const kPty[32] = {"",
@@ -309,6 +317,66 @@ struct DabDecoder::Impl {
     double lastDial;
     bool rateOk;
     double mixPhase;
+
+    // (Addition to the JS, D40) any receiver rate to the 2.048 MS/s the
+    // receiver works at: the block's centre mixed to 0 Hz at the input rate,
+    // then integer decimation (rates of kDecimateFrom and more, down to at
+    // least kStageRate), then a resampler to FS.  Rebuilt when the rate
+    // changes.  The block may sit anywhere in the span the rate covers.
+    struct RateConverter {
+        double rate = 0;
+        double phase = 0;   // the mixer's (input rate)
+        dsp::detail::FirDecimator decim;
+        bool decimating = false;
+        dsp::detail::Resampler resample;
+        std::vector<float> re, im, dre, dim, ore, oim;
+        std::vector<Cf> out;
+
+        void setup(double r) {
+            rate = r;
+            phase = 0;
+            const int d = r >= kDecimateFrom ? static_cast<int>(r / kStageRate) : 1;
+            decimating = d > 1;
+            const double mid = r / std::max(1, d);
+            if (decimating)  // (anything that would alias into the block is stopped)
+                decim.setup(dsp::detail::designLowPass(r, kBlockPassHz, mid - kBlockStopHz, kAttenDb, kMaxTaps), d);
+            resample.setup(mid, FS, kBlockPassHz, kBlockStopHz, kAttenDb);
+        }
+        // n samples at `rate`, the block shiftHz above the centre -> out at FS.
+        void process(const std::complex<float>* iq, std::size_t n, double shiftHz) {
+            re.resize(n);
+            im.resize(n);
+            const double w = -2 * kPi * shiftHz / rate, sc = std::cos(w), ss = std::sin(w);
+            double c = std::cos(phase), sn = std::sin(phase);
+            for (std::size_t i = 0; i < n; ++i) {
+                float r = iq[i].real(), m = iq[i].imag();
+                if (!(r == r) || std::fabs(r) > 1e30f) r = 0;   // (NaN / Inf: 0)
+                if (!(m == m) || std::fabs(m) > 1e30f) m = 0;
+                re[i] = static_cast<float>(r * c - m * sn);
+                im[i] = static_cast<float>(r * sn + m * c);
+                const double t = c * sc - sn * ss;
+                sn = c * ss + sn * sc;
+                c = t;
+            }
+            phase = std::fmod(std::atan2(sn, c) + 2 * kPi, 2 * kPi);   // (renormalised every block)
+            const float* inRe = &re[0];
+            const float* inIm = &im[0];
+            std::size_t m = n;
+            if (decimating) {
+                dre.resize(decim.maxOutput(n));
+                dim.resize(decim.maxOutput(n));
+                m = decim.process(&re[0], &im[0], n, &dre[0], &dim[0]);
+                inRe = dre.empty() ? 0 : &dre[0];
+                inIm = dim.empty() ? 0 : &dim[0];
+            }
+            ore.resize(resample.maxOutput(m) + 1);
+            oim.resize(resample.maxOutput(m) + 1);
+            const std::size_t k = m ? resample.process(inRe, inIm, m, &ore[0], &oim[0]) : 0;
+            out.resize(k);
+            for (std::size_t i = 0; i < k; ++i) out[i] = Cf(ore[i], oim[i]);
+        }
+    };
+    RateConverter conv;
 
     void clearAll() {
         buf.clear();
@@ -1581,7 +1649,8 @@ void DabDecoder::process(const float* audio, std::size_t n, double rate) {
 void DabDecoder::processIq(const std::complex<float>* iq, std::size_t n, double rate, double centerHz, double dialHz) {
     Impl& m = *impl_;
     if (!n || !iq) return;
-    if (std::fabs(rate - FS) > 1) {   // (the receiver needs 2.048 MS/s exactly, as the JS)
+    // (changed from the JS, D40: any rate the block fits in, converted)
+    if (!(rate >= kMinRate && rate <= kMaxRate)) {
         m.rateOk = false;
         return;
     }
@@ -1604,7 +1673,13 @@ void DabDecoder::processIq(const std::complex<float>* iq, std::size_t n, double 
     double target = dialHz;
     DabChannel ch;
     if (dabChannelNear(dialHz, ch)) target = ch.hz;
-    m.push(iq, n, target - centerHz);
+    if (std::fabs(rate - FS) <= 1) {
+        m.push(iq, n, target - centerHz);
+    } else {
+        if (m.conv.rate != rate) m.conv.setup(rate);
+        m.conv.process(iq, n, target - centerHz);
+        if (!m.conv.out.empty()) m.push(&m.conv.out[0], m.conv.out.size(), 0);
+    }
     while (m.step()) m.afterFrame(true);
     m.afterFrame(false);
 }
@@ -1625,7 +1700,7 @@ Status DabDecoder::status() const {
     s.station = m.ensLabel;
     char b[256];
     if (!m.rateOk) {
-        s.info = "DAB needs 2.048 MS/s";
+        s.info = "DAB needs at least 1.8 MS/s (at most 20 MS/s)";
         return s;
     }
     if (!m.locked) {

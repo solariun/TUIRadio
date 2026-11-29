@@ -251,6 +251,92 @@ void run(dec::DabDecoder& d, dec::DabDemoMultiplex& mux, const Channel& c, Resul
     r.stats = d.stats();
 }
 
+// The demo multiplex at another receiver rate (D40): made at 2.048 MS/s and
+// brought to `rate` = 2.048 MS/s x L/M by an exact rational polyphase filter
+// (Blackman-windowed sinc, flat over the 1.536 MHz block), then moved
+// `offsetHz` up in the span (the stick's centre that far below the channel).
+// (A test-only converter, independent of the decoder's dsp::Resampler: an
+// earlier version upsampled with dsp::Resampler itself and the stream it made
+// was harder to acquire than a real receiver's.)
+struct Rational {
+    static const int kTaps = 24;  // per phase
+    int L, M;
+    std::vector<float> h;         // L * kTaps
+    std::vector<cf> hist;         // input history, hist[0] = input number `consumed`
+    long long n, consumed;
+    Rational(int l, int m) : L(l), M(m), h(static_cast<std::size_t>(l * kTaps)), n(0), consumed(0) {
+        const int N = L * kTaps;
+        const double fc = 880e3 / (dec::DabDemoMultiplex::sampleRate() * L);  // cutoff, cycles per upsampled sample
+        for (int i = 0; i < N; ++i) {
+            const double t = i - (N - 1) / 2.0, pi = 3.14159265358979;
+            const double sinc = t == 0 ? 2 * fc : std::sin(2 * pi * fc * t) / (pi * t);
+            const double w = 0.42 - 0.5 * std::cos(2 * pi * i / (N - 1)) + 0.08 * std::cos(4 * pi * i / (N - 1));
+            h[static_cast<std::size_t>(i)] = static_cast<float>(sinc * w * L);
+        }
+    }
+    void process(const cf* x, std::size_t nx, std::vector<cf>& out) {
+        hist.insert(hist.end(), x, x + nx);
+        out.clear();
+        for (;;) {
+            const long long up = n * M, k0 = up / L;
+            if (k0 >= consumed + static_cast<long long>(hist.size())) break;
+            const int p = static_cast<int>(up % L);
+            cf acc(0, 0);
+            for (int k = 0; k < kTaps; ++k) {
+                const long long idx = k0 - k - consumed;
+                if (idx < 0) break;
+                acc += h[static_cast<std::size_t>(p + k * L)] * hist[static_cast<std::size_t>(idx)];
+            }
+            out.push_back(acc);
+            ++n;
+        }
+        const long long drop = (n * M) / L - kTaps - 1 - consumed;
+        if (drop > 0) {
+            hist.erase(hist.begin(), hist.begin() + static_cast<std::ptrdiff_t>(drop));
+            consumed += drop;
+        }
+    }
+};
+
+struct RateResult {
+    bool locked;
+    double fic;                 // FIBs with a good CRC (0..1), at the end
+    std::size_t services, pcm;
+    std::string info;
+};
+
+RateResult runAtRate(dec::DabDemoMultiplex& mux, int L, int M, double offsetHz, double seconds) {
+    const double rate = dec::DabDemoMultiplex::sampleRate() * L / M;
+    Rational conv(L, M);
+    dec::DabDecoder d;
+    mux.restart();
+    const std::size_t block = 65536;
+    std::vector<cf> sig(block), out;
+    double ph = 0;
+    const double w = 2 * 3.14159265358979 * offsetHz / rate;
+    RateResult r = {false, 0, 0, 0, std::string()};
+    for (double done = 0; done < seconds * dec::DabDemoMultiplex::sampleRate(); done += block) {
+        mux.generate(&sig[0], block);
+        conv.process(&sig[0], block, out);
+        for (std::size_t i = 0; i < out.size() && offsetHz != 0; ++i) {
+            out[i] *= cf(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)));
+            ph = std::fmod(ph + w, 2 * 3.14159265358979);
+        }
+        if (!out.empty()) d.processIq(&out[0], out.size(), rate, k12A - offsetHz, k12A);
+        std::string t;
+        d.takeText(t);
+        std::vector<float> pcm;
+        d.takeAudio(pcm);
+        r.pcm += pcm.size() / 2;
+    }
+    const dec::Status st = d.status();
+    r.locked = st.locked;
+    r.fic = st.quality;
+    r.services = d.services().size();
+    r.info = st.info;
+    return r;
+}
+
 void showText(const std::string& t) {
     std::size_t a = 0;
     int lines = 0;
@@ -523,8 +609,26 @@ int main() {
         check(t.empty() && d.services().empty() && im.empty() && !d.status().locked && d.stats().fibsOk == 0,
               "noise: nothing decoded from 10 s of noise", d.status().info);
         DabDecoder w;
-        w.processIq(&blk[0], blk.size(), 2400000, k12A, k12A);
-        check(w.status().info == "DAB needs 2.048 MS/s", "a rate other than 2.048 MS/s is refused (status says so)");
+        w.processIq(&blk[0], blk.size(), 1500000, k12A, k12A);
+        check(w.status().info.find("1.8 MS/s") != std::string::npos,
+              "a rate below 1.8 MS/s is refused (the block does not fit; status says so)", w.status().info);
+    }
+
+    // ---- any receiver rate (D40): a HackRF's 2.0 up to 20 MS/s, an RTL's 2.4 ----
+    {
+        struct Case { int L, M; double offset; const char* what; };
+        const Case cases[] = {{125, 128, 0, "2.0 MS/s (a HackRF's lowest)"},
+                              {75, 64, 0, "2.4 MS/s (an RTL-SDR's usual)"},
+                              {625, 128, 2e6, "10 MS/s, the block 2 MHz off centre"},
+                              {625, 64, 0, "20 MS/s (a HackRF's highest)"}};
+        const bool sound = DabDecoder().codecsAvailable();
+        const double kMinFic = 0.9, kMinSoundS = 2, kAudioRate = 48000;
+        for (std::size_t k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+            const RateResult r = runAtRate(mux, cases[k].L, cases[k].M, cases[k].offset, 10);
+            check(r.locked && r.services >= 2 && r.fic >= kMinFic && (!sound || r.pcm >= kMinSoundS * kAudioRate),
+                  std::string("DAB at ") + cases[k].what + ": locked, the stations, FIC >= 90 %" + (sound ? ", 2 s of sound" : ""),
+                  r.info + fmt(", FIC %.0f %%", r.fic * 100) + fmt(", %.1f s of sound", r.pcm / kAudioRate));
+        }
     }
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);

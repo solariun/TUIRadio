@@ -14,7 +14,8 @@
 //
 //      #include "decoders/Dab.h"
 //      dec::DabDecoder dab;
-//      // the stick at 2.048 MS/s, centred on a channel, e.g. 12C:
+//      // the receiver at any rate from 1.8 to 20 MS/s, e.g. 2.048 MS/s,
+//      // centred on a channel, e.g. 12C:
 //      dab.processIq(iq, n, 2048000, 227.360e6, 227.360e6);
 //      std::vector<dec::Service> s = dab.services();   // the stations
 //      dab.selectService(s[1].id);                     // default: the first
@@ -31,8 +32,15 @@
 //
 //  Tuning (what the radio must deliver)
 //  ------------------------------------
-//  Complex IQ at exactly 2.048 MS/s (another rate is refused: status says
-//  so), the multiplex (1.536 MHz wide) in the middle: the stick's centre
+//  Complex IQ at any rate from 1.8 to 20 MS/s (below, the 1.536 MHz block
+//  does not fit and the rate is refused: status says so).  2.048 MS/s, the
+//  receiver's own rate, is used as it comes; any other is converted
+//  (Addition to the JS, D40): the block's centre mixed to 0 Hz at the input
+//  rate, integer decimation for 6 MS/s and more (dsp::FirDecimator, to at
+//  least 3 MS/s), then dsp::Resampler to 2.048 MS/s (flat to 770 kHz,
+//  stopped from 1.0 MHz); at a rate other than 2.048 MS/s the block may sit
+//  anywhere in the span (up to half the rate less 770 kHz from its centre).
+//  At 2.048 MS/s: the multiplex (1.536 MHz wide) in the middle: the stick's centre
 //  `centerHz` on the channel's centre frequency (dabChannels(): 5A 174.928
 //  to 13F 239.200 MHz; the browser version and the TUI centre the stick on
 //  the dial in DAB mode).  `dialHz` is where the user is tuned: if it lies
