@@ -36,6 +36,8 @@
 //      shifted a signed int left forever: undefined behaviour in C++);
 //    - the PLL phase magnitude is taken in unsigned arithmetic (the original
 //      negated INT_MIN in a corner case);
+//    - a tone offset for AFSK (init's tone_offset_hz: both tones moved by
+//      it, for an off-tuned signal; the pre-filter follows);
 //    - the Modulator class is not copied: Ax25Encoders.cpp synthesises the
 //      audio with fractional bit timing (the original used an integer number
 //      of samples per bit, 2% fast at 44100 Hz).
@@ -91,8 +93,9 @@ public:
     // TUIRadio: the callback also says which slicer produced the bit.
     typedef std::function<void(int slicer, int bit)> BitCb;
 
-    // TUIRadio: num_slicers 1..MAX_SLICERS (AFSK only; 9600 always uses 1).
-    void init(Type type, int sample_rate, int num_slicers = 1);
+    // TUIRadio: num_slicers 1..MAX_SLICERS (AFSK only; 9600 always uses 1);
+    // tone_offset_hz moves the AFSK mark and space tones (ignored for 9600).
+    void init(Type type, int sample_rate, int num_slicers = 1, double tone_offset_hz = 0);
     // TUIRadio: float input, nominal -1..1 (must be finite: the caller checks).
     void process_sample(float sample);
     void set_on_bit(BitCb cb) { on_bit_ = cb; }
@@ -136,6 +139,7 @@ private:
     Type  type_ = AFSK_1200;
     int   sample_rate_ = 44100;
     int   num_slicers_ = 1;
+    double tone_offset_ = 0;         // TUIRadio: AFSK tones moved by this, Hz
     float space_gain_[MAX_SLICERS];  // TUIRadio: per slicer (slicer 0 uses the AGC)
     int   silence_thresh_ = 0;
 
@@ -199,7 +203,7 @@ private:
     float cos256_[256];
 
     // Helpers
-    void init_afsk(int baud, int mark, int space);
+    void init_afsk(int baud, double mark, double space);   // TUIRadio: Hz as double (tone offset)
     void init_9600();
     void process_afsk(float fsam);
     void process_9600(float fsam);

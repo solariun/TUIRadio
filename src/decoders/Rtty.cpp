@@ -66,7 +66,7 @@ double rttyCharScore(int code, bool figs) {
 namespace detail {
 
 RttyCore::RttyCore()
-    : reverse(false), fixedShift(0), fixedBaud(0), rate_(0), D_(1), fs2_(8000), fft_(kNA) {
+    : reverse(false), fixedShift(0), fixedBaud(0), manualLow(0), manualHigh(0), rate_(0), D_(1), fs2_(8000), fft_(kNA) {
     fbuf_.resize(kNA);
     P_.resize(kNA / 2);
     runs_.assign(kRuns, 0);
@@ -113,6 +113,29 @@ void RttyCore::tuneUp() {
     std::nth_element(sorted_.begin(), sorted_.begin() + sorted_.size() / 2, sorted_.end());
     double med = sorted_[sorted_.size() / 2];
     if (!(med > 0)) med = 1e-12;
+    // (added in this port) tones by hand: no search; the pair is where it was put, and is
+    // "on" when both bins (+-1) stand out as a searched pair must.
+    if (manualLow > 0 && manualHigh > manualLow) {
+        space = manualLow;
+        mark = manualHigh;
+        shift = mark - space;
+        found_ = true;
+        const int top = N / 2 - 2;
+        const int a = std::max(1, std::min(top, static_cast<int>(space / bin + 0.5)));
+        const int b = std::max(1, std::min(top, static_cast<int>(mark / bin + 0.5)));
+        const double pa = std::max(P_[a], std::max(P_[a - 1], P_[a + 1]));
+        const double pb = std::max(P_[b], std::max(P_[b - 1], P_[b + 1]));
+        const double score = std::min(pa, pb);
+        if (score > med * 40) {
+            lock = true;
+            lostAt_ = 0;
+            snrDb = 10 * std::log10(std::max(1e-6, 2 * score / ((med / 0.693) * (3000 / bin) / 1.5)));
+        } else if (lock && ++lostAt_ >= 4) {
+            lock = false;
+            runCount_ = 0; runPos_ = 0; pendingBaud_ = 0; baudKnown_ = false;
+        }
+        return;
+    }
     peaks_.clear();
     for (int j = lo + 1; j < hi - 1; ++j)
         if (P_[j] > med * 20 && P_[j] >= P_[j - 1] && P_[j] >= P_[j + 1]) peaks_.push_back(j);
@@ -289,7 +312,8 @@ void RttyCore::process(const float* x, std::size_t n, double rate) {
 
 // ---------------------------------------------------------------------------
 RttyDecoder::RttyDecoder()
-    : fixedShift_(0), fixedBaud_(0), reverseSetting_(false), autoReverse_(true), t_(0), swapAt_(0) {
+    : fixedShift_(0), fixedBaud_(0), manualLow_(0), manualHigh_(0), reverseSetting_(false), autoReverse_(true), t_(0),
+      swapAt_(0) {
     twin_.reverse = true;
     reset();
 }
@@ -300,6 +324,21 @@ void RttyDecoder::setFixedBaud(double b) {
     fixedBaud_ = b > 0 ? b : 0;
     main_.fixedBaud = twin_.fixedBaud = fixedBaud_;
     if (fixedBaud_ > 0) main_.baud = twin_.baud = fixedBaud_;
+}
+
+void RttyDecoder::setManualTones(double lowHz, double highHz) {
+    double lo = std::min(lowHz, highHz), hi = std::max(lowHz, highHz);
+    const double kMinHz = 50, kMaxHz = 4000, kMinShift = 20;  // (an audio pair the decoder can hear)
+    if (!(std::isfinite(lo) && std::isfinite(hi)) || lo < kMinHz || hi > kMaxHz || hi - lo < kMinShift) lo = hi = 0;
+    manualLow_ = lo;
+    manualHigh_ = hi;
+    main_.manualLow = twin_.manualLow = lo;
+    main_.manualHigh = twin_.manualHigh = hi;
+    if (lo > 0) {  // (at once: the next chunk listens there)
+        main_.space = twin_.space = lo;
+        main_.mark = twin_.mark = hi;
+        main_.shift = twin_.shift = hi - lo;
+    }
 }
 
 void RttyDecoder::setReverse(bool on) {
@@ -313,6 +352,7 @@ void RttyDecoder::reset() {
     main_.fixedShift = twin_.fixedShift = fixedShift_;
     main_.fixedBaud = twin_.fixedBaud = fixedBaud_;
     if (fixedBaud_ > 0) main_.baud = twin_.baud = fixedBaud_;
+    setManualTones(manualLow_, manualHigh_);
     main_.reverse = reverseSetting_;
     twin_.reverse = !reverseSetting_;
     // (no swap for the first 5 s, while the tones are found: the text test, on the first few
@@ -382,6 +422,7 @@ Status RttyDecoder::status() const {
     s.toneHz = c.mark;
     s.shiftHz = c.mark - c.space;
     s.baud = c.baud;
+    s.inverted = c.reverse;
     s.characters = c.chars;
     char buf[96];
     std::snprintf(buf, sizeof buf, "RTTY %g/%g", c.baud, c.shift);

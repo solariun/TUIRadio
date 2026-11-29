@@ -76,9 +76,11 @@
 #include "../decoders/Callsign.h"
 #include "../decoders/Clock.h"
 #include "../decoders/Ft8.h"
+#include "../decoders/Rtty.h"
 #include "../dsp/Propagation.h"
 #include "../dsp/SpectrumTools.h"
 #include "BandPlan.h"
+#include "DecoderControls.h"
 #include "Bands.h"
 #include "Bookmarks.h"
 #include "DecoderPlan.h"
@@ -129,6 +131,36 @@ void bandwidthRange(dsp::Mode m, double& lo, double& hi, double& step) {
         default: lo = 100; hi = 2000; step = 50; break;
     }
 }
+
+
+// Display > Trace color: "Theme" (index 0, the theme's accent, the
+// default) or one of these for the spectrum's line (and its glow).
+struct TraceColor {
+    const char* name;
+    std::uint8_t r, g, b;
+};
+const TraceColor kTraceColors[] = {{"Amber", 255, 176, 0},  {"Orange", 255, 128, 0}, {"Yellow", 255, 230, 0},
+                                   {"Lime", 160, 255, 0},   {"Green", 0, 230, 90},   {"Cyan", 0, 220, 255},
+                                   {"Blue", 70, 140, 255},  {"Violet", 170, 110, 255}, {"Rose", 255, 90, 160},
+                                   {"Red", 255, 60, 60},    {"White", 235, 235, 235}};
+const int kTraceColorCount = sizeof kTraceColors / sizeof kTraceColors[0];
+
+// RTTY by hand (D39): the Shift and Speed choices (index 0 = Auto).
+const double kRttyShifts[] = {0, 170, 200, 425, 450, 850};
+const int kRttyShiftCount = sizeof kRttyShifts / sizeof kRttyShifts[0];
+const double kRttyBauds[] = {0, 45.45, 50, 56.88, 74.2, 75, 100, 110, 150, 200, 300};
+const int kRttyBaudCount = sizeof kRttyBauds / sizeof kRttyBauds[0];
+const double kRttyMinHz = 50, kRttyMaxHz = 4000, kRttyMinShift = 20;  // as RttyDecoder::setManualTones
+const int kDragColumns = 2;  // a press this close to a marker drags it
+
+// The RTTY settings the Decoder section and the audio markers edit.
+struct RttyTuning {
+    bool manual = false;
+    double mark = 1585, space = 1415;  // Hz (manual); mark may be below space (reversed)
+    double shift = 0;                  // Auto: a fixed shift for the search (0 = any)
+    double baud = 0;                   // 0 = found
+    int polarity = 0;                  // 0 auto, 1 normal, 2 reverse
+};
 
 }  // namespace
 
@@ -192,6 +224,28 @@ struct Ui::Impl {
     bool setAmp = false;
     std::vector<double> filterChoices;  // Hz; index 0 = automatic
     std::string settingsSourceId;       // the receiver the Source rows were built for
+    int followedBand = -1, followedTab = -1;  // the Bands list follows the dial (the last band / tab seen)
+    // RTTY by hand (D39): the settings, the panel's bound values, a drag.
+    RttyTuning rtty;
+    int setRttyTones = 0, setRttyMark = 1585, setRttySpace = 1415, setRttyShift = 0, setRttyBaud = 0, setRttyPolarity = 0;
+    int rttyDrag = 0;  // 0 none, 1 space, 2 mark, 3 both
+    double rttyDragFrom = 0, rttyDragMark = 0, rttyDragSpace = 0;
+    std::string settingsDecoderKey;  // the decoder the Decoder section was built for
+    // Every other decoder's controls (DecoderControls.h, D39): the values
+    // set (saved as dec_*), the panel's bound fields, a marker being dragged.
+    DecoderValues decValues;
+    std::vector<DecoderControl> decControls;
+    std::map<std::string, int> decChoiceIdx, decNumber;
+    std::map<std::string, std::string> decTextValue, decLabelKey;  // (label -> key for the decoder shown)
+    std::string decDragKey;
+    double decDragOffset = 0;
+    std::function<void(dec::Decoder&)> controlsSetup(dec::Kind kind) const;
+    void applyDecoderValues();           // to the running decoder, its resets, the store
+    void loadDecoderValues();
+    std::function<void(dec::Decoder&)> rttySetup() const;
+    void applyRtty();                 // to the running decoder, its resets, the store
+    bool rttyTones(double& mark, double& space) const;  // the tones shown (found or set)
+    void loadRtty();
     std::string fmList = kDefaultList;  // the Frequency Manager's list being edited (D36)
     int setTrace = 1;                   // 0 Line (thin dots), 1 Shaded (a soft glow under it), 2 Filled, 3 ASCII (+ glow), 4 ASCII line
     // Frequency Manager (D36): the list being edited, its bookmarks.
@@ -218,6 +272,17 @@ struct Ui::Impl {
     // Display: theme and waterfall colours as choices (t / c cycle them).
     int setThemeIdx = 0, setMapIdx = 0;   // map: 0 = the theme's own
     bool settingsBuilt = false;
+    std::map<std::string, bool> sectionFolds;  // sections the user opened or closed (kept across rebuilds)
+    int setTraceColor = 0;              // 0 = the theme's (follows it), else kTraceColors[i - 1]
+    void applyTraceColor() {
+        if (spectrum.series.empty()) return;
+        Plot::Series& line = spectrum.series[0];  // (only the line: peak hold, markers, theme untouched)
+        line.useColor = setTraceColor > 0 && setTraceColor <= kTraceColorCount;
+        if (line.useColor) {
+            const TraceColor& c = kTraceColors[setTraceColor - 1];
+            line.color = rgb(c.r, c.g, c.b);
+        }
+    }
     void applyTrace() {
         const Plot::Style st = setTrace == 0   ? Plot::Style::Line
                                : setTrace == 2 ? Plot::Style::Filled
@@ -530,6 +595,14 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     radio.setDecoderShift(plan.shift);  // the dial shows the signal's frequency
     radio.setCenterOnDial(plan.centerOnDial);
     syncControls();
+    {  // the hand settings (D39) after the plan's
+        const std::function<void(dec::Decoder&)> first = plan.setup,
+                                                  mine = kind == dec::Kind::Rtty ? rttySetup() : controlsSetup(kind);
+        plan.setup = [first, mine](dec::Decoder& d) {
+            if (first) first(d);
+            mine(d);
+        };
+    }
     radio.setDecoder(true, kind, plan.setup);
     savePictureIfAny();
     decText.clear();
@@ -1075,6 +1148,22 @@ void Ui::Impl::updateAudio() {
         audioSpectrum.series[0].y.clear();
         audioScope.series[0].y.clear();
     }
+    // RTTY: the two tones, S and M, shaded between (dragged to tune, D39).
+    audioSpectrum.markers.clear();
+    audioSpectrum.bands.clear();
+    double mk = 0, sp = 0;
+    if (rttyTones(mk, sp)) {
+        const Rgb c = rtty.manual ? t.warn : t.good;
+        audioSpectrum.bands.push_back(Plot::BandArea(std::min(mk, sp), std::max(mk, sp), lerp(t.background, c, 0.18)));
+        audioSpectrum.markers.push_back(Plot::Marker(sp, c, "S"));
+        audioSpectrum.markers.push_back(Plot::Marker(mk, c, "M"));
+    } else if (snap.decoderOn) {  // any other decoder's tones (D39)
+        const std::vector<AudioMarker> am = audioMarkers(snap.decoderKind, decValues, snap.decoder);
+        bool set = false;
+        for (size_t i = 0; i < am.size(); ++i) set = set || decValues.numbers.count(am[i].key) != 0;
+        const Rgb c = set ? t.warn : t.good;
+        for (size_t i = 0; i < am.size(); ++i) audioSpectrum.markers.push_back(Plot::Marker(am[i].hz, c, am[i].label));
+    }
     audioScope.series[0].useColor = true;
     audioScope.series[0].color = audioNow.levels.clipped ? t.bad : t.good;
     const dsp::AudioLevels& l = audioNow.levels;
@@ -1284,6 +1373,71 @@ void Ui::Impl::build() {
         return std::string(b);
     };
     audioSpectrum.formatY = [](double v) { return fmt("%.0f", v); };
+    // RTTY by hand (D39): drag S or M to move that tone, between them to
+    // move both; one dragged past the other flips the polarity.
+    audioSpectrum.onMouse = [this](double x, double, const Event& e) {
+        using terminal::MouseAction;
+        using terminal::MouseButton;
+        double mk = 0, sp = 0;
+        if (e.button != MouseButton::Left) return;
+        if (!rttyTones(mk, sp)) {  // any other decoder: its markers (D39)
+            if (!snap.decoderOn) return;
+            const dec::Kind kind = snap.decoderKind;
+            if (e.action == MouseAction::Release) {
+                decDragKey.clear();
+                return;
+            }
+            if (e.action == MouseAction::Press) {
+                const Rect a = audioSpectrum.plotArea();
+                const double perCol = a.width > 1 ? (audioSpectrum.xMax - audioSpectrum.xMin) / a.width : 1;
+                const std::vector<AudioMarker> am = audioMarkers(kind, decValues, snap.decoder);
+                decDragKey.clear();
+                double best = kDragColumns * perCol;
+                for (size_t i = 0; i < am.size(); ++i)
+                    if (!am[i].key.empty() && std::fabs(x - am[i].hz) <= best) {
+                        best = std::fabs(x - am[i].hz);
+                        decDragKey = am[i].key;
+                        decDragOffset = am[i].offset;
+                    }
+                return;
+            }
+            if (e.action == MouseAction::Drag && !decDragKey.empty()) {
+                decValues.numbers[decDragKey] = clampDecoderValue(kind, decDragKey, x - decDragOffset);
+                applyDecoderValues();
+            }
+            return;
+        }
+        if (e.action == MouseAction::Release) {
+            rttyDrag = 0;
+            return;
+        }
+        if (e.action == MouseAction::Press) {
+            const Rect a = audioSpectrum.plotArea();
+            const double perCol = a.width > 1 ? (audioSpectrum.xMax - audioSpectrum.xMin) / a.width : 1;
+            const double near = kDragColumns * perCol;
+            rttyDrag = std::fabs(x - sp) <= near ? 1 : std::fabs(x - mk) <= near ? 2
+                     : (x > std::min(mk, sp) && x < std::max(mk, sp)) ? 3 : 0;
+            rttyDragFrom = x;
+            rttyDragMark = mk;
+            rttyDragSpace = sp;
+            return;
+        }
+        if (e.action != MouseAction::Drag || rttyDrag == 0) return;
+        double m = rttyDragMark, s2 = rttyDragSpace;
+        if (rttyDrag == 1) s2 = x;
+        else if (rttyDrag == 2) m = x;
+        else {
+            m += x - rttyDragFrom;
+            s2 += x - rttyDragFrom;
+        }
+        const bool wasReversed = rttyDragMark < rttyDragSpace, reversedNow = m < s2;
+        rtty.manual = true;
+        rtty.mark = m;
+        rtty.space = s2;
+        // The panel follows the drag: crossing sets the polarity; the shift is now the distance.
+        if (wasReversed != reversedNow || rtty.polarity != 0) rtty.polarity = reversedNow ? 2 : 1;
+        applyRtty();
+    };
     {
         Plot::Series as;
         as.fill = true;  // (drawn filled only with Trace: Filled)
@@ -1434,7 +1588,14 @@ void Ui::Impl::build() {
     {
         const std::string tr = store.get("trace", "shaded");
         setTrace = tr == "line" ? 0 : tr == "filled" ? 2 : tr == "ascii" ? 3 : tr == "ascii_line" ? 4 : 1;
+        const std::string tc = store.get("trace_color", "theme");
+        setTraceColor = 0;  // (an unknown name: the theme's)
+        for (int i = 0; i < kTraceColorCount; ++i)
+            if (tc == kTraceColors[i].name) setTraceColor = i + 1;
     }
+    applyTraceColor();
+    loadRtty();
+    loadDecoderValues();
     applyTrace();
     // Frequency Manager and band plan (D36, D37).
     store.ensureList(kDefaultList);
@@ -1968,6 +2129,13 @@ std::string userPath(const std::string& typed) {
     return typed;
 }
 
+// Display > Trace color's choices: "Theme" (follows the theme), then the fixed ones.
+std::vector<std::string> traceColorNames() {
+    std::vector<std::string> n(1, "Theme");
+    for (int i = 0; i < kTraceColorCount; ++i) n.push_back(kTraceColors[i].name);
+    return n;
+}
+
 // How the spectra are drawn (Graphicx Plot::Style).
 std::vector<std::string> traceNames() {
     std::vector<std::string> n;
@@ -1986,11 +2154,6 @@ const double kOffsetMhz[] = {0, 0, 120, 125};
 }  // namespace
 
 void Ui::Impl::buildSettings() {
-    // Rebuilding (another receiver, a list renamed) keeps the folds.
-    const char* const kSections[] = {"Source", "Radio", "Frequency Manager", "Band Plan", "Display", "Recorder"};
-    const size_t kSectionCount = sizeof kSections / sizeof kSections[0];
-    bool wasOpen[kSectionCount];
-    for (size_t i = 0; i < kSectionCount; ++i) wasOpen[i] = settings.sectionOpen(kSections[i]);
     settings.clear();
     fmListNames.clear();
     for (size_t i = 0; i < store.lists.size(); ++i) fmListNames.push_back(store.lists[i].name);
@@ -2093,14 +2256,99 @@ void Ui::Impl::buildSettings() {
         .choice("Plan", planNames, &setPlan)
         .choice("Position", std::vector<std::string>(planPos, planPos + 2), &setPlanPos)
         .check("Show band plan", &setPlanOn)
-        .note(planNote)
-        .section("Display", false)
+        .note(planNote);
+    // Decoder (D39): the running decoder's controls.
+    settingsDecoderKey = snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string();
+    if (snap.decoderOn && snap.decoderKind == dec::Kind::Rtty) {
+        std::vector<std::string> shifts(1, "Auto"), bauds(1, "Auto");
+        for (int i = 1; i < kRttyShiftCount; ++i) shifts.push_back(fmt("%.0f Hz", kRttyShifts[i]));
+        for (int i = 1; i < kRttyBaudCount; ++i) bauds.push_back(fmt("%g baud", kRttyBauds[i]));
+        const char* tones[] = {"Auto", "Manual"};
+        const char* pol[] = {"Auto", "Normal", "Reverse"};
+        settings.section("Decoder: RTTY", true)
+            .choice("Tones", std::vector<std::string>(tones, tones + 2), &setRttyTones)
+            .number("Mark (Hz)", &setRttyMark, static_cast<int>(kRttyMinHz), static_cast<int>(kRttyMaxHz), 5)
+            .number("Space (Hz)", &setRttySpace, static_cast<int>(kRttyMinHz), static_cast<int>(kRttyMaxHz), 5)
+            .choice("Shift", shifts, &setRttyShift)
+            .choice("Speed", bauds, &setRttyBaud)
+            .choice("Polarity", std::vector<std::string>(pol, pol + 3), &setRttyPolarity)
+            .button("Grab signal", [this]() {
+                double mk = 0, sp = 0;
+                if (!rttyTones(mk, sp)) {
+                    say("no RTTY pair found yet to grab");
+                    return;
+                }
+                rtty.manual = true;
+                rtty.mark = mk;
+                rtty.space = sp;
+                applyRtty();
+                say(fmt("RTTY tones by hand: mark %.0f Hz", mk) + fmt(", space %.0f Hz", sp));
+            })
+            .button("Reset to Auto", [this]() {
+                rtty = RttyTuning();
+                applyRtty();
+                say("RTTY: everything found automatically again");
+            })
+            .note("Drag S / M on the audio spectrum; between them moves both");
+    }
+    decControls.clear();
+    decLabelKey.clear();
+    if (snap.decoderOn && snap.decoderKind != dec::Kind::Rtty) {
+        const dec::Kind kind = snap.decoderKind;
+        decControls = decoderControls(kind);
+        settings.section(std::string("Decoder: ") + dec::kindName(kind), true);
+        bool autoNote = false;
+        for (size_t i = 0; i < decControls.size(); ++i) {
+            const DecoderControl& c = decControls[i];
+            decLabelKey[c.label] = c.key;
+            switch (c.type) {
+                case DecoderControl::Choice: settings.choice(c.label, c.options, &decChoiceIdx[c.key]); break;
+                case DecoderControl::Number:
+                    settings.number(c.label, &decNumber[c.key], c.min, c.max, c.step);
+                    autoNote = autoNote || c.zeroIsAuto;
+                    break;
+                case DecoderControl::Text: {
+                    std::map<std::string, std::string>::const_iterator t = decValues.texts.find(c.key);
+                    decTextValue[c.key] = t == decValues.texts.end() ? std::string() : t->second;
+                    settings.text(c.label, &decTextValue[c.key]);
+                    break;
+                }
+                case DecoderControl::Button: {
+                    const std::string key = c.key;
+                    settings.button(c.label, [this, kind, key]() {
+                        const std::function<void(dec::Decoder&)> f = decoderButton(kind, key, decValues);
+                        if (f) radio.decoderCommand(f);
+                        else say("choose a mode first");
+                    });
+                    break;
+                }
+            }
+        }
+        if (decControls.empty()) {
+            settings.note("Nothing to tune: this decoder finds everything by itself");
+        } else {
+            settings.button("Reset to Auto", [this]() {
+                for (size_t i = 0; i < decControls.size(); ++i) {
+                    decValues.numbers.erase(decControls[i].key);
+                    decValues.texts.erase(decControls[i].key);
+                }
+                applyDecoderValues();
+                radio.resetDecoder();  // (the decoder's own defaults back)
+                say("decoder: everything automatic again");
+            });
+            if (autoNote) settings.note("0 = Auto");
+            if (!audioMarkers(kind, decValues, snap.decoder).empty())
+                settings.note("Drag the markers on the audio spectrum to tune");
+        }
+    }
+    settings.section("Display", false)
         .choice("Theme", themeChoices, &setThemeIdx)
         .choice("Color map", mapChoices, &setMapIdx)
         .add("Zoom", zoom)
         .add("WF floor", wfFloor)
         .add("WF range", wfRange)
         .choice("Trace", traceNames(), &setTrace)
+        .choice("Trace color", traceColorNames(), &setTraceColor)
         .check("Hide DC spike", &setHideSpike)
         .section("Recorder", false)
         .choice("Record", std::vector<std::string>(rec, rec + 2), &setRecType)
@@ -2110,8 +2358,11 @@ void Ui::Impl::buildSettings() {
         .button("Start / stop", [this]() { toggleRecording(); });
     settings.onFieldChange = [this](const std::string& label) { applySetting(label); };
     settings.labelWidth = 16;
-    if (settingsBuilt)
-        for (size_t i = 0; i < kSectionCount; ++i) settings.setSectionOpen(kSections[i], wasOpen[i]);
+    // Rebuilding (another receiver or decoder, a list renamed) keeps the
+    // folds the user made; a section never folded opens as built.
+    for (std::map<std::string, bool>::const_iterator i = sectionFolds.begin(); i != sectionFolds.end(); ++i)
+        settings.setSectionOpen(i->first, i->second);
+    settings.onSectionToggle = [this](const std::string& title, bool open) { sectionFolds[title] = open; };
     settingsBuilt = true;
     fillFmBox();
 }
@@ -2152,10 +2403,62 @@ void Ui::Impl::syncSettings() {
         if (fmListNames[i] == fmList) setFmList = static_cast<int>(i);
     if (MemoryList* l = store.findList(fmList)) setFmShown = l->shown;
     setThemeIdx = static_cast<int>(themeIndex);
+    {
+        double mk = 0, sp = 0;
+        if (rttyTones(mk, sp)) {  // (the found tones while on Auto)
+            setRttyMark = static_cast<int>(mk + 0.5);
+            setRttySpace = static_cast<int>(sp + 0.5);
+        } else {
+            setRttyMark = static_cast<int>(rtty.mark + 0.5);
+            setRttySpace = static_cast<int>(rtty.space + 0.5);
+        }
+        setRttyTones = rtty.manual ? 1 : 0;
+        setRttyPolarity = rtty.polarity;
+        setRttyShift = 0;
+        for (int i = 1; i < kRttyShiftCount; ++i)
+            if (kRttyShifts[i] == rtty.shift) setRttyShift = i;
+        setRttyBaud = 0;
+        for (int i = 1; i < kRttyBaudCount; ++i)
+            if (kRttyBauds[i] == rtty.baud) setRttyBaud = i;
+    }
+    for (size_t i = 0; i < decControls.size(); ++i) {  // the other decoder's fields
+        const DecoderControl& c = decControls[i];
+        std::map<std::string, double>::const_iterator n = decValues.numbers.find(c.key);
+        if (c.type == DecoderControl::Choice) {
+            int idx = 0;
+            for (size_t j = 1; n != decValues.numbers.end() && j < c.values.size(); ++j)
+                if (c.values[j] == n->second) idx = static_cast<int>(j);
+            decChoiceIdx[c.key] = idx;
+        } else if (c.type == DecoderControl::Number) {
+            decNumber[c.key] = n == decValues.numbers.end() ? 0 : static_cast<int>(std::floor(n->second + 0.5));
+        }  // (a text field is filled when the panel is built: never overwritten while typed in)
+    }
     setMapIdx = mapIndex + 1;
 }
 
 void Ui::Impl::applySetting(const std::string& label) {
+    std::map<std::string, std::string>::const_iterator dk = decLabelKey.find(label);
+    if (dk != decLabelKey.end()) {  // the running decoder's control (D39)
+        for (size_t i = 0; i < decControls.size(); ++i) {
+            const DecoderControl& c = decControls[i];
+            if (c.key != dk->second) continue;
+            if (c.type == DecoderControl::Choice) {
+                const int idx = decChoiceIdx[c.key];
+                if (idx > 0 && idx < static_cast<int>(c.values.size())) decValues.numbers[c.key] = c.values[static_cast<size_t>(idx)];
+                else decValues.numbers.erase(c.key);
+            } else if (c.type == DecoderControl::Number) {
+                const int v = std::max(c.min, std::min(c.max, decNumber[c.key]));
+                if (v == 0) decValues.numbers.erase(c.key);
+                else decValues.numbers[c.key] = v;
+            } else if (c.type == DecoderControl::Text) {
+                const std::string t = cleanLead(decTextValue[c.key]);
+                if (t.empty()) decValues.texts.erase(c.key);
+                else decValues.texts[c.key] = t;
+            }
+        }
+        applyDecoderValues();
+        return;
+    }
     if (label == "Device") {
         if (setDevice >= 0 && setDevice < static_cast<int>(settingsDevices.size())) {
             const DeviceChoice c = settingsDevices[static_cast<size_t>(setDevice)];
@@ -2194,6 +2497,47 @@ void Ui::Impl::applySetting(const std::string& label) {
     } else if (label == "Color map") {
         mapIndex = setMapIdx >= 1 && setMapIdx <= static_cast<int>(maps.size()) ? setMapIdx - 1 : -1;
         waterfall.clear();
+    } else if (label == "Tones") {
+        if (setRttyTones == 1 && !rtty.manual) {  // Manual from Auto: start on the tones in use
+            double mk = 0, sp = 0;
+            if (rttyTones(mk, sp)) {
+                rtty.mark = mk;
+                rtty.space = sp;
+            }
+        }
+        rtty.manual = setRttyTones == 1;
+        applyRtty();
+    } else if (label == "Mark (Hz)" || label == "Space (Hz)") {
+        const bool wasReversed = rtty.mark < rtty.space;
+        rtty.manual = true;
+        rtty.mark = setRttyMark;
+        rtty.space = setRttySpace;
+        if ((rtty.mark < rtty.space) != wasReversed || rtty.polarity != 0) rtty.polarity = rtty.mark < rtty.space ? 2 : 1;
+        applyRtty();
+    } else if (label == "Shift") {
+        const double sh = setRttyShift > 0 && setRttyShift < kRttyShiftCount ? kRttyShifts[setRttyShift] : 0;
+        if (rtty.manual && sh > 0) {  // both tones around their centre, that far apart
+            const double c = (rtty.mark + rtty.space) / 2, dir = rtty.mark >= rtty.space ? 1 : -1;
+            rtty.mark = c + dir * sh / 2;
+            rtty.space = c - dir * sh / 2;
+        }
+        rtty.shift = sh;
+        applyRtty();
+    } else if (label == "Speed") {
+        rtty.baud = setRttyBaud > 0 && setRttyBaud < kRttyBaudCount ? kRttyBauds[setRttyBaud] : 0;
+        applyRtty();
+    } else if (label == "Polarity") {
+        rtty.polarity = setRttyPolarity >= 0 && setRttyPolarity <= 2 ? setRttyPolarity : 0;
+        if (rtty.manual && rtty.polarity != 0) {  // the labels follow: mark high (normal) or low (reverse)
+            const double lo = std::min(rtty.mark, rtty.space), hi = std::max(rtty.mark, rtty.space);
+            rtty.mark = rtty.polarity == 2 ? lo : hi;
+            rtty.space = rtty.polarity == 2 ? hi : lo;
+        }
+        applyRtty();
+    } else if (label == "Trace color") {
+        if (setTraceColor < 0 || setTraceColor > kTraceColorCount) setTraceColor = 0;
+        applyTraceColor();
+        store.set("trace_color", setTraceColor == 0 ? std::string("theme") : std::string(kTraceColors[setTraceColor - 1].name));
     } else if (label == "Trace") {
         setTrace = setTrace >= 0 && setTrace <= 4 ? setTrace : 1;
         applyTrace();
@@ -2309,6 +2653,133 @@ void Ui::Impl::syncControlBar() {
     gainSpin.setRange(-1, gainSteps.empty() ? -1 : static_cast<double>(gainSteps.size() - 1));
     if (!gainSpin.editing()) gainSpin.setValue(radio.currentGainDb() < 0 ? -1 : gain.value);
     muteToggle.checked = s.muted;
+}
+
+// ------------------------------------------------------------ RTTY by hand --
+// D39: the audio spectrum's S / M markers and the Decoder section.
+
+std::function<void(dec::Decoder&)> Ui::Impl::rttySetup() const {
+    const RttyTuning r = rtty;
+    return [r](dec::Decoder& d) {
+        dec::RttyDecoder* x = dynamic_cast<dec::RttyDecoder*>(&d);
+        if (!x) return;
+        x->setManualTones(r.manual ? std::min(r.mark, r.space) : 0, r.manual ? std::max(r.mark, r.space) : 0);
+        x->setFixedShift(r.manual ? 0 : r.shift);
+        x->setFixedBaud(r.baud);
+        if (r.polarity == 0) {
+            x->setAutoReverse(true);
+        } else {
+            x->setAutoReverse(false);
+            x->setReverse(r.polarity == 2);
+        }
+    };
+}
+
+void Ui::Impl::applyRtty() {
+    rtty.mark = std::max(kRttyMinHz, std::min(kRttyMaxHz, rtty.mark));
+    rtty.space = std::max(kRttyMinHz, std::min(kRttyMaxHz, rtty.space));
+    if (std::fabs(rtty.mark - rtty.space) < kRttyMinShift)  // (keep them apart, mark on its side)
+        rtty.mark = rtty.space + (rtty.mark >= rtty.space ? kRttyMinShift : -kRttyMinShift);
+    const std::function<void(dec::Decoder&)> f = rttySetup();
+    if (snap.decoderOn && snap.decoderKind == dec::Kind::Rtty) {
+        radio.decoderCommand(f);
+        radio.setDecoderSetup(f);
+    }
+    store.set("rtty_tones", rtty.manual ? "manual" : "auto");
+    store.setNumber("rtty_mark", rtty.mark);
+    store.setNumber("rtty_space", rtty.space);
+    store.setNumber("rtty_shift", rtty.shift);
+    store.setNumber("rtty_baud", rtty.baud);
+    store.set("rtty_polarity", rtty.polarity == 1 ? "normal" : rtty.polarity == 2 ? "reverse" : "auto");
+}
+
+void Ui::Impl::loadRtty() {
+    rtty.manual = store.get("rtty_tones", "auto") == "manual";
+    const double m = store.getNumber("rtty_mark", rtty.mark), sp = store.getNumber("rtty_space", rtty.space);
+    if (m >= kRttyMinHz && m <= kRttyMaxHz && sp >= kRttyMinHz && sp <= kRttyMaxHz && std::fabs(m - sp) >= kRttyMinShift) {
+        rtty.mark = m;
+        rtty.space = sp;
+    }
+    const double sh = store.getNumber("rtty_shift", 0), b = store.getNumber("rtty_baud", 0);
+    for (int i = 0; i < kRttyShiftCount; ++i)
+        if (kRttyShifts[i] == sh) rtty.shift = sh;
+    for (int i = 0; i < kRttyBaudCount; ++i)
+        if (std::fabs(kRttyBauds[i] - b) < 0.005) rtty.baud = kRttyBauds[i];
+    const std::string p = store.get("rtty_polarity", "auto");
+    rtty.polarity = p == "normal" ? 1 : p == "reverse" ? 2 : 0;
+}
+
+bool Ui::Impl::rttyTones(double& mark, double& space) const {
+    if (!(snap.decoderOn && snap.decoderKind == dec::Kind::Rtty)) return false;
+    if (rtty.manual) {  // the two tones set; which is mark follows the polarity (Auto: the decoder's)
+        const double lo = std::min(rtty.mark, rtty.space), hi = std::max(rtty.mark, rtty.space);
+        const bool inv = rtty.polarity == 2 || (rtty.polarity == 0 && snap.decoder.inverted);
+        mark = inv ? lo : hi;
+        space = inv ? hi : lo;
+        return true;
+    }
+    const double hi = snap.decoder.toneHz, lo = hi - snap.decoder.shiftHz;
+    if (!(hi > 0 && lo > 0 && hi > lo)) return false;
+    mark = snap.decoder.inverted ? lo : hi;  // (reversed: mark is the lower tone)
+    space = snap.decoder.inverted ? hi : lo;
+    return true;
+}
+
+// ------------------------------------------------------ decoder controls --
+// D39: every other decoder's controls, from DecoderControls.h's tables.
+
+std::function<void(dec::Decoder&)> Ui::Impl::controlsSetup(dec::Kind kind) const {
+    const DecoderValues v = decValues;
+    return [kind, v](dec::Decoder& d) { applyDecoderControls(kind, v, d); };
+}
+
+void Ui::Impl::applyDecoderValues() {
+    if (snap.decoderOn && snap.decoderKind != dec::Kind::Rtty) {
+        const std::function<void(dec::Decoder&)> f = controlsSetup(snap.decoderKind);
+        radio.decoderCommand(f);
+        radio.setDecoderSetup(f);
+    }
+    // Saved: every value set; those back on Auto removed.
+    const std::vector<dec::Kind> kinds = dec::allKinds();
+    for (size_t k = 0; k < kinds.size(); ++k) {
+        const std::vector<DecoderControl> cs = decoderControls(kinds[k]);
+        for (size_t i = 0; i < cs.size(); ++i) {
+            const std::string key = "dec_" + cs[i].key;
+            if (cs[i].type == DecoderControl::Text) {
+                std::map<std::string, std::string>::const_iterator t = decValues.texts.find(cs[i].key);
+                if (t != decValues.texts.end()) store.set(key, t->second);
+                else store.values.erase(key);
+            } else if (cs[i].type != DecoderControl::Button) {
+                std::map<std::string, double>::const_iterator n = decValues.numbers.find(cs[i].key);
+                if (n != decValues.numbers.end()) store.setNumber(key, n->second);
+                else store.values.erase(key);
+            }
+        }
+    }
+}
+
+void Ui::Impl::loadDecoderValues() {
+    // Only values a control can hold (a hand-edited file is untrusted, D31).
+    const std::vector<dec::Kind> kinds = dec::allKinds();
+    for (size_t k = 0; k < kinds.size(); ++k) {
+        const std::vector<DecoderControl> cs = decoderControls(kinds[k]);
+        for (size_t i = 0; i < cs.size(); ++i) {
+            const DecoderControl& c = cs[i];
+            const std::string key = "dec_" + c.key;
+            if (!store.has(key)) continue;
+            if (c.type == DecoderControl::Text) {
+                const std::string t = cleanLead(store.get(key));
+                if (!t.empty()) decValues.texts[c.key] = t;
+            } else if (c.type == DecoderControl::Choice) {
+                const double v = store.getNumber(key, 0);
+                for (size_t j = 1; j < c.values.size(); ++j)
+                    if (c.values[j] == v) decValues.numbers[c.key] = v;
+            } else if (c.type == DecoderControl::Number) {
+                const double v = store.getNumber(key, 0);
+                if (std::isfinite(v) && v >= c.min && v <= c.max && !(v == 0)) decValues.numbers[c.key] = v;
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------ frequency manager --
@@ -2499,8 +2970,9 @@ void Ui::Impl::fmDeleteList() {
 void Ui::Impl::update() {
     radio.snapshot(snap);
     RadioSettings s = radio.settings();
-    // Another receiver (the Device menu, a reconnection): its own rows.
-    if (radio.sourceId() != settingsSourceId) {
+    // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
+    if (radio.sourceId() != settingsSourceId ||
+        (snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string()) != settingsDecoderKey) {
         gainSteps = radio.gains();
         gain.max = gainSteps.empty() ? 1 : static_cast<double>(gainSteps.size() - 1);
         buildSettings();
@@ -2540,6 +3012,20 @@ void Ui::Impl::update() {
     std::string ft = formatFrequency(s.frequency);
     freqText.text = ft;
     const Band* band = bandAt(s.frequency);
+    // The Bands list follows the dial: the band the frequency is in is
+    // selected and scrolled into view when it changes (or the tab opens),
+    // never on every frame, so scrolling the list by hand is not undone;
+    // outside every band the selection stays.  (Selecting never tunes.)
+    {
+        const int idx = band ? static_cast<int>(band - &bands()[0]) : -1;
+        if (listTabs.selected == 0 && idx >= 0 && (idx != followedBand || followedTab != 0) &&
+            idx < static_cast<int>(list.items.size())) {
+            list.selected = idx;
+            list.ensureVisible();
+        }
+        followedBand = idx;
+        followedTab = listTabs.selected;
+    }
     const DabChannel* dabCh = dabChannelAt(s.frequency);
     char info[200];
     std::snprintf(info, sizeof(info), "%s   step %s   filter %s   %s%s", dabCh && snap.decoderOn ? (std::string("DAB ") + dabCh->name).c_str() : (band ? band->name.c_str() : "-"), stepName(step()).c_str(),

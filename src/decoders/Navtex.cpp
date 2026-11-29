@@ -21,7 +21,8 @@
 //    - DscDecoder::reset() also forgets the polarity and DX/RX parity (the
 //      browser keeps them across its reset);
 //    - messages and calls are also streamed as text (takeText()); calls
-//      carry no clock time (the library has no clock: the caller stamps).
+//      carry no clock time (the library has no clock: the caller stamps);
+//    - the settings setManualSpace() and setPolarity() (Navtex.h).
 //
 //  How it fits in
 //  --------------
@@ -47,6 +48,10 @@ namespace {
 const double kPi = 3.14159265358979323846;
 const int kNA = 4096;
 const char* const kDot = "\xC2\xB7";   // the middle dot used as a separator
+const double kShiftHz = 170;              // NAVTEX and DSC: mark = space + 170 Hz
+const double kMinManualSpace = 250, kMaxManualSpace = 3000;   // setManualSpace() range (Hz)
+const int kNavBoundaries = 7;             // NAVTEX: boundaries per polarity (vHist_ k = r + 7 * pol)
+const int kDscPolNormal = 1;              // DSC as sent: a 1 bit on the lower tone, read inverted
 
 std::string trim(const std::string& s) {
     std::size_t a = 0, b = s.size();
@@ -82,7 +87,7 @@ std::string NavtexMessage::header() const {
 }
 
 // ---------------------------------------------------------------------------
-NavtexDecoder::NavtexDecoder() : rate_(0), D_(1), fs2_(8000), fft_(kNA) {
+NavtexDecoder::NavtexDecoder() : rate_(0), manualSpace_(0), polarity_(kPolarityAuto), D_(1), fs2_(8000), fft_(kNA) {
     fbuf_.resize(kNA);
     P_.resize(kNA / 2);
     buf_.assign(kNA, 0.f);
@@ -111,9 +116,23 @@ void NavtexDecoder::reset() {
     std::fill(buf_.begin(), buf_.end(), 0.f);
     bp_ = 0; since_ = 0;
     out_.clear();
+    placeManual();
 }
 
-void NavtexDecoder::retune() { lock_ = false; found_ = false; sync_ = -1; }
+void NavtexDecoder::retune() { lock_ = false; found_ = false; sync_ = -1; placeManual(); }
+
+void NavtexDecoder::setManualSpace(double hz) {
+    manualSpace_ = hz >= kMinManualSpace && hz <= kMaxManualSpace ? hz : 0;
+    placeManual();   // (back to 0: the search takes over from the tones in use)
+}
+
+void NavtexDecoder::setPolarity(int p) { polarity_ = p == kPolarityNormal || p == kPolarityReverse ? p : kPolarityAuto; }
+
+// Tones set by hand: listen there, and read bits from the start (as once a pair has been found).
+void NavtexDecoder::placeManual() {
+    if (manualSpace_ <= 0) return;
+    space_ = manualSpace_; mark_ = manualSpace_ + kShiftHz; found_ = true;
+}
 
 void NavtexDecoder::setRate(double rate) {
     rate_ = rate;
@@ -152,8 +171,17 @@ void NavtexDecoder::tuneUp() {
     cum_[0] = 0;
     for (int j = 0; j < N / 2; ++j) cum_[j + 1] = cum_[j] + P_[j];
     const int w = std::max(1, static_cast<int>(std::floor(20 / bin + 0.5)));
-    const double sh = 170 / bin;
+    const double sh = kShiftHz / bin;
     const double noiseWin = (med / 0.693) * (2 * w + 1);   // (the median of chi-square(2) is ln 2 of its mean)
+    const double snrScale = 3000 / ((2 * w + 1) * bin);    // (the SNR is given in 3 kHz)
+    if (manualSpace_ > 0) {   // tones set by hand: no search, only measure the pair where it was put
+        const int a = static_cast<int>(std::floor(manualSpace_ / bin + 0.5)), b = static_cast<int>(std::floor(a + sh + 0.5));
+        const double sc = a - w >= 0 && b + w + 1 <= N / 2 ? std::min(cum_[a + w + 1] - cum_[a - w], cum_[b + w + 1] - cum_[b - w]) : 0;
+        lock_ = sc > noiseWin * 4;
+        if (lock_) snrDb_ = 10 * std::log10(std::max(1e-6, 2 * sc / (noiseWin * snrScale)));
+        lostAt_ = 0;   // (and the sync is kept: bits go on being read there)
+        return;
+    }
     int best = -1;
     double bsc = 0;
     for (int a = lo + w; ; ++a) {
@@ -172,11 +200,11 @@ void NavtexDecoder::tuneUp() {
         }
         const double den = e[0] - 2 * e[1] + e[2];
         const double off = den < 0 ? std::max(-0.5, std::min(0.5, 0.5 * (e[0] - e[2]) / den)) : 0;
-        const double fa = (best + off) * bin, fb = fa + 170;
+        const double fa = (best + off) * bin, fb = fa + kShiftHz;
         if (!lock_ || std::fabs(fa - space_) > 30) { space_ = fa; mark_ = fb; }   // a different signal: at once
-        else { space_ += 0.5 * (fa - space_); mark_ = space_ + 170; }            // the same one: smoothly
+        else { space_ += 0.5 * (fa - space_); mark_ = space_ + kShiftHz; }       // the same one: smoothly
         lock_ = true; lostAt_ = 0; found_ = true;
-        snrDb_ = 10 * std::log10(std::max(1e-6, 2 * bsc / (noiseWin * 3000 / ((2 * w + 1) * bin))));
+        snrDb_ = 10 * std::log10(std::max(1e-6, 2 * bsc / (noiseWin * snrScale)));
     } else if (lock_ && ++lostAt_ >= 4) {
         lock_ = false; sync_ = -1;
     }
@@ -239,9 +267,9 @@ void NavtexDecoder::bit(int b) {
     const unsigned long long n = nb_++;
     if (n < 6) return;
     // every boundary (n mod 7) and both polarities: how often is the last 7 bits a valid code?
-    const int r = static_cast<int>(n % 7);
+    const int r = static_cast<int>(n % kNavBoundaries);
     for (int pol = 0; pol < 2; ++pol) {
-        const int k = r + 7 * pol, code = pol ? (~bits_ & 0x7F) : bits_;
+        const int k = r + kNavBoundaries * pol, code = pol ? (~bits_ & 0x7F) : bits_;
         vHist_[k].push(codes::pop7(code) == 4 ? 1 : 0, 40);
         pHist_[k].push(code == codes::kCcirAlpha || code == codes::kCcirBeta ? 1 : 0, 40);
     }
@@ -249,13 +277,17 @@ void NavtexDecoder::bit(int b) {
     //  valid codes at several boundaries; the browser took the first, often a wrong one, and lost
     //  the first characters of the message ("ZCZC") while the sync moved over. Only the right
     //  boundary and polarity show alpha and beta.)
-    int best = 0;
-    for (int k = 1; k < 14; ++k)
+    // (a polarity set by hand: only its seven boundaries take part)
+    const int first = polarity_ == kPolarityReverse ? kNavBoundaries : 0;
+    const int end = polarity_ == kPolarityNormal ? kNavBoundaries : 2 * kNavBoundaries;
+    if (sync_ >= 0 && (sync_ < first || sync_ >= end)) sync_ = -1;
+    int best = first;
+    for (int k = first + 1; k < end; ++k)
         if (vHist_[k].sum > vHist_[best].sum || (vHist_[k].sum == vHist_[best].sum && pHist_[k].sum > pHist_[best].sum)) best = k;
     if (sync_ >= 0 && sync_ != best && vHist_[sync_].sum == vHist_[best].sum && pHist_[sync_].sum >= pHist_[best].sum) best = sync_;
     if (vHist_[best].sum >= 26) sync_ = best;
     else if (vHist_[best].sum < 16) sync_ = -1;
-    if (sync_ >= 0 && r == sync_ % 7) slot(sync_ >= 7 ? (~bits_ & 0x7F) : bits_);
+    if (sync_ >= 0 && r == sync_ % kNavBoundaries) slot(sync_ >= kNavBoundaries ? (~bits_ & 0x7F) : bits_);
 }
 
 // a new 7-bit slot code (polarity and boundary already chosen)
@@ -344,9 +376,10 @@ Status NavtexDecoder::status() const {
     s.characters = chars_;
     const double tot = chars_ + lost_;
     s.quality = s.locked && tot > 0 ? 1 - lost_ / tot : 0;
+    s.inverted = sync_ >= 0 ? sync_ >= kNavBoundaries : polarity_ == kPolarityReverse;
     s.mode = "NAVTEX";
     char buf[128];
-    if (!lock_) std::snprintf(buf, sizeof buf, "searching for the two tones");
+    if (!lock_) std::snprintf(buf, sizeof buf, manualSpace_ > 0 ? "listening on the set tones" : "searching for the two tones");
     else if (sync_ < 0) std::snprintf(buf, sizeof buf, "tones found, finding the characters");
     else std::snprintf(buf, sizeof buf, "in sync  %u repaired  %u lost", fixed_, lost_);
     s.info = buf;
@@ -401,7 +434,10 @@ void DscDecoder::bit(int b) {
         }
         // (once the phasing has settled it, the polarity is kept for the call: some ordinary
         //  symbols read upside down equal phasing values, e.g. 23 -> 104)
-        if (!polLocked_) {
+        if (polarity_ != kPolarityAuto) {   // (set by hand)
+            pol_ = polarity_ == kPolarityNormal ? kDscPolNormal : 1 - kDscPolNormal;
+            polLocked_ = true;
+        } else if (!polLocked_) {
             for (int pol = 0; pol < 2; ++pol) {
                 const int v = vals[pol];
                 phHits_[pol] = phHits_[pol] * 0.98 + ((v == 125 || (v >= 104 && v <= 111)) ? 1 : 0);
@@ -508,8 +544,9 @@ Status DscDecoder::status() const {
     s.characters = static_cast<unsigned>(calls_.size());
     const double tot = syms_ + lost_;
     s.quality = s.locked && tot > 0 ? 1 - lost_ / tot : 0;
+    s.inverted = polarity_ != kPolarityAuto ? polarity_ == kPolarityReverse : polLocked_ && pol_ != kDscPolNormal;
     s.mode = "DSC";
-    s.info = !lock_ ? "searching for the two tones" : sync_ < 0 ? "tones found, waiting for a call" : "receiving a call";
+    s.info = !lock_ ? (manualSpace_ > 0 ? "listening on the set tones" : "searching for the two tones") : sync_ < 0 ? "tones found, waiting for a call" : "receiving a call";
     return s;
 }
 

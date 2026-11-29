@@ -127,7 +127,7 @@ struct Ax25Decoder::Impl {
 };
 
 Ax25Decoder::Ax25Decoder()
-    : impl_(new Impl()), baud_(1200), slicers_(5), haveHome_(false), homeLat_(0), homeLon_(0), maxFrames_(100),
+    : impl_(new Impl()), baud_(1200), slicers_(5), toneOffset_(0), haveHome_(false), homeLat_(0), homeLon_(0), maxFrames_(100),
       rate_(0), audioT_(0), lastFrameT_(-1e9), count_(0) {}
 
 Ax25Decoder::~Ax25Decoder() {}
@@ -141,6 +141,12 @@ void Ax25Decoder::setBaud(int baud) {
 void Ax25Decoder::setSlicers(int n) {
     slicers_ = n < 1 ? 1 : n > modem::MAX_SLICERS ? modem::MAX_SLICERS : n;
     reset();
+}
+
+void Ax25Decoder::setToneOffset(double hz) {
+    if (!(std::fabs(hz) <= kAx25MaxOffsetHz)) return;   // (also NaN)
+    toneOffset_ = hz;
+    if (rate_ > 0) setup(rate_);   // (the modem re-tuned; frames kept)
 }
 
 void Ax25Decoder::setHome(double lat, double lon) {
@@ -157,7 +163,7 @@ void Ax25Decoder::setMaxFrames(std::size_t n) {
     while (frames_.size() > maxFrames_) frames_.pop_front();
 }
 
-double Ax25Decoder::audioCenterHz() const { return baud_ == 9600 ? 0.0 : 1700.0; }
+double Ax25Decoder::audioCenterHz() const { return baud_ == 9600 ? 0.0 : 1700.0 + toneOffset_; }
 
 void Ax25Decoder::reset() {
     text_.clear();
@@ -185,7 +191,7 @@ void Ax25Decoder::setup(double rate) {
     const modem::Type type = baud_ == 9600 ? modem::GMSK_9600 : baud_ == 300 ? modem::AFSK_300 : modem::AFSK_1200;
     // (a rate too low to decode leaves the decoder idle; the modem is still set up at a rate it can take, as its
     //  arithmetic divides by the rate and scales by it into integers)
-    I.demod.init(type, static_cast<int>(std::floor(std::max(I.outRate, minOut) + 0.5)), slicers_);
+    I.demod.init(type, static_cast<int>(std::floor(std::max(I.outRate, minOut) + 0.5)), slicers_, toneOffset_);
     Ax25Decoder* self = this;
     for (int k = 0; k < modem::MAX_SLICERS; ++k) {
         I.hdlc[k].init();
@@ -275,7 +281,7 @@ Status Ax25Decoder::status() const {
     if (baud_ == 9600) {
         s.mode = "G3RUH 9600";
     } else {
-        s.toneHz = baud_ == 300 ? 1600 : 1200;
+        s.toneHz = (baud_ == 300 ? 1600 : 1200) + toneOffset_;
         s.shiftHz = baud_ == 300 ? 200 : 1000;
         s.mode = baud_ == 300 ? "AFSK 300" : "AFSK 1200";
     }

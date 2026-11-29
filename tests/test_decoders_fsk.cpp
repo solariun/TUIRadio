@@ -23,7 +23,15 @@
 //      a receiver's AGC delivers a looped station): every over after the
 //      first decodes exactly, nothing else is printed, the speed holds;
 //    - reset(): decoding again after reset() gives the same text;
-//    - noise only (20 s): no text from any decoder;
+//    - CW settings: a speed set by hand prints a short over ("R TU", too
+//      few key-downs to learn from) that Auto never prints; Weak
+//      sensitivity decodes a signal at -4 dB SNR that Normal drops;
+//    - NAVTEX settings: the space tone set by hand decodes a station next
+//      to a stronger one that the search takes instead; a reversed signal
+//      decodes on Auto and Reverse, not on Normal, status().inverted says
+//      which; DSC with the polarity and the tones set by hand;
+//    - noise only (20 s): no text from any decoder (CW also on Weak and
+//      with a speed set by hand);
 //    - CPU: seconds of audio decoded per CPU second, per decoder at 48 kHz.
 //
 //  How it fits in
@@ -85,8 +93,10 @@ std::string run(Decoder& d, const std::vector<float>& a, double rate, double* cp
     return text;
 }
 
-void noisy(std::vector<float>& a, double amp, double rate, unsigned seed) {
-    enc::addWhiteNoise(a, enc::noiseRmsForSnr(amp * amp / 2, 15, rate), seed);
+const double kSnrDb = 15;
+
+void noisy(std::vector<float>& a, double amp, double rate, unsigned seed, double snrDb = kSnrDb) {
+    enc::addWhiteNoise(a, enc::noiseRmsForSnr(amp * amp / 2, snrDb, rate), seed);
 }
 
 struct Cpu {
@@ -124,6 +134,73 @@ void testCw(double rate, double wpm) {
     check(t2 == t, name, "got [" + show(t2) + "]");
 }
 
+// ---- CW settings ----
+// A speed set by hand: "R TU" has 7 key-downs, fewer than the 10 learning needs, so Auto prints
+// nothing; at 20 WPM set by hand, 4 are enough and the whole over is printed. (The tone is set by
+// hand on both, so only the speed setting differs.)
+void testCwFixedWpm(double rate) {
+    const std::string over = "R TU";
+    const double kWpm = 20, kTone = 700, kLead = 1.0, kTail = 2.5;
+    const unsigned kSeed = 11;
+    std::vector<float> a = enc::cwAudio(over, kWpm, kTone, rate, kAmp, kLead, kTail);
+    noisy(a, kAmp, rate, kSeed);
+    CwDecoder autoD;
+    autoD.setFixedTone(kTone);
+    const std::string none = run(autoD, a, rate);
+    char name[96];
+    std::snprintf(name, sizeof name, "CW fixed WPM at %g Hz: a 7-key-down over is not printed on Auto", rate);
+    check(none.find(over) == std::string::npos, name, "got [" + show(none) + "]");
+    CwDecoder d;
+    d.setFixedTone(kTone);
+    d.setFixedWpm(kWpm);
+    const std::string t = run(d, a, rate);
+    std::snprintf(name, sizeof name, "CW fixed WPM at %g Hz: 20 WPM by hand: the over exact", rate);
+    check(t == over + "\n", name, "got [" + show(t) + "]");
+    std::snprintf(name, sizeof name, "CW fixed WPM at %g Hz: speed held, kept by reset(), range 5-60", rate);
+    const bool held = std::fabs(d.dotMs() - 1200 / kWpm) < 1e-9 && d.fixedWpm() == kWpm && std::fabs(d.wpm() - kWpm) < 1;
+    d.reset();
+    const bool kept = d.fixedWpm() == kWpm && std::fabs(d.dotMs() - 1200 / kWpm) < 1e-9;
+    // (after reset() the tone set by hand is in use from the first sample, so the levels settle
+    //  differently and the first dot of the transmission can go while they do: "N TU")
+    const std::string t2 = run(d, a, rate);
+    const bool again = t2.find("TU\n") != std::string::npos;
+    CwDecoder r;
+    r.setFixedWpm(61);
+    const bool hi = r.fixedWpm() == 0;
+    r.setFixedWpm(4.9);
+    const bool lo = r.fixedWpm() == 0;
+    char det[96];
+    std::snprintf(det, sizeof det, "held %d kept %d again %d range %d%d [%s]", held, kept, again, hi, lo, show(t2).c_str());
+    check(held && kept && again && hi && lo, name, det);
+}
+
+// Weak sensitivity: at -4 dB SNR (in 3 kHz) the two levels are under 4x apart, so Normal never
+// takes the signal; Weak (2.8x, and the key-down level may vary more) prints the call.
+void testCwWeak(double rate) {
+    const std::string msg = "CQ CQ DE TUIRADIO TUIRADIO K";
+    const double kWpm = 20, kTone = 700, kLead = 1.0, kTail = 2.5, kWeakSnrDb = -4;
+    const unsigned kSeed = 3;
+    std::vector<float> a = enc::cwAudio(msg, kWpm, kTone, rate, kAmp, kLead, kTail);
+    noisy(a, kAmp, rate, kSeed, kWeakSnrDb);
+    CwDecoder normal;
+    const std::string none = run(normal, a, rate);
+    char name[96];
+    std::snprintf(name, sizeof name, "CW weak at %g Hz: -4 dB SNR: Normal prints no call", rate);
+    check(none.find("CQ DE TUIRADIO") == std::string::npos, name, "got [" + show(none) + "]");
+    CwDecoder d;
+    d.setSensitivity(1);
+    const std::string t = run(d, a, rate);
+    std::snprintf(name, sizeof name, "CW weak at %g Hz: -4 dB SNR: Weak prints the call", rate);
+    check(t.find("CQ DE TUIRADIO") != std::string::npos, name, "got [" + show(t) + "]");
+    std::snprintf(name, sizeof name, "CW weak at %g Hz: sensitivity clamped 0..1, kept by reset()", rate);
+    d.reset();
+    const bool kept = d.sensitivity() == 1;
+    d.setSensitivity(5);
+    const bool hi = d.sensitivity() == 1;
+    d.setSensitivity(-1);
+    check(kept && hi && d.sensitivity() == 0, name);
+}
+
 // ---- RTTY ----
 void testRtty(double rate, double baud, double shift, bool reverse) {
     const std::string line = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789";
@@ -151,6 +228,46 @@ void testRtty(double rate, double baud, double shift, bool reverse) {
         std::snprintf(name, sizeof name, "RTTY %g/%g at %g Hz: reset() then the same text", baud, shift, rate);
         check(t2 == t, name, "got [" + show(t2) + "]");
     }
+}
+
+// ---- RTTY tuned by hand (the audio spectrum's S / M markers) ----
+// A pair the automatic search cannot take (300 Hz is no standard shift):
+// nothing decoded on Auto; with the tones and speed set by hand, the text.
+void testRttyManual(double rate) {
+    const std::string line = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789";
+    std::string text = "RYRYRY DE TUIRADIO\n";
+    for (int i = 0; i < 3; ++i) text += line + "\n";
+    const double kShift = 300, kCentre = 1150, kBaud = 75;
+    std::vector<float> a = enc::rttyAudio(text, kBaud, kShift, kCentre, rate, false, kAmp);
+    noisy(a, kAmp, rate, 22);
+    RttyDecoder autoD;
+    const std::string none = run(autoD, a, rate);
+    char name[128];
+    std::snprintf(name, sizeof name, "RTTY manual at %g Hz: a 300 Hz shift is not found on Auto", rate);
+    check(none.find(line) == std::string::npos, name, "got [" + show(none) + "]");
+    RttyDecoder d;
+    d.setManualTones(kCentre - kShift / 2, kCentre + kShift / 2);
+    d.setFixedBaud(kBaud);
+    const std::string t = run(d, a, rate);
+    std::snprintf(name, sizeof name, "RTTY manual at %g Hz: tones and speed by hand: text exact", rate);
+    check(t.find("\n" + line + "\n") != std::string::npos, name, "got [" + show(t) + "]");
+    std::snprintf(name, sizeof name, "RTTY manual at %g Hz: the tones stay where they were put", rate);
+    check(std::fabs(d.markHz() - (kCentre + kShift / 2)) < 0.01 && std::fabs(d.spaceHz() - (kCentre - kShift / 2)) < 0.01 &&
+              d.manualTones() && d.status().shiftHz == kShift,
+          name);
+    // Reversed on the air, tones by hand, polarity left to the decoder: found.
+    std::vector<float> r = enc::rttyAudio(text, 45.45, 170, 1500, rate, true, kAmp);
+    noisy(r, kAmp, rate, 22);
+    RttyDecoder rd;
+    rd.setManualTones(1415, 1585);
+    const std::string rt = run(rd, r, rate);
+    std::snprintf(name, sizeof name, "RTTY manual at %g Hz: reversed signal, tones by hand: text and polarity", rate);
+    check(rt.find("\n" + line + "\n") != std::string::npos && rd.reverse() && rd.status().inverted, name, "got [" + show(rt) + "]");
+    // Back to Auto: the search works again.
+    rd.setManualTones(0, 0);
+    rd.reset();
+    std::snprintf(name, sizeof name, "RTTY manual at %g Hz: (0, 0) is Auto again", rate);
+    check(!rd.manualTones(), name);
 }
 
 // ---- RTTY overs with loud noise between them ----
@@ -205,9 +322,15 @@ void testRttyOvers(double rate, double baud, double shift) {
 }
 
 // ---- NAVTEX ----
+const std::string kNavBody = "051200 UTC OCT 26\nTUIRADIO NAVTEX TEST\nGALE WARNING: DOVER, WIGHT: SW 7 TO SEVERE GALE 9, VEERING NW LATER.";
+const std::string kNavMsg = "ZCZC SA23\n" + kNavBody + "\nNNNN\n";
+const std::string kNavWant = "Station S \xC2\xB7 Navigational warning \xC2\xB7 No. 23\n" + kNavBody + "\n\n";
+const double kNavCentre = 1500, kNavShift = 170;
+const int kNavPhasing = 144;
+
 void testNavtex(double rate) {
-    const std::string body = "051200 UTC OCT 26\nTUIRADIO NAVTEX TEST\nGALE WARNING: DOVER, WIGHT: SW 7 TO SEVERE GALE 9, VEERING NW LATER.";
-    const std::string msg = "ZCZC SA23\n" + body + "\nNNNN\n";
+    const std::string& body = kNavBody;
+    const std::string& msg = kNavMsg;
     std::vector<float> a = enc::silence(0.5, rate);
     enc::append(a, enc::navtexAudio(msg, rate, 1500, kAmp, 144));
     noisy(a, kAmp, rate, 33);
@@ -215,7 +338,7 @@ void testNavtex(double rate) {
     double cpu = 0;
     const std::string t = run(d, a, rate, &cpu);
     if (rate == 48000) { g_cpu[2].audio += a.size() / rate; g_cpu[2].cpu += cpu; }
-    const std::string want = "Station S \xC2\xB7 Navigational warning \xC2\xB7 No. 23\n" + body + "\n\n";
+    const std::string& want = kNavWant;
     char name[96];
     std::snprintf(name, sizeof name, "NAVTEX at %g Hz: message exact (header, subject, body)", rate);
     check(t == want, name, "got [" + show(t) + "]");
@@ -227,8 +350,80 @@ void testNavtex(double rate) {
     check(t2 == t, name, "got [" + show(t2) + "]");
 }
 
+// ---- NAVTEX settings ----
+// The space tone by hand: a second station twice as loud 700 Hz higher, sending all the while.
+// The search takes the stronger pair and our message is lost; with the space set to ours
+// (1415 Hz), ours exactly (the other is 500 Hz away from both detectors).
+void testNavtexManual(double rate) {
+    const double kOtherCentre = 2200, kOtherAmp = 2 * kAmp, kSpace = kNavCentre - kNavShift / 2;
+    std::string other = "ZCZC OE01\nOTHER STATION";
+    for (int i = 0; i < 20; ++i) other += " TEXT";
+    other += "\nNNNN\n";
+    std::vector<float> a = enc::silence(0.5, rate);
+    enc::append(a, enc::navtexAudio(kNavMsg, rate, kNavCentre, kAmp, kNavPhasing));
+    const std::vector<float> b = enc::navtexAudio(other, rate, kOtherCentre, kOtherAmp, kNavPhasing);
+    for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) a[i] += b[i];
+    noisy(a, kAmp, rate, 33);
+    NavtexDecoder autoD;
+    const std::string lost = run(autoD, a, rate);
+    char name[112];
+    std::snprintf(name, sizeof name, "NAVTEX manual at %g Hz: beside a stronger station, Auto loses ours", rate);
+    check(lost.find("TUIRADIO NAVTEX TEST") == std::string::npos, name, "got [" + show(lost) + "]");
+    NavtexDecoder d;
+    d.setManualSpace(kSpace);
+    const std::string t = run(d, a, rate);
+    std::snprintf(name, sizeof name, "NAVTEX manual at %g Hz: space set by hand: our message exact", rate);
+    check(t == kNavWant, name, "got [" + show(t) + "]");
+    const Status s = d.status();
+    std::snprintf(name, sizeof name, "NAVTEX manual at %g Hz: tones stay, kept by reset(), range 250-3000", rate);
+    d.reset();
+    const bool kept = d.manualSpace() == kSpace && d.spaceHz() == kSpace && d.markHz() == kSpace + kNavShift;
+    NavtexDecoder r;
+    r.setManualSpace(249);
+    const bool lo = r.manualSpace() == 0;
+    r.setManualSpace(3001);
+    check(s.toneHz == kSpace + kNavShift && s.shiftHz == kNavShift && kept && lo && r.manualSpace() == 0, name);
+}
+
+// Polarity: the same message with the tones swapped (1 bits on the lower tone, as a receiver on
+// the other sideband gives it). Auto and Reverse decode it, Normal does not; inverted says so.
+void testNavtexPolarity(double rate) {
+    std::vector<float> a = enc::silence(0.5, rate);
+    enc::append(a, enc::fskAudio(enc::navtexBits(enc::navtexSlots(kNavMsg, kNavPhasing)), 100, kNavCentre, -kNavShift, rate, kAmp));
+    noisy(a, kAmp, rate, 33);
+    const int pols[] = {NavtexDecoder::kPolarityAuto, NavtexDecoder::kPolarityNormal, NavtexDecoder::kPolarityReverse};
+    const char* names[] = {"Auto", "Normal", "Reverse"};
+    for (int i = 0; i < 3; ++i) {
+        NavtexDecoder d;
+        d.setPolarity(pols[i]);
+        const std::string t = run(d, a, rate);
+        const bool expectText = pols[i] != NavtexDecoder::kPolarityNormal;
+        char name[112];
+        std::snprintf(name, sizeof name, "NAVTEX polarity at %g Hz: reversed signal on %s: %s", rate, names[i],
+                      expectText ? "message exact, inverted" : "nothing");
+        check(expectText ? t == kNavWant && d.status().inverted && d.polarity() == pols[i] : t.empty(), name,
+              "got [" + show(t) + "]");
+    }
+    // the normal signal: Normal decodes it, not inverted; an unknown value is Auto
+    std::vector<float> n = enc::silence(0.5, rate);
+    enc::append(n, enc::navtexAudio(kNavMsg, rate, kNavCentre, kAmp, kNavPhasing));
+    noisy(n, kAmp, rate, 33);
+    NavtexDecoder d;
+    d.setPolarity(NavtexDecoder::kPolarityNormal);
+    const std::string t = run(d, n, rate);
+    d.reset();
+    const bool kept = d.polarity() == NavtexDecoder::kPolarityNormal;
+    NavtexDecoder r;
+    r.setPolarity(3);
+    char name[112];
+    std::snprintf(name, sizeof name, "NAVTEX polarity at %g Hz: normal signal on Normal: exact, not inverted; kept, 3 = Auto", rate);
+    check(t == kNavWant && !d.status().inverted && kept && r.polarity() == NavtexDecoder::kPolarityAuto, name,
+          "got [" + show(t) + "]");
+}
+
 // ---- DSC ----
-void testDsc(double rate) {
+// An all-ships safety call and a distress call, each after a dot pattern, the pair twice.
+std::vector<float> dscTestAudio(double rate) {
     std::vector<int> bits = enc::dscBits(enc::dscAllShipsFields(108, "235009876"));
     std::vector<int> dots;
     for (int i = 0; i < 300; ++i) dots.push_back(i & 1);
@@ -241,12 +436,42 @@ void testDsc(double rate) {
     std::vector<float> a = enc::silence(0.5, rate);
     enc::append(a, enc::dscAudio(twice, rate, 1500, kAmp));
     noisy(a, kAmp, rate, 44);
+    return a;
+}
+const std::string kDscSafety = "Safety \xC2\xB7 all ships \xC2\xB7 from MMSI 235009876\n";
+const std::string kDscDistress = "Distress (sinking) \xC2\xB7 all ships \xC2\xB7 from MMSI 232123456\n";
+
+// DSC with the settings: polarity Normal and the tones by hand decode both calls (not inverted);
+// Reverse reads every symbol upside down: no call.
+void testDscSettings(double rate) {
+    const std::vector<float> a = dscTestAudio(rate);
+    DscDecoder autoD;
+    run(autoD, a, rate);
+    DscDecoder d;
+    d.setPolarity(NavtexDecoder::kPolarityNormal);
+    d.setManualSpace(kNavCentre - kNavShift / 2);
+    const std::string t = run(d, a, rate);
+    char name[112];
+    std::snprintf(name, sizeof name, "DSC settings at %g Hz: Normal, tones by hand: both calls, not inverted", rate);
+    check(t.find(kDscSafety) != std::string::npos && t.find(kDscDistress) != std::string::npos && !d.status().inverted &&
+              !autoD.status().inverted && d.status().toneHz == kNavCentre + kNavShift / 2,
+          name, "got [" + show(t) + "]");
+    DscDecoder rev;
+    rev.setPolarity(NavtexDecoder::kPolarityReverse);
+    const std::string none = run(rev, a, rate);
+    std::snprintf(name, sizeof name, "DSC settings at %g Hz: Reverse on a normal signal: no call, inverted", rate);
+    check(none.find(kDscSafety) == std::string::npos && none.find(kDscDistress) == std::string::npos && rev.status().inverted,
+          name, "got [" + show(none) + "]");
+}
+
+void testDsc(double rate) {
+    const std::vector<float> a = dscTestAudio(rate);
     DscDecoder d;
     double cpu = 0;
     const std::string t = run(d, a, rate, &cpu);
     if (rate == 48000) { g_cpu[3].audio += a.size() / rate; g_cpu[3].cpu += cpu; }
-    const std::string safety = "Safety \xC2\xB7 all ships \xC2\xB7 from MMSI 235009876\n";
-    const std::string distress = "Distress (sinking) \xC2\xB7 all ships \xC2\xB7 from MMSI 232123456\n";
+    const std::string& safety = kDscSafety;
+    const std::string& distress = kDscDistress;
     char name[96];
     std::snprintf(name, sizeof name, "DSC at %g Hz: safety call to all ships", rate);
     check(t.find(safety) != std::string::npos, name, "got [" + show(t) + "]");
@@ -280,7 +505,10 @@ void testDsc(double rate) {
 void testNoise(double rate) {
     std::vector<float> a = enc::silence(20, rate);
     noisy(a, kAmp, rate, 55);
-    CwDecoder cw;
+    CwDecoder cw, cwWeak, cwFixed;
+    cwWeak.setSensitivity(1);
+    cwFixed.setFixedWpm(20);
+    cwFixed.setSensitivity(1);
     RttyDecoder rtty;
     NavtexDecoder nav;
     DscDecoder dsc;
@@ -288,6 +516,11 @@ void testNoise(double rate) {
     char name[64];
     std::snprintf(name, sizeof name, "noise only 20 s at %g Hz: CW silent", rate);
     check(t1.empty(), name, "got [" + show(t1) + "]");
+    const std::string t5 = run(cwWeak, a, rate), t6 = run(cwFixed, a, rate);
+    std::snprintf(name, sizeof name, "noise only 20 s at %g Hz: CW Weak silent", rate);
+    check(t5.empty(), name, "got [" + show(t5) + "]");
+    std::snprintf(name, sizeof name, "noise only 20 s at %g Hz: CW Weak + 20 WPM by hand silent", rate);
+    check(t6.empty(), name, "got [" + show(t6) + "]");
     std::snprintf(name, sizeof name, "noise only 20 s at %g Hz: RTTY silent", rate);
     check(t2.empty(), name, "got [" + show(t2) + "]");
     std::snprintf(name, sizeof name, "noise only 20 s at %g Hz: NAVTEX silent", rate);
@@ -304,14 +537,20 @@ int main() {
         const double rate = rates[r];
         testCw(rate, 20);
         testCw(rate, 35);
+        testCwFixedWpm(rate);
+        testCwWeak(rate);
         testRtty(rate, 45.45, 170, false);
         testRtty(rate, 45.45, 170, true);
         testRtty(rate, 50, 450, false);
         testRtty(rate, 50, 450, true);
+        testRttyManual(rate);
         testRttyOvers(rate, 45.45, 170);
         testRttyOvers(rate, 50, 450);
         testNavtex(rate);
+        testNavtexManual(rate);
+        testNavtexPolarity(rate);
         testDsc(rate);
+        testDscSettings(rate);
         testNoise(rate);
     }
     const char* names[] = {"CW", "RTTY (with twin)", "NAVTEX", "DSC"};

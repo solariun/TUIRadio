@@ -43,6 +43,26 @@ const double kPi = 3.14159265358979323846;
 const int kHist = 3000;       // 6 s of 2 ms levels
 const int kFftN = 2048;       // tone search: ~0.25 s at ~8 kHz
 
+// Speed by hand (setFixedWpm): the range, and the key-downs learning needs then.
+const double kMinWpm = 5, kMaxWpm = 60;
+const double kMsPerWpmDot = 1200;   // dot length (ms) = 1200 / WPM
+const int kLearnMarks = 10, kLearnMarksKnown = 6, kLearnMarksFixed = 4;
+
+// Sensitivity (setSensitivity): per level, the key-down/key-up level ratio that takes a
+// signal (~12 / ~9 dB) and that loses it (and below which nothing is keyed), and how much the
+// level may vary inside a key-down (noise riding on a weak carrier makes it vary more) to start
+// printing and to keep printing. The steadiness is what holds weak signals back: at -4 dB SNR
+// (3 kHz) Weak prints the call in 10 of 16 runs, Normal in 1; 20 s of noise prints nothing on
+// either (40 runs).
+const int kSensitivityLevels = 2;
+const double kPresentOn[kSensitivityLevels] = {4, 2.8};
+const double kPresentOff[kSensitivityLevels] = {2.8, 2};
+const double kSteadyLearn[kSensitivityLevels] = {0.15, 0.2};
+const double kSteadyCheck[kSensitivityLevels] = {0.2, 0.25};
+// How far a tone must stand over the spectrum's median to be found. The same on Weak: 9x or 6x
+// let noise peaks be taken as the tone, and 2-22 of 40 runs of noise alone printed letters.
+const double kPeakOverMedian = 12;
+
 // How well a ratio fits k (within a factor 1.55 either way).
 inline bool cwNear(double r, double k) { return r > k / 1.55 && r < k * 1.55; }
 
@@ -67,7 +87,7 @@ void twoMeans(const std::vector<double>& lg, double& c1, double& c2) {
 }  // namespace
 
 CwDecoder::CwDecoder()
-    : toneFilter_(true), filterWidth_(250), fixedTone_(0), rate_(0), stepN_(1), powA_(0), lpA_(0),
+    : toneFilter_(true), filterWidth_(250), fixedTone_(0), fixedWpm_(0), sensitivity_(0), rate_(0), stepN_(1), powA_(0), lpA_(0),
       fft_(kFftN) {
     reset();
 }
@@ -75,6 +95,22 @@ CwDecoder::CwDecoder()
 void CwDecoder::setFilterWidth(double hz) {
     filterWidth_ = std::max(100.0, std::min(1000.0, hz));
     if (rate_ > 0) lpA_ = 1 - std::exp(-2 * kPi * (filterWidth_ / 2) / rate_);
+}
+
+void CwDecoder::setFixedWpm(double wpm) {
+    fixedWpm_ = wpm >= kMinWpm && wpm <= kMaxWpm ? wpm : 0;
+    seedSpeed();
+}
+
+void CwDecoder::setSensitivity(int level) { sensitivity_ = std::max(0, std::min(kSensitivityLevels - 1, level)); }
+
+// A speed set by hand: the dot from it, the gap unit and threshold to match.
+void CwDecoder::seedSpeed() {
+    if (fixedWpm_ <= 0) return;
+    dot_ = kMsPerWpmDot / fixedWpm_;
+    sdot_ = dot_;
+    markThr_ = 2 * dot_;
+    wpm_ = fixedWpm_;
 }
 
 void CwDecoder::reset() {
@@ -104,6 +140,7 @@ void CwDecoder::reset() {
     lastMarkAt_ = -1e9;
     chars_ = 0;
     out_.clear(); heldSpaces_ = 0; lastChar_ = 0;
+    seedSpeed();
 }
 
 void CwDecoder::setRate(double rate) {
@@ -142,7 +179,7 @@ void CwDecoder::trackTone() {
     int best = -1;
     for (int j = lo + 1; j < hi; ++j)
         if (spec_[j] >= spec_[j - 1] && spec_[j] >= spec_[j + 1] && (best < 0 || spec_[j] > spec_[best])) best = j;
-    if (best < 0 || spec_[best] < med * 12) return;
+    if (best < 0 || spec_[best] < med * kPeakOverMedian) return;
     // parabolic interpolation between bins
     const double a = spec_[best - 1], b = spec_[best], c = spec_[best + 1], den = a - 2 * b + c;
     const double off = den != 0 ? 0.5 * (a - c) / den : 0;
@@ -202,7 +239,8 @@ void CwDecoder::step(double e, double dt) {
     if (hcount_ < kHist) ++hcount_;
     // Fast mode when no signal is established, or its key-down level has faded: refresh every
     // 20 ms (10 steps) instead of 100 ms.
-    const bool fast = !present_ || hi_ / std::max(lo_, 1e-12) < 2.8;
+    const double on = kPresentOn[sensitivity_], off = kPresentOff[sensitivity_];
+    const bool fast = !present_ || hi_ / std::max(lo_, 1e-12) < off;
     if (hcount_ >= 100 && (hn_ % (fast ? 10 : 50) == 0 || hi_ == 0)) {
         // look back 30 dots (2-6 s): slow Morse needs a longer view
         const int want = std::min(hcount_, std::max(1000, std::min(3000, static_cast<int>(std::floor(30 * dot_ / 2 + 0.5)))));
@@ -217,14 +255,14 @@ void CwDecoder::step(double e, double dt) {
         std::nth_element(sortBuf_.begin(), sortBuf_.begin() + i20, sortBuf_.begin() + i90);
         const double q20 = sortBuf_[i20];
         // key-down level: the 90th percentile when the history shows two levels, else the loudest 3%
-        hi_ = q90 / std::max(std::max(q20, q90 / 30), 1e-12) >= 2.8 ? q90 : q97;
+        hi_ = q90 / std::max(std::max(q20, q90 / 30), 1e-12) >= off ? q90 : q97;
         lo_ = std::max(q20, hi_ / 30);   // at most 30 dB of range
     }
     const double ratio = hi_ / std::max(lo_, 1e-12);
     snrDb_ = 20 * std::log10(std::max(ratio, 1.0));
-    // present above ~12 dB, lost below ~9 dB for more than a second (hysteresis)
-    if (ratio > 4) { present_ = true; quietFor_ = 0; }
-    else if (ratio < 2.8) {
+    // present above ~12 dB, lost below ~9 dB for more than a second (hysteresis; Weak: ~9 / ~6 dB)
+    if (ratio > on) { present_ = true; quietFor_ = 0; }
+    else if (ratio < off) {
         quietFor_ += dt;
         if (quietFor_ > std::max(1000.0, 10 * dot_)) present_ = false;
     }
@@ -242,7 +280,7 @@ void CwDecoder::keyStep(double e) {
     // thresholds at the midpoint in dB between key-up and key-down levels: tolerant of fading
     const double r = hi_ / std::max(lo_, 1e-12);
     const double thrOn = lo_ * std::pow(r, 0.5), thrOff = lo_ * std::pow(r, 0.4);
-    const bool raw = signal_ && r > 2.8 && (pend_ ? e > thrOff : e > thrOn);
+    const bool raw = signal_ && r > kPresentOff[sensitivity_] && (pend_ ? e > thrOff : e > thrOn);
     if (key_ && mbuf_.size() < 500) mbuf_.push_back(e);
     // debounce: a change must last a quarter of a dot (4-10 ms) before it counts
     if (raw != pend_) { pend_ = raw; pendAt_ = t_; }
@@ -316,7 +354,8 @@ void CwDecoder::record(bool isMark, double d, double cv) {
     double lastMark = 0;
     for (std::size_t i = 0; i < events_.size(); ++i)
         if (events_[i].mark) { ++nMarks; lastMark = events_[i].dur; }
-    if (nMarks < (validated_ ? 6 : 10)) return;   // quicker once the speed is known
+    // quicker once the speed is known (learned before, or set by hand)
+    if (nMarks < (fixedWpm_ > 0 ? kLearnMarksFixed : validated_ ? kLearnMarksKnown : kLearnMarks)) return;
     marks_.clear();
     {
         int skip = nMarks - 24;
@@ -330,7 +369,11 @@ void CwDecoder::record(bool isMark, double d, double cv) {
     int dashes = 0;
     for (std::size_t i = 0; i < events_.size(); ++i)
         if (events_[i].mark && events_[i].dur > markThr_) ++dashes;
-    if (f.marks < 0.85 || f.spaces < 0.8 || f.cv > 0.15 || f.dots < 0.2 || dashes == 0) {
+    const bool timingOk = f.marks >= 0.85 && f.spaces >= 0.8 && f.cv <= kSteadyLearn[sensitivity_];
+    if (!timingOk || f.dots < 0.2 || dashes == 0) {
+        // (a speed set by hand needs no mix of dots and dashes to be read: while only that is
+        //  missing, wait for more key-downs instead of dropping the first, e.g. the O of "OK")
+        if (fixedWpm_ > 0 && timingOk && nMarks < kLearnMarks) return;
         // not Morse (yet): slide past one mark
         std::size_t drop = 0;
         for (std::size_t i = 1; i < events_.size(); ++i)
@@ -367,7 +410,7 @@ bool CwDecoder::check(bool isMark, double d, double cv) {
     if (recent_.size() > 24) recent_.erase(recent_.begin());
     if (recent_.size() < 12) return true;
     const Fit f = fit(recent_, dot_, sdot_);
-    if (f.marks < 0.6 || f.spaces < 0.5 || f.cv > 0.2 || f.dots < 0.1) {
+    if (f.marks < 0.6 || f.spaces < 0.5 || f.cv > kSteadyCheck[sensitivity_] || f.dots < 0.1) {
         learning_ = true; events_.clear(); sym_.clear(); recent_.clear();
         if (lastChar_ != 0 && lastChar_ != ' ') put(" ");
         return false;
@@ -400,6 +443,7 @@ double CwDecoder::learnGap() {
 // Speed: split recent marks into two groups (2-means on log length): dots and dashes, nominally
 // 1:3. The dot/dash threshold sits between the groups, so sloppy timing still sorts.
 void CwDecoder::learnSpeed(double d, bool snap) {
+    bool twoGroups = false;
     if (marks_.size() >= 4) {
         std::vector<double>& lg = scratch_;
         lg.resize(marks_.size());
@@ -408,6 +452,7 @@ void CwDecoder::learnSpeed(double d, bool snap) {
         twoMeans(lg, c1, c2);
         double est;
         if (c2 - c1 > std::log(1.8)) {   // two real groups
+            twoGroups = true;
             const double dotLen = std::exp(c1), dashLen = std::exp(c2);
             est = (dotLen + dashLen / 3) / 2;
             markThr_ = std::sqrt(dotLen * dashLen);
@@ -419,6 +464,11 @@ void CwDecoder::learnSpeed(double d, bool snap) {
         dot_ = snap ? est : dot_ + (est - dot_) * 0.3;
     } else {
         dot_ = d; markThr_ = 2 * d;
+    }
+    if (fixedWpm_ > 0) {   // (a speed set by hand: the dot stays; the threshold only if two groups showed)
+        const double fixedDot = kMsPerWpmDot / fixedWpm_;
+        if (!twoGroups) markThr_ = 2 * fixedDot;
+        dot_ = fixedDot;
     }
     dot_ = std::max(20.0, std::min(300.0, dot_));   // 60 down to 4 WPM
     markThr_ = std::max(1.6 * dot_, std::min(2.4 * dot_, markThr_ > 0 ? markThr_ : 2 * dot_));

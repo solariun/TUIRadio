@@ -24,6 +24,11 @@
 //    - every SSTV format at 48000 Hz (+100 ppm) and 12000 Hz (-100 ppm),
 //      same noise: the format named, picture size and every row there, pixel
 //      error small; three pictures in a row get numbers 1, 2, 3;
+//    - settings: a fax 300 Hz high is wrong by default and right with
+//      setCenterHz(2200); setInvert() gives the negative; SSTV 200 Hz high
+//      is not found by default and decodes with setToneOffset(200); a
+//      picture without its VIS decodes with startMode() (M1, S1); slant
+//      tracking off; the settings' getters and ranges;
 //    - no picture from noise alone (both decoders);
 //    - NaN/Inf samples do not poison either decoder;
 //    - CPU: seconds of audio per CPU second.
@@ -130,6 +135,33 @@ void feed(dec::Decoder& d, const std::vector<float>& a, double rate, std::vector
         d.takeLines(lines);
         i += n;
     }
+}
+
+// Moves every frequency in a by hz (single sideband: x cos - H(x) sin, H a
+// windowed FIR Hilbert transformer), for a station tuned off.
+std::vector<float> freqShift(const std::vector<float>& a, double rate, double hz) {
+    const int kHalf = 100;                       // taps either side (201 in all)
+    const double kPi = 3.141592653589793;
+    std::vector<double> h(2 * kHalf + 1, 0.0);
+    for (int k = -kHalf; k <= kHalf; ++k)
+        if (k % 2) {
+            const double win = 0.42 + 0.5 * std::cos(kPi * k / kHalf) + 0.08 * std::cos(2 * kPi * k / kHalf);
+            h[k + kHalf] = 2 / (kPi * k) * win;
+        }
+    std::vector<float> out(a.size(), 0.0f);
+    const double w = 2 * kPi * hz / rate;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        // (both parts delayed by kHalf: the output is kHalf samples late)
+        double q = 0;
+        for (int k = -kHalf; k <= kHalf; ++k) {
+            const long j = static_cast<long>(i) - kHalf - k;
+            if (j >= 0 && j < static_cast<long>(a.size())) q += h[k + kHalf] * a[j];
+        }
+        const long d = static_cast<long>(i) - kHalf;
+        const double x = d >= 0 ? a[d] : 0;
+        out[i] = static_cast<float>(x * std::cos(w * i) - q * std::sin(w * i));
+    }
+    return out;
 }
 
 // The rows of picture `pic` (row -> rgb), and how many distinct pictures.
@@ -324,6 +356,60 @@ void testFax() {
               name);
     }
 
+    // setCenterHz(): a station 300 Hz high (centre 2200 Hz); setInvert().
+    {
+        const double rate = 12000;
+        std::vector<float> sig;
+        dec::synthFax(chart, dec::faxWidth, kFaxH, rate, sig);
+        const std::vector<float> a = withNoise(freqShift(sig, rate, 300), rate, 2, 3, noiseSigma(0.5, kSnrDb, rate), 71);
+        double mDef = 1e9, mSet = 1e9;
+        int rowsSet = 0;
+        {
+            dec::FaxDecoder fax;
+            std::vector<dec::PictureLine> lines;
+            feed(fax, a, rate, lines);
+            const Got g = picture(lines, 1);
+            if (!g.rows.empty()) mDef = mae(g, chart, dec::faxWidth, kFaxH, 1);
+        }
+        std::string bs;
+        dec::FaxDecoder fax;
+        fax.setCenterHz(2200);
+        {
+            std::vector<dec::PictureLine> lines;
+            feed(fax, a, rate, lines);
+            const Got g = picture(lines, 1);
+            rowsSet = static_cast<int>(g.rows.size());
+            mSet = mae(g, chart, dec::faxWidth, kFaxH, 1);
+            bs = bestShift(g, chart, dec::faxWidth, kFaxH, 1, 12);
+        }
+        char name[200];
+        std::snprintf(name, sizeof name,
+                      "FAX sent 300 Hz high: default MAE %.1f (wrong); setCenterHz(2200): %d rows, MAE %.1f, aligned",
+                      mDef, rowsSet, mSet);
+        check(mDef >= kFaxMae && rowsSet >= kFaxH - 3 && rowsSet <= kFaxH + 1 && mSet < kFaxMae && g_bestDy == 0 &&
+                  std::abs(g_bestDx) <= 2 && fax.status().toneHz == 2200 && fax.centerSetting() == 2200 &&
+                  fax.audioCenterHz() == 2200 && fax.state() == dec::FaxDecoder::Done,
+              name, bs);
+        fax.setCenterHz(500);            // (out of range: ignored)
+        const bool kept = fax.centerSetting() == 2200;
+        fax.setCenterHz(0);              // (back to the default)
+        check(kept && fax.centerSetting() == 0 && fax.status().toneHz == dec::faxAudioHz && !fax.invert(),
+              "FAX setCenterHz range (1000..2800, 0 = default 1900)");
+
+        std::vector<unsigned char> neg(chart.size());
+        for (std::size_t i = 0; i < chart.size(); ++i) neg[i] = static_cast<unsigned char>(255 - chart[i]);
+        const std::vector<float> b = withNoise(sig, rate, 2, 3, noiseSigma(0.5, kSnrDb, rate), 72);
+        dec::FaxDecoder inv;
+        inv.setInvert(true);
+        std::vector<dec::PictureLine> lines;
+        feed(inv, b, rate, lines);
+        const Got g = picture(lines, 1);
+        const double mn = mae(g, neg, dec::faxWidth, kFaxH, 1), mp = mae(g, chart, dec::faxWidth, kFaxH, 1);
+        std::snprintf(name, sizeof name, "FAX setInvert(true): %d rows, MAE %.1f against the negative (%.1f against the positive)",
+                      static_cast<int>(g.rows.size()), mn, mp);
+        check(inv.invert() && static_cast<int>(g.rows.size()) >= kFaxH - 3 && mn < kFaxMae && mp > 4 * kFaxMae, name);
+    }
+
     // Noise only (an AGC-loud band: noise at the level of a signal).
     {
         const double rate = 48000;
@@ -433,6 +519,101 @@ void testSstv() {
             if (g.rows.size() != 256 || m >= kSstvMae || (pics.size() >= p && pics[p - 1] != p)) ok = false;
         }
         check(ok, "SSTV three pictures in a row: numbers 1, 2, 3, each complete", det);
+    }
+
+    // setToneOffset(): a picture 200 Hz high (Martin M1).
+    {
+        const double rate = 12000;
+        const dec::SstvMode& md = *dec::sstvModeByVis(44);
+        std::vector<unsigned char> card;
+        dec::testCardRgb(md.width, md.height, card);
+        std::vector<dec::SstvTone> seq;
+        dec::sstvTones(md, card, seq);
+        for (std::size_t i = 0; i < seq.size(); ++i) seq[i].hz += 200;
+        std::vector<float> sig;
+        dec::synthTones(seq, rate, sig, kAmp);
+        const std::vector<float> a = withNoise(sig, rate, 1, 2, noiseSigma(kAmp, kSnrDb, rate), 601);
+        dec::SstvDecoder def;
+        std::vector<dec::PictureLine> l0;
+        feed(def, a, rate, l0);
+        dec::SstvDecoder sstv;
+        sstv.setToneOffset(200);
+        std::vector<dec::PictureLine> lines;
+        feed(sstv, a, rate, lines);
+        const Got g = picture(lines, 1);
+        const double m = mae(g, card, md.width, md.height, 3);
+        char name[200];
+        std::snprintf(name, sizeof name,
+                      "SSTV M1 sent 200 Hz high: default %u pictures; setToneOffset(200): %d rows, MAE %.1f, aligned",
+                      def.pictures(), static_cast<int>(g.rows.size()), m);
+        const std::string bs = bestShift(g, card, md.width, md.height, 3, 6);
+        check(l0.empty() && def.pictures() == 0 && sstv.pictures() == 1 && static_cast<int>(g.rows.size()) == md.height &&
+                  m < kSstvMae && g_bestDy == 0 && std::abs(g_bestDx) <= 1 && sstv.toneOffset() == 200 &&
+                  sstv.audioCenterHz() == 2100,
+              name, bs);
+        sstv.setToneOffset(301);         // (out of range: ignored)
+        check(sstv.toneOffset() == 200, "SSTV setToneOffset range (-300..+300)");
+    }
+
+    // startMode(): a picture whose VIS was missed (the audio starts after it).
+    {
+        const std::vector<std::string> names = dec::SstvDecoder::modeNames();
+        dec::SstvDecoder t;
+        check(names.size() == 6 && names[0] == "M1" && names[1] == "M2" && names[2] == "S1" && names[3] == "S2" &&
+                  names[4] == "PD90" && names[5] == "PD120" && !t.startMode("R36") && t.pictures() == 0 &&
+                  t.slantTracking(),
+              "SSTV modeNames() M1 M2 S1 S2 PD90 PD120; startMode() refuses an unknown name");
+        const char* modes[3] = {"M1", "S1", "PD90"};
+        const int vis[3] = {44, 60, 99};
+        const double kVisMs = 910;         // leader, break, leader, VIS (see testEncoders)
+        for (int k = 0; k < 3; ++k) {
+            const double rate = 12000;
+            const dec::SstvMode& md = *dec::sstvModeByVis(vis[k]);
+            std::vector<unsigned char> card;
+            dec::testCardRgb(md.width, md.height, card);
+            std::vector<float> full;
+            dec::synthSstv(md.vis, card, rate, full, kAmp);
+            const std::vector<float> sig(full.begin() + static_cast<long>(kVisMs * rate / 1000 + 0.5), full.end());
+            const std::vector<float> a = withNoise(sig, rate, 0, 2, noiseSigma(kAmp, kSnrDb, rate), 610 + k);
+            dec::SstvDecoder def;
+            std::vector<dec::PictureLine> l0;
+            feed(def, a, rate, l0);
+            dec::SstvDecoder sstv;
+            const bool ok = sstv.startMode(modes[k]);
+            std::vector<dec::PictureLine> lines;
+            feed(sstv, a, rate, lines);
+            const Got g = picture(lines, 1);
+            const double m = mae(g, card, md.width, md.height, 3);
+            char name[200];
+            std::snprintf(name, sizeof name,
+                          "SSTV %s without VIS: default %u pictures; startMode(\"%s\"): %d rows, MAE %.1f, aligned",
+                          md.name, def.pictures(), modes[k], static_cast<int>(g.rows.size()), m);
+            const std::string bs = bestShift(g, card, md.width, md.height, 3, 6);
+            check(ok && l0.empty() && sstv.pictures() == 1 && static_cast<int>(g.rows.size()) == md.height &&
+                      g.ordered && m < kSstvMae && g_bestDy == 0 && std::abs(g_bestDx) <= 1 && !sstv.receiving() &&
+                      sstv.status().mode == md.name,
+                  name, bs);
+        }
+    }
+
+    // setSlantTracking(false): a clean picture still decodes, no drift followed.
+    {
+        const double rate = 12000;
+        std::vector<unsigned char> card;
+        dec::testCardRgb(320, 256, card);
+        std::vector<float> sig;
+        dec::synthSstv(44, card, rate, sig, kAmp);
+        const std::vector<float> a = withNoise(sig, rate, 1, 2, noiseSigma(kAmp, kSnrDb, rate), 620);
+        dec::SstvDecoder sstv;
+        sstv.setSlantTracking(false);
+        std::vector<dec::PictureLine> lines;
+        feed(sstv, a, rate, lines);
+        const Got g = picture(lines, 1);
+        const double m = mae(g, card, 320, 256, 3);
+        char name[160];
+        std::snprintf(name, sizeof name, "SSTV slant tracking off: %d rows, MAE %.1f, drift %.1f",
+                      static_cast<int>(g.rows.size()), m, sstv.driftSamples());
+        check(!sstv.slantTracking() && g.rows.size() == 256 && m < kSstvMae && sstv.driftSamples() == 0, name);
     }
 
     // Noise only.

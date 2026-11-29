@@ -49,6 +49,30 @@
 //      are re-checked continuously; if they stop fitting Morse, printing
 //      stops and learning starts again.
 //
+//  Settings (all kept by reset(); the defaults are the behaviour above)
+//  --------------------------------------------------------------------
+//    setToneFilter(on)     tone filter of step 0 (default on).
+//    setFilterWidth(hz)    its width, 100-1000 Hz (default 250).
+//    setFixedTone(hz)      listen on this tone instead of searching for it
+//                          (0 = search, the default).
+//    setFixedWpm(wpm)      0 = learn the speed (default).  5-60 WPM: the dot
+//                          is 1.2/wpm s from the start and stays there (the
+//                          gap unit and the dot/dash threshold still adapt);
+//                          learning (step 3) then checks Morse timing on the
+//                          first 4 key-downs instead of 10, with that dot,
+//                          so the first letters are printed too.  Outside
+//                          5-60 = 0.
+//    setSensitivity(lvl)   0 = Normal (default): the two levels must be
+//                          4x apart (~12 dB) to take a signal, it is lost
+//                          below 2.8x (~9 dB); the level inside key-downs
+//                          may vary 15% to start printing (step 3), 20% to
+//                          keep printing (step 4).  1 = Weak: 2.8x / 2x,
+//                          20% / 25%, for signals near the noise (about
+//                          3 dB more reach).  The tone search (step 0)
+//                          stays at 12x the median on both: lower, it took
+//                          noise peaks and noise alone printed letters.
+//                          Clamped to 0..1.
+//
 //  How it fits in
 //  --------------
 //  Implements dec::Decoder (Decoder.h).  Depends on Codes.h (Morse table)
@@ -93,6 +117,12 @@ public:
     double filterWidth() const { return filterWidth_; }
     // Fixed tone (Hz) instead of searching for it; 0 = search (default).
     void setFixedTone(double hz) { fixedTone_ = hz; }
+    // Fixed speed (WPM, 5-60) instead of learning it; 0 = learn (default).
+    void setFixedWpm(double wpm);
+    double fixedWpm() const { return fixedWpm_; }
+    // 0 = Normal (default), 1 = Weak: see the header comment.
+    void setSensitivity(int level);
+    int sensitivity() const { return sensitivity_; }
 
     // ---- readings ----
     double wpm() const { return wpm_; }
@@ -125,10 +155,12 @@ private:
     void put(const char* s);
     Fit fit(const std::vector<Event>& ev, double dot, double sdot);
     void trackTone();
+    void seedSpeed();
 
     // settings
     bool toneFilter_;
-    double filterWidth_, fixedTone_;
+    double filterWidth_, fixedTone_, fixedWpm_;
+    int sensitivity_;
 
     // rate-dependent
     double rate_;

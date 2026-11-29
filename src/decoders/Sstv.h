@@ -37,12 +37,25 @@
 //  (6 sync pulses missed in a row) simply stops; the next VIS starts a new
 //  number.
 //
+//  Settings (Additions to the JS, kept by reset()):
+//    setToneOffset(hz)     the signal's pitches are hz from nominal (a station
+//                          tuned off, -300..+300 Hz): the mixer moves with it
+//                          and every pitch is measured relative to it;
+//    setSlantTracking(on)  follow the sync pulses' drift (default on; off:
+//                          the line timing stays nominal, for a picture
+//                          whose sync pulses are damaged);
+//    startMode(name)       receive that format now, without a VIS (a picture
+//                          whose VIS was missed): the first sync pulse in
+//                          the next line's worth of audio sets the timing,
+//                          rows count from 0 there.
+//
 //  How it works (port of the JS SstvDecoder)
 //  -----------------------------------------
-//   1. Pitch: mix 1750 Hz to 0 Hz, low-pass 4 one-pole stages at 900 Hz
+//   1. Pitch: mix 1750 Hz (plus the tone offset) to 0 Hz, low-pass 4 one-pole stages at 900 Hz
 //      (two left the mirror image strong enough to drag the pitch towards
 //      the middle), decimate to ~12 kHz, the phase step between decimated
-//      samples is the frequency (clamped to 900..2600 Hz).  The pitch
+//      samples is the frequency (clamped to 900..2600 Hz, the offset
+//      taken off: everything after works on nominal pitches).  The pitch
 //      history is kept (a ring here, a growing array in the JS).
 //   2. Hunt: the pitch smoothed over 5 ms; a >200 ms run near 1900 Hz (the
 //      leader) then 18 ms near 1200 Hz (the VIS start bit).  The exact
@@ -127,6 +140,11 @@ SstvLayout sstvLayout(const SstvMode& m);
 // Lines sent per picture: height, or height/2 for PD (two rows a line).
 inline int sstvLinesPerPicture(const SstvMode& m) { return m.family == SstvFamily::Pd ? m.height / 2 : m.height; }
 
+// The VIS leader's pitch, Hz.
+const double kSstvLeaderHz = 1900.0;
+// The largest tone offset SstvDecoder::setToneOffset() accepts, Hz.
+const double kSstvMaxOffsetHz = 300.0;
+
 // Pixel value 0..255 <-> tone, Hz (1500 black .. 2300 white).
 inline double sstvFreq(double v) { return 1500.0 + v * 800.0 / 255.0; }
 inline double sstvValue(double f) {
@@ -146,7 +164,7 @@ public:
     void process(const float* audio, std::size_t n, double rate);
     void takeText(std::string& out) { (void)out; }
     Status status() const;
-    double audioCenterHz() const { return 1900.0; }
+    double audioCenterHz() const { return kSstvLeaderHz + toneOffset_; }
 
     bool hasPicture() const { return true; }
     void takeLines(std::vector<PictureLine>& lines);
@@ -160,6 +178,22 @@ public:
     // for the next VIS code.
     void abort() { end(); }
 
+    // --- settings (kept by reset()); Additions to the JS ---
+    // The signal's pitches are this far from nominal, Hz (-kSstvMaxOffsetHz
+    // .. +kSstvMaxOffsetHz, default 0; another value is ignored).
+    void setToneOffset(double hz);
+    double toneOffset() const { return toneOffset_; }
+    // Follow the sync pulses' drift (slant; default on).
+    void setSlantTracking(bool on) { slantTracking_ = on; }
+    bool slantTracking() const { return slantTracking_; }
+    // Start receiving format `name` (one of modeNames()) now, without a VIS:
+    // a new picture whose timing is set by the first sync pulse found in
+    // the next line's worth of audio.  False (nothing changes) for an
+    // unknown name.
+    bool startMode(const std::string& name);
+    // "M1", "M2", "S1", "S2", "PD90", "PD120" (the format table's order).
+    static std::vector<std::string> modeNames();
+
 private:
     enum State { Hunt, Vis, Image };
     enum { kRingBits = 16, kRing = 1 << kRingBits };
@@ -172,6 +206,8 @@ private:
     float at(long long i) const;                 // pitch history, Hz
     double mean(long long s, long long e) const; // mean pitch over [s, e)
     void decodeLine();
+    void setMixer();
+    bool findFirstSync();
 
     // pitch tracker
     double rate_, fs_, a_;
@@ -180,7 +216,12 @@ private:
     double phR_, phI_, wR_, wI_;                 // 1750 Hz oscillator (Addition: a phasor, not cos/sin)
     double pzR_, pzI_;
     bool havePz_;
-    double lastF_;
+    double lastF_;                               // the last pitch, nominal (offset taken off)
+
+    // settings
+    double toneOffset_;
+    bool slantTracking_;
+    bool syncHunt_;                              // startMode(): the first sync not found yet
 
     // pitch history ring (the JS array F); n_ = index of the newest value
     std::vector<float> F_;

@@ -40,7 +40,12 @@
 //    300 baud   AFSK, mark 1600 Hz, space 1800 Hz: HF packet / HF APRS
 //               (e.g. 10.1476 MHz, 14.105 MHz).  Demodulate in USB with the
 //               dial on the listed (dial) frequency, so the tones land at
-//               1600/1800 Hz; audioCenterHz() = 1700.  Tune within ~±30 Hz.
+//               1600/1800 Hz; audioCenterHz() = 1700.  A signal up to
+//               ~100 Hz off still decodes (tests: 100 Hz yes, 150 Hz no);
+//               further off, set its offset with setToneOffset().
+//  setToneOffset(hz) (-500..+500, default 0) moves both AFSK tones (300 and
+//  1200 baud) by hz: for a signal tuned off; audioCenterHz() follows.  9600
+//  is baseband and ignores it.
 //    9600 baud  G3RUH scrambled baseband (K9NG/G3RUH), UHF packet: needs the
 //               FM discriminator's flat audio (no de-emphasis, no 3 kHz
 //               audio filter) at 38.4 kHz or more; the usual NFM speaker
@@ -208,6 +213,9 @@ std::string aprsDescribe(const AprsReport& r);
 // Great-circle distance (km) and initial bearing (degrees) from 1 to 2.
 void aprsDistance(double lat1, double lon1, double lat2, double lon2, double& km, double& deg);
 
+// The largest tone offset Ax25Decoder::setToneOffset() accepts, Hz.
+const double kAx25MaxOffsetHz = 500.0;
+
 // ---------------------------------------------------------------------------
 // The decoder (Kind::Ax25).
 // ---------------------------------------------------------------------------
@@ -221,7 +229,7 @@ public:
     void process(const float* audio, std::size_t n, double rate);
     void takeText(std::string& out);
     Status status() const;
-    double audioCenterHz() const;   // 1700 (AFSK 1200 and 300), 0 (9600)
+    double audioCenterHz() const;   // 1700 + tone offset (AFSK 1200 and 300), 0 (9600)
 
     // --- settings (kept by reset()) ---
     // 1200 (default), 300 or 9600; anything else is ignored.  Resets.
@@ -230,6 +238,12 @@ public:
     // Slicers for AFSK, 1..5 (default 5: one AGC-normalised + four with the
     // space tone scaled 0.5, 1, 2, 4).  Resets.
     void setSlicers(int n);
+    int slicers() const { return slicers_; }
+    // AFSK tones (both, 300 and 1200 baud) this far from nominal, Hz
+    // (-kAx25MaxOffsetHz..+kAx25MaxOffsetHz, default 0; another value is
+    // ignored).  Re-tunes the modem; the frames received are kept.
+    void setToneOffset(double hz);
+    double toneOffset() const { return toneOffset_; }
     // Where you are, for each position's distance and bearing.
     void setHome(double lat, double lon);
     void clearHome();
@@ -254,6 +268,7 @@ private:
     std::unique_ptr<Impl> impl_;
     int baud_;
     int slicers_;
+    double toneOffset_;
     bool haveHome_;
     double homeLat_, homeLon_;
     std::size_t maxFrames_;

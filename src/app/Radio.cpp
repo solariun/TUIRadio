@@ -703,6 +703,11 @@ void Radio::setUpconverter(double offsetHz) {
     tune(settings().frequency);
 }
 
+void Radio::setDecoderSetup(std::function<void(dec::Decoder&)> setup) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    decoderSetup_ = setup;
+}
+
 void Radio::decoderCommand(std::function<void(dec::Decoder&)> command) {
     std::lock_guard<std::mutex> lock(mutex_);
     commands_.push_back(command);

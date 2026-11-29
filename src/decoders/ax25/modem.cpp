@@ -179,9 +179,10 @@ void Demodulator::gen_rrc_lowpass(float* filter, int taps, float rolloff, float 
 //  Demodulator init
 // ===========================================================================
 
-void Demodulator::init(Type type, int sample_rate, int num_slicers) {
+void Demodulator::init(Type type, int sample_rate, int num_slicers, double tone_offset_hz) {
     type_ = type;
     sample_rate_ = sample_rate;
+    tone_offset_ = tone_offset_hz;   // TUIRadio: tone offset (AFSK)
     // TUIRadio: per-slicer clock and DCD state.
     std::memset(sl_, 0, sizeof(sl_));
     num_slicers_ = std::max(1, std::min(MAX_SLICERS, num_slicers));
@@ -198,12 +199,13 @@ void Demodulator::init(Type type, int sample_rate, int num_slicers) {
         cos256_[j] = std::cos((float)j * 2.0f * (float)M_PI / 256.0f);
 
     switch (type) {
-        case AFSK_1200: init_afsk(1200, 1200, 2200); break;
-        case AFSK_300:  init_afsk(300, 1600, 1800);  break;
-        case EAS:       init_afsk(521, 2083, 1563);   break;
+        // TUIRadio: the tones moved by the tone offset
+        case AFSK_1200: init_afsk(1200, 1200 + tone_offset_, 2200 + tone_offset_); break;
+        case AFSK_300:  init_afsk(300, 1600 + tone_offset_, 1800 + tone_offset_);  break;
+        case EAS:       init_afsk(521, 2083 + tone_offset_, 1563 + tone_offset_);   break;
         case GMSK_9600:
         case AIS:       init_9600(); break;
-        default:        init_afsk(1200, 1200, 2200); break;
+        default:        init_afsk(1200, 1200 + tone_offset_, 2200 + tone_offset_); break;
     }
 
     // No transitions for too long → DCD off (silence / no signal)
@@ -214,7 +216,7 @@ void Demodulator::init(Type type, int sample_rate, int num_slicers) {
 }
 
 void Demodulator::set_type(Type type) {
-    init(type, sample_rate_, num_slicers_);
+    init(type, sample_rate_, num_slicers_, tone_offset_);
 }
 
 bool Demodulator::dcd() const {
@@ -229,7 +231,7 @@ int Demodulator::dcd_count() const {
     return best;
 }
 
-void Demodulator::init_afsk(int baud, int mark, int space) {
+void Demodulator::init_afsk(int baud, double mark, double space) {
     std::memset(&afsk_, 0, sizeof(afsk_));
 
     // PLL step
@@ -253,6 +255,7 @@ void Demodulator::init_afsk(int baud, int mark, int space) {
 
     float f1 = ((float)std::min(mark, space) - prebaud * (float)baud) / (float)sample_rate_;
     float f2 = ((float)std::max(mark, space) + prebaud * (float)baud) / (float)sample_rate_;
+    if (f2 > 0.499f) f2 = 0.499f;   // TUIRadio: a tone offset may push it towards Nyquist
     if (f1 < 0.001f) f1 = 0.001f;
     gen_bandpass(f1, f2, afsk_.pre_filter, afsk_.pre_filter_taps);
 

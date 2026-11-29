@@ -24,6 +24,9 @@
 //      a stray character after each over) and does not reopen on the fading
 //      dip pattern, and the AFC pulls in faster while the squelch is shut
 //      (the JS garbled the first characters of a signal 30 Hz off).
+//  Settings beyond the JS (Psk.h): the AFC's centre (setToneHz; the JS
+//  clamps around 1000 Hz), AFC on/off, a fixed speed and a squelch level
+//  (Normal = the limits below, Weak = looser ones, Off = always decode).
 //
 //  How it fits in
 //  --------------
@@ -71,6 +74,35 @@ const char* const kNames[3] = {"PSK31", "PSK63", "PSK125"};
 
 bool finite(double v) { return v == v && v - v == 0; }   // not NaN, not +-inf
 
+const int kNoSpeed = -1;          // PskAutoDecoder: no fixed speed (auto)
+const double kSpeedMatch = 1e-6;  // baud equality tolerance
+
+// Squelch limits per level (setSquelch): Normal is the tuned behaviour (the
+// JS's plus this port's additions); Weak opens on fainter dips and less
+// clean phase and closes later.  Off uses Normal's for status() and AFC.
+struct SquelchLimits {
+    double dipOpen;      // idle: fast strength max/min over the bit
+    double centreOpen;   // idle: bit centre vs. the fast max
+    double pqOpen;       // clean phase: average |cos| of the change
+    int pqBits;          // ...for this many bits running
+    double dipJoin;      // clean phase: max/min still needed (own speed)
+    double peakClose;    // closes when the centre falls under this x peak
+    double pqClose;      // closes when the phase cleanness falls under this
+    double goneClose;    // tone gone: centre under this x its average
+};
+const SquelchLimits kSquelch[2] = {
+    {2.2, 0.5, 0.85, 20, 1.4, 0.25, 0.65, 0.25},    // Normal
+    {1.6, 0.3, 0.75, 16, 1.2, 0.12, 0.55, 0.12},    // Weak
+};
+const int kIdleOpenBits = 8;      // idle pattern for this many bits opens
+const int kGoneBits = 2;          // weak centres in a row: the tone has gone
+
+int speedIndexOf(double baud) {
+    for (int i = 0; i < 3; ++i)
+        if (std::fabs(baud - kSpeeds[i]) < kSpeedMatch) return i;
+    return kNoSpeed;
+}
+
 }  // namespace
 
 const char* pskVaricode(int c) { return c >= 0 && c < 128 ? kVaricode[c] : 0; }
@@ -82,22 +114,22 @@ int pskVaricodeLookup(const char* bits, std::size_t n) {
 }
 
 const char* pskModeName(double baud) {
-    for (int i = 0; i < 3; ++i)
-        if (std::fabs(baud - kSpeeds[i]) < 1e-6) return kNames[i];
-    return "PSK";
+    const int i = speedIndexOf(baud);
+    return i == kNoSpeed ? "PSK" : kNames[i];
 }
 
 // ===========================================================================
 // PskDecoder
 // ===========================================================================
 PskDecoder::PskDecoder(double baud)
-    : baud_(baud > 0 ? baud : 31.25), rate_(0), D_(1), a_(0), chars_(0), lastChar_(0) {
+    : baud_(baud > 0 ? baud : 31.25), rate_(0), D_(1), a_(0), toneSetting_(0), centre_(pskAudioHz), afc_(true),
+      squelch_(pskSquelchNormal), chars_(0), lastChar_(0) {
     text_.reserve(256);
     rebuild();
 }
 
 void PskDecoder::rebuild() {
-    f_ = pskAudioHz;
+    f_ = centre_;
     ph_ = 0;
     for (int i = 0; i < 8; ++i) lp_[i] = 0;
     k_ = 0;
@@ -126,13 +158,25 @@ void PskDecoder::reset() {
 }
 
 void PskDecoder::retune() {
-    f_ = pskAudioHz;
+    f_ = centre_;
     open_ = false;
     nbits_ = 0;
 }
 
 void PskDecoder::setToneHz(double hz) {
-    if (finite(hz)) f_ = hz;
+    if (!finite(hz)) return;
+    if (hz <= 0) {
+        toneSetting_ = 0;
+        centre_ = pskAudioHz;
+    } else {
+        toneSetting_ = hz < pskMinToneHz ? pskMinToneHz : hz > pskMaxToneHz ? pskMaxToneHz : hz;
+        centre_ = toneSetting_;
+    }
+    f_ = centre_;
+}
+
+void PskDecoder::setSquelch(int level) {
+    squelch_ = level < pskSquelchNormal ? pskSquelchNormal : level > pskSquelchOff ? pskSquelchOff : level;
 }
 
 // 16 samples a bit after decimation (500 Hz for PSK31); the filter widens
@@ -229,9 +273,14 @@ void PskDecoder::sample(double zr, double zi) {
         //  off is on frequency before its idle ends; the JS took most of a
         //  PSK31 idle to get within a few Hz and garbled or lost the first
         //  characters.)
-        f_ += err * (open_ ? 0.15 : 0.4);
-        if (f_ < pskAudioHz - 70) f_ = pskAudioHz - 70;
-        if (f_ > pskAudioHz + 70) f_ = pskAudioHz + 70;
+        // (Clamped around the centre set, 1000 Hz by default as in the JS;
+        //  with the AFC off the tone stays where it was set.)
+        if (afc_) {
+            f_ += err * (open_ ? 0.15 : 0.4);
+            if (f_ < centre_ - pskAfcRangeHz) f_ = centre_ - pskAfcRangeHz;
+            if (f_ > centre_ + pskAfcRangeHz) f_ = centre_ + pskAfcRangeHz;
+        }
+        const SquelchLimits& L = kSquelch[squelch_ == pskSquelchWeak ? 1 : 0];
         // Signal or noise?  Open on PSK's idle pattern (strong dips: every
         // transmission starts with it), then stay with the signal while its
         // strength holds; text has runs of 1s with no dips, so dips alone
@@ -245,7 +294,7 @@ void PskDecoder::sample(double zr, double zi) {
         //  peak, and the AFC settled within a tenth of the bit rate.  After a
         //  transmission the fading dip pattern alone reopened the squelch on
         //  the noise; and an idle decoded off frequency reads as rubbish.)
-        openRun_ = hiF > loF * 2.2 && m > hiF * 0.5 && std::fabs(err) < 0.1 * baud_ ? openRun_ + 1 : 0;
+        openRun_ = hiF > loF * L.dipOpen && m > hiF * L.centreOpen && std::fabs(err) < 0.1 * baud_ ? openRun_ + 1 : 0;
         // ...or part-way through a transmission: PSK's phase only changes by
         // 0 or 180 degrees bit to bit, so |cos| of the change is near 1;
         // noise's is anything (~0.5 on average).  A clean phase for 20 bits
@@ -253,17 +302,17 @@ void PskDecoder::sample(double zr, double zi) {
         // (decoding starts part-way through one).
         const double pq = std::fabs(dot) / (std::fabs(dot) + std::fabs(crs) + 1e-30);
         pqA_ = pqA_ * 0.9 + pq * 0.1;
-        pqRun_ = pqA_ > 0.85 ? pqRun_ + 1 : 0;
-        if (!open_ && openRun_ >= 8) open_ = true;
+        pqRun_ = pqA_ > L.pqOpen ? pqRun_ + 1 : 0;
+        if (!open_ && openRun_ >= kIdleOpenBits) open_ = true;
         // (Its bit timing must show at this decoder's own speed: a decoder
         //  slower than the signal also sees clean 0/180-degree changes, but
         //  no dip pattern of its own, and would only print rubbish.)
-        else if (!open_ && pqRun_ >= 20 && hiF > loF * 1.4) { open_ = true; skipFirst_ = true; }
-        if (open_ && hi < pk_ * 0.25) open_ = false;
+        else if (!open_ && pqRun_ >= L.pqBits && hiF > loF * L.dipJoin) { open_ = true; skipFirst_ = true; }
+        if (open_ && hi < pk_ * L.peakClose) open_ = false;
         // ...and it closes when the phase stops being clean: the transmission
         // has ended, only noise is left (its strength alone can take seconds
         // to show that, while printing rubbish).
-        if (open_ && pqA_ < 0.65) open_ = false;
+        if (open_ && pqA_ < L.pqClose) open_ = false;
         // (Addition to the JS: the tone has gone.  The bit centre is always at
         //  full strength in a PSK signal; 2 centres in a row under a quarter
         //  of their own average (learned while open, frozen while weak) mean
@@ -272,13 +321,14 @@ void PskDecoder::sample(double zr, double zi) {
         //  every over.  A deep fade can close it too; it reopens on the clean
         //  phase, as when tuned in mid-over.)
         if (!open_) { mAvg_ = hiF; lowRun_ = 0; }
-        else if (m < mAvg_ * 0.25) { if (++lowRun_ >= 2) { open_ = false; lowRun_ = 0; } }
+        else if (m < mAvg_ * L.goneClose) { if (++lowRun_ >= kGoneBits) { open_ = false; lowRun_ = 0; } }
         else { lowRun_ = 0; mAvg_ = mAvg_ * 0.9 + m * 0.1; }
         if (!open_) {
             floor_ = (floorInit_ ? floor_ : hiF) * 0.99 + hiF * 0.01;
             floorInit_ = true;
         }
-        if (open_) addBit(dot < 0 ? 0 : 1);
+        // (Squelch Off: every bit is decoded, open or not.)
+        if (open_ || squelch_ == pskSquelchOff) addBit(dot < 0 ? 0 : 1);
         else nbits_ = 0;
     }
     prevR_ = zr; prevI_ = zi; havePrev_ = true;
@@ -325,7 +375,7 @@ Status PskDecoder::status() const {
     s.characters = chars_;
     s.mode = pskModeName(baud_);
     char buf[96];
-    const double off = f_ - pskAudioHz;
+    const double off = f_ - centre_;
     if (open_) std::snprintf(buf, sizeof buf, "%s receiving  tone %+.0f Hz", s.mode.c_str(), off);
     else std::snprintf(buf, sizeof buf, "%s waiting for the signal", s.mode.c_str());
     s.info = buf;
@@ -335,7 +385,7 @@ Status PskDecoder::status() const {
 // ===========================================================================
 // PskAutoDecoder
 // ===========================================================================
-PskAutoDecoder::PskAutoDecoder() : lastOut_(0), cur_(-1), t_(0), chars_(0) {
+PskAutoDecoder::PskAutoDecoder() : lastOut_(0), cur_(-1), t_(0), chars_(0), fixed_(kNoSpeed) {
     decs_[0] = PskDecoder(kSpeeds[0]);
     decs_[1] = PskDecoder(kSpeeds[1]);
     decs_[2] = PskDecoder(kSpeeds[2]);
@@ -347,7 +397,7 @@ PskAutoDecoder::PskAutoDecoder() : lastOut_(0), cur_(-1), t_(0), chars_(0) {
 
 // A new frequency: start the speed search again.
 void PskAutoDecoder::restartSearch() {
-    cur_ = -1;
+    cur_ = fixed_;
     for (int i = 0; i < 3; ++i) {
         score_[i] = 0;
         lastAt_[i] = -1e9;
@@ -375,9 +425,42 @@ void PskAutoDecoder::setToneHz(double hz) {
     for (int i = 0; i < 3; ++i) decs_[i].setToneHz(hz);
 }
 
+void PskAutoDecoder::setAfc(bool on) {
+    for (int i = 0; i < 3; ++i) decs_[i].setAfc(on);
+}
+
+void PskAutoDecoder::setSquelch(int level) {
+    for (int i = 0; i < 3; ++i) decs_[i].setSquelch(level);
+}
+
+// A change restarts the search (or selects the fixed speed at once).
+void PskAutoDecoder::setFixedSpeed(double baud) {
+    const int f = speedIndexOf(baud);
+    if (f == fixed_) return;
+    fixed_ = f;
+    restartSearch();
+    if (lastOut_ && lastOut_ != '\n') { out_ += '\n'; lastOut_ = '\n'; }
+}
+
+double PskAutoDecoder::fixedSpeed() const { return fixed_ == kNoSpeed ? 0 : kSpeeds[fixed_]; }
+
+// One speed only: its decoder runs alone and prints everything it decodes.
+void PskAutoDecoder::processFixed(const float* x, std::size_t n, double rate) {
+    PskDecoder& d = decs_[fixed_];
+    const unsigned n0 = d.characters();
+    d.process(x, n, rate);
+    scratch_.clear();
+    d.takeText(scratch_);
+    if (d.characters() == n0) return;
+    out_ += scratch_;
+    chars_ += static_cast<unsigned>(scratch_.size());
+    if (!scratch_.empty()) lastOut_ = scratch_[scratch_.size() - 1];
+}
+
 void PskAutoDecoder::process(const float* x, std::size_t n, double rate) {
     if (!(rate > 0) || !finite(rate) || !x) return;
     t_ += n / rate;
+    if (fixed_ != kNoSpeed) { processFixed(x, n, rate); return; }
     for (int i = 0; i < 3; ++i) {
         PskDecoder& d = decs_[i];
         const unsigned n0 = d.characters();
@@ -386,7 +469,10 @@ void PskAutoDecoder::process(const float* x, std::size_t n, double rate) {
         d.takeText(scratch_);
         const unsigned got = d.characters() - n0;
         if (got == 0) { score_[i] *= 0.995; continue; }
-        if (d.timingQuality() > 0.7) {
+        // (Squelch Off: every decoder prints all the time; only characters
+        //  decoded with the squelch open count towards choosing the speed.)
+        const bool counts = d.squelch() != pskSquelchOff || d.isOpen();
+        if (counts && d.timingQuality() > 0.7) {
             score_[i] = score_[i] + got < 12 ? score_[i] + got : 12;
             lastAt_[i] = t_;
         }
@@ -436,7 +522,7 @@ Status PskAutoDecoder::status() const {
     s.characters = chars_;
     s.mode = cur_ >= 0 ? kNames[cur_] : "";
     char buf[96];
-    const double off = d.toneHz() - pskAudioHz;
+    const double off = d.toneHz() - d.audioCenterHz();
     if (s.locked) std::snprintf(buf, sizeof buf, "%s receiving  tone %+.0f Hz", s.mode.c_str(), off);
     else if (cur_ >= 0) std::snprintf(buf, sizeof buf, "%s waiting for the signal", s.mode.c_str());
     else std::snprintf(buf, sizeof buf, "waiting for a signal: PSK31, PSK63 or PSK125");

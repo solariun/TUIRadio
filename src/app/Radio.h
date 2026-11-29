@@ -198,6 +198,9 @@ public:
     // Runs `command` on the decoder, on the decoder's thread (e.g. choosing
     // a DAB service).  Ignored when no decoder is on.
     void decoderCommand(std::function<void(dec::Decoder&)> command);
+    // Replaces the settings a decoder reset (or a new decoder) re-applies,
+    // without restarting the running one (send a decoderCommand for now).
+    void setDecoderSetup(std::function<void(dec::Decoder&)> setup);
     // Multi-service decoders (DAB, DRM): the services on offer (refreshed
     // about twice a second by the decoder thread).
     std::vector<dec::Service> decoderServices() const;

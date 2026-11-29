@@ -10,7 +10,8 @@
 //  -------------------
 //  HellDecoder: Feld Hell tone strength -> columns of 14 dots (see Hell.h).
 //  Port of OFFgrid-SDR's JS HellDecoder (diddy-boy,
-//  https://github.com/solariun/offgrid-sdr).
+//  https://github.com/solariun/offgrid-sdr).  Settings beyond the JS: the
+//  tone (the JS mixes at 1000 Hz) and a dot clock trim (Hell.h).
 //
 //  How it fits in
 //  --------------
@@ -31,9 +32,11 @@ namespace dec {
 namespace {
 const double kTwoPi = 6.283185307179586;
 bool finite(double v) { return v == v && v - v == 0; }
+const double kPpm = 1e6;
+const double kRefOffsetHz = 500.0;   // signal detector: noise references either side
 }  // namespace
 
-HellDecoder::HellDecoder() : rate_(0), per_(1), a_(0), n_(0) {
+HellDecoder::HellDecoder() : rate_(0), per_(1), a_(0), toneSetting_(0), tone_(hellAudioHz), trimPpm_(0), n_(0) {
     pending_.reserve(64);
     rebuild();
 }
@@ -62,11 +65,24 @@ void HellDecoder::reset() {
     n_ = 0;
 }
 
-// A dot is rate/245 samples (not a whole number: the remainder carries over);
-// the low-pass is 150 Hz, enough for 4 ms dots.
+void HellDecoder::setToneHz(double hz) {
+    if (!finite(hz)) return;
+    toneSetting_ = hz <= 0 ? 0 : hz < hellMinToneHz ? hellMinToneHz : hz > hellMaxToneHz ? hellMaxToneHz : hz;
+    tone_ = toneSetting_ > 0 ? toneSetting_ : hellAudioHz;
+}
+
+// Applied at once if the rate is known (the dot in progress keeps its count).
+void HellDecoder::setSpeedTrim(double ppm) {
+    if (!finite(ppm)) return;
+    trimPpm_ = ppm < -hellMaxTrimPpm ? -hellMaxTrimPpm : ppm > hellMaxTrimPpm ? hellMaxTrimPpm : ppm;
+    if (rate_ > 0) setRate(rate_);
+}
+
+// A dot is rate/245 samples (not a whole number: the remainder carries over;
+// the trim scales the 245); the low-pass is 150 Hz, enough for 4 ms dots.
 void HellDecoder::setRate(double rate) {
     rate_ = rate;
-    per_ = rate / hellDotsPerSecond;
+    per_ = rate / (hellDotsPerSecond * (1.0 + trimPpm_ / kPpm));
     a_ = 1.0 - std::exp(-kTwoPi * 150.0 / rate);
 }
 
@@ -76,12 +92,12 @@ void HellDecoder::process(const float* x, std::size_t n, double rate) {
     // Poisoned by a broken sample: rebuilt from scratch, keeping the columns.
     if (!finite(ph_ + lp_[0] + lp_[1] + lp_[2] + lp_[3] + acc_ + cnt_ + peak_ + contrast_ + pTone_ + pRef_[0] + pRef_[1] +
                 refPh_[0] + refPh_[1] + refLp_[0][2] + refLp_[0][3] + refLp_[1][2] + refLp_[1][3] + ratio_)) rebuild();
-    const double a = a_, w = kTwoPi * hellAudioHz / rate_;
+    const double a = a_, w = kTwoPi * tone_ / rate_;
     // Signal detector (addition to the JS): the same mixer and filter at
-    // 500 and 1500 Hz measure the noise beside the tone.  Keyed lettering
-    // puts its power at 1000 Hz; noise (whatever the receiver's AGC does to
+    // 500 Hz either side of the tone (500 and 1500 Hz by default) measure
+    // the noise beside it.  Keyed lettering puts its power at the tone; noise (whatever the receiver's AGC does to
     // it) has about as much power beside it as on it.
-    const double wr[2] = {kTwoPi * (hellAudioHz - 500) / rate_, kTwoPi * (hellAudioHz + 500) / rate_};
+    const double wr[2] = {kTwoPi * (tone_ - kRefOffsetHz) / rate_, kTwoPi * (tone_ + kRefOffsetHz) / rate_};
     const double bp = 1.0 - std::exp(-1.0 / (0.3 * rate_));
     double* lp = lp_;
     for (std::size_t i = 0; i < n; ++i) {
@@ -98,6 +114,7 @@ void HellDecoder::process(const float* x, std::size_t n, double rate) {
             double* r = refLp_[b];
             refPh_[b] += wr[b];
             if (refPh_[b] > kTwoPi) refPh_[b] -= kTwoPi;
+            else if (refPh_[b] < 0) refPh_[b] += kTwoPi;   // (a tone under 500 Hz: the lower one mirrored)
             r[0] += a * (xi * std::cos(refPh_[b]) - r[0]);
             r[1] += a * (-xi * std::sin(refPh_[b]) - r[1]);
             r[2] += a * (r[0] - r[2]);
@@ -152,7 +169,7 @@ Status HellDecoder::status() const {
     const double db = 10 * std::log10(ratio_ + 1e-12);
     s.snrDb = db > 0 ? db : 0;
     s.quality = db <= 6 ? 0 : db >= 20 ? 1 : (db - 6) / 14;
-    s.toneHz = hellAudioHz;
+    s.toneHz = tone_;
     s.baud = hellDotsPerSecond / 2;   // 122.5 baud (a dot is half a "symbol" pair)
     s.mode = "HELL";
     char buf[80];

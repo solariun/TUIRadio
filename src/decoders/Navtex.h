@@ -65,6 +65,24 @@
 //      repeated five slots later, or from the phasing (NAVTEX: beta in DX,
 //      alpha in RX; DSC: 125 in DX, 104-111 in RX).
 //
+//  Settings (both decoders; kept by reset(); the defaults are the above)
+//  ----------------------------------------------------------------------
+//    setManualSpace(hz)  0 = search for the pair (step 1, the default).
+//                        250-3000 Hz: the space tone in the audio; the
+//                        mark is 170 Hz above it (the standard shift).
+//                        No search: the detectors stay there and bits are
+//                        read from the start, the pair only measured (SNR,
+//                        signal shown) where it was put.  For a pair the
+//                        search misses or takes late: a stronger station
+//                        beside it, or one deep in the noise.  Outside
+//                        250-3000 = 0.  retune() keeps it.
+//    setPolarity(p)      0 = auto (default: NAVTEX tries both, DSC takes
+//                        it from the phasing), 1 = normal (as sent: NAVTEX
+//                        1 bits on the higher tone, DSC on the lower),
+//                        2 = reverse (the mirror image, e.g. a receiver on
+//                        the other sideband).  Others = 0.
+//  status().inverted is true while the reverse polarity is in use.
+//
 //  Changes from the browser version (each marked in Navtex.cpp): the tone
 //  search of step 1 (the browser: strongest single-bin peaks, which wander
 //  with 100 baud data), reading bits while the pair is out of view, the
@@ -134,6 +152,15 @@ public:
     // Forget the tones and the sync (after retuning), keep the messages.
     void retune();
 
+    // ---- settings (kept by reset(); see the header comment) ----
+    enum Polarity { kPolarityAuto = 0, kPolarityNormal = 1, kPolarityReverse = 2 };
+    // The space tone (Hz, 250-3000; mark = space + 170); 0 = search (default).
+    void setManualSpace(double hz);
+    double manualSpace() const { return manualSpace_; }
+    // kPolarityAuto (default), kPolarityNormal or kPolarityReverse.
+    void setPolarity(int p);
+    int polarity() const { return polarity_; }
+
     // ---- readings ----
     const std::deque<NavtexMessage>& messages() const { return msgs_; }   // the last 20
     const std::string& rawText() const { return raw_; }   // every character (last ~6000)
@@ -178,6 +205,11 @@ protected:
     unsigned slotN_;
     unsigned fixed_, lost_, chars_;
     std::string out_;
+    // settings
+    double manualSpace_;
+    int polarity_;
+
+    void placeManual();
 
 private:
     void setRate(double rate);

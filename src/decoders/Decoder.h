@@ -106,7 +106,8 @@ bool imageWithinLimits(const std::vector<unsigned char>& bytes, const std::strin
 struct Status {
     Status()
         : locked(false), signal(false), snrDb(0), quality(0), toneHz(0), shiftHz(0), baud(0), wpm(0), characters(0),
-          pictureWidth(0), pictureHeight(0), pictureRow(0), timeValid(false), clockOffset(0), clockError(0), stationTime(0) {}
+          inverted(false), pictureWidth(0), pictureHeight(0), pictureRow(0), timeValid(false), clockOffset(0), clockError(0),
+          stationTime(0) {}
     bool locked;          // decoding (in sync with a signal)
     bool signal;          // a signal of the right kind is present
     double snrDb;         // signal to noise, dB (0 when unknown)
@@ -118,6 +119,7 @@ struct Status {
     unsigned characters;  // characters decoded since reset()
     std::string mode;     // detail, e.g. "PSK63", "RTTY 45.45/170", "NAVTEX"
     std::string info;     // one line for a status bar, e.g. "24 WPM  SNR 18 dB"
+    bool inverted;        // FSK: read the other way round (RTTY reversed: mark below space)
 
     // Picture decoders (FAX, SSTV): the picture being received.
     int pictureWidth;     // pixels per line (0 = no picture yet)

@@ -17,6 +17,9 @@
 //      frequency-manager.png  its Frequency Manager and Band Plan sections
 //      bandplan.png      the spectrum with the band plan strip and bookmarks (Shaded trace)
 //      trace-ascii.png   the same in the ASCII trace
+//      display.png       the Display section (theme, colours, trace, trace color)
+//      rtty-decoder.png  the Decoder section while RTTY decodes
+//      rtty-audio.png    S / M on the audio spectrum
 //      device-menu.png   the Device menu open
 //      radio-menu.png    the Radio menu open
 //      rtty.png          the RTTY decoder printing text
@@ -126,6 +129,10 @@ int main(int argc, char** argv) {
         shot(ui, "bandplan", 0, 6, 120, 13);
         screen.clickText("\xE2\x96\xBC Band Plan");
         screen.clickText("\xE2\x96\xBC Frequency Manager");
+        screen.clickText("\xE2\x96\xB6 Display");
+        run(ui, screen, 0.3);
+        shot(ui, "display", 119, 19, 41, 29);
+        screen.clickText("\xE2\x96\xBC Display");
         screen.clickText("\xE2\x96\xB6 Radio");
         screen.clickText("\xE2\x96\xB6 Source");
 
@@ -142,6 +149,14 @@ int main(int argc, char** argv) {
         ui.app().trigger("decoder.RTTY");
         run(ui, screen, 12);
         shot(ui, "rtty", 0, 0, 160, 50);
+        // RTTY by hand (D39): the Decoder section, and S / M on the audio spectrum.
+        screen.clickText("\xE2\x96\xBC Source");
+        screen.clickText("\xE2\x96\xBC Radio");
+        run(ui, screen, 0.3);
+        shot(ui, "rtty-decoder", 119, 19, 41, 29);
+        shot(ui, "rtty-audio", 0, 28, 80, 8);
+        screen.clickText("\xE2\x96\xB6 Source");
+        screen.clickText("\xE2\x96\xB6 Radio");
 
         screen.resize(80, 30);
         run(ui, screen, 1.0);

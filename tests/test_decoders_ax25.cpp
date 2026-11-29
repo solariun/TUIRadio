@@ -23,6 +23,8 @@
 //      digipeater H bits; distance and bearing from setHome(); the text;
 //    - 300 Bd HF (1600/1800 Hz) at 48000 and 12000 Hz in noise, clock 2%
 //      off and tuned 20 Hz off; G3RUH 9600 at 48000 Hz;
+//    - setToneOffset(): a 300 Bd signal 150 Hz high (and a 1200 Bd one
+//      300 Hz high) is lost without it and decodes with it;
 //    - no frames from 60 s of noise (1200, 300 and 9600);
 //    - NaN / Inf samples do not poison the decoder; a rate change works;
 //    - CPU: seconds of audio per CPU second.
@@ -120,7 +122,7 @@ bool sameInfo(const dec::Ax25Frame& f, const dec::AprsSample& s) {
 // The demo packets, 0.25 s apart, with noise; returns how many came back
 // exactly (in order).
 int demoRun(double rate, const dec::Ax25Tx& tx, double snrDb, unsigned long long seed, std::string* detail,
-            int baud = 1200, double lowpassHz = 0) {
+            int baud = 1200, double lowpassHz = 0, double toneOffset = 0) {
     const std::vector<dec::AprsSample> s = dec::aprsDemoPackets();
     std::vector<float> a;
     silence(a, 0.3, rate);
@@ -136,6 +138,7 @@ int demoRun(double rate, const dec::Ax25Tx& tx, double snrDb, unsigned long long
     if (snrDb < 99) addNoise(a, noiseSigma(tx.amplitude, snrDb, rate), seed);
     dec::Ax25Decoder d;
     d.setBaud(baud);
+    if (toneOffset != 0) d.setToneOffset(toneOffset);
     feed(d, a, rate);
     const std::vector<dec::Ax25Frame> f = d.frames();
     int good = 0;
@@ -404,6 +407,31 @@ int main() {
         t.toneScale = 1 - 20.0 / 1700;
         check(demoRun(44100, t, 15, 712, &det, 300) == 7, "AFSK 300 @44100 Hz, tuned -20 Hz off, SNR 15 dB", det);
         check(demoRun(48000, vhf, 30, 713, &det, 300) <= 0, "AFSK 300 decoder ignores AFSK 1200", det);
+
+        // setToneOffset(): the signal tuned 150 Hz high (mark 1750, space 1950;
+        // 100 Hz off still decodes without it: the tone filters are wide)
+        t = hf;
+        t.markHz += 150; t.spaceHz += 150;
+        std::string d0, d1;
+        const int g0 = demoRun(44100, t, 15, 714, &d0, 300), g1 = demoRun(44100, t, 15, 714, &d1, 300, 0, 150);
+        check(g0 <= 0 && g1 == 7, "AFSK 300 sent 150 Hz high: lost by default, decoded with setToneOffset(150)",
+              "default " + d0 + "; offset " + d1);
+        t = hf;
+        t.markHz -= 150; t.spaceHz -= 150;
+        check(demoRun(12000, t, 15, 715, &det, 300, 0, -150) == 7, "AFSK 300 sent 150 Hz low, setToneOffset(-150)", det);
+        dec::Ax25Tx v = vhf;
+        v.markHz += 300; v.spaceHz += 300;
+        const int v0 = demoRun(48000, v, 15, 716, &d0), v1 = demoRun(48000, v, 15, 716, &d1, 1200, 0, 300);
+        check(v1 == 7 && v0 < 7, "AFSK 1200 sent 300 Hz high: decoded with setToneOffset(300)",
+              "default " + d0 + "; offset " + d1);
+        dec::Ax25Decoder s;
+        s.setBaud(300);
+        s.setSlicers(3);
+        s.setToneOffset(100);
+        s.setToneOffset(501);   // (out of range: ignored)
+        check(s.baud() == 300 && s.slicers() == 3 && s.toneOffset() == 100 && s.audioCenterHz() == 1800 &&
+                  s.status().toneHz == 1700,
+              "AX.25 settings getters; tone offset range");
     }
 
     // ---- 9600 G3RUH ----

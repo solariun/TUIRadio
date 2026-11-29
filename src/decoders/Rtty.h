@@ -38,7 +38,9 @@
 //      already taken cannot be withdrawn.
 //
 //  Settings (kept by reset()): setFixedShift(), setFixedBaud() (0 = auto),
-//  setReverse() and setAutoReverse(false) for a fixed polarity.
+//  setReverse() and setAutoReverse(false) for a fixed polarity,
+//  setManualTones(low, high) for the pair by hand (the audio spectrum's
+//  S / M markers; (0, 0) = searched).
 //
 //  How it works (per sample)
 //  -------------------------
@@ -97,6 +99,7 @@ public:
     // settings
     bool reverse;
     double fixedShift, fixedBaud;
+    double manualLow, manualHigh;  // the two tones by hand (Hz, both 0 = searched)
 
     // state readable by RttyDecoder
     double mark, space, shift, baud;
@@ -166,6 +169,12 @@ public:
     // Speed in baud (45.45, 50, 75 or any), 0 = find it (default).
     void setFixedBaud(double baud);
     double fixedBaud() const { return fixedBaud_; }
+    // The two tones by hand (Hz in the audio, either order): no search, the
+    // decoder listens on these (lock and SNR still measured on them), the
+    // higher one mark unless reversed.  (0, 0) = found automatically
+    // (default).  The shift is then their distance.
+    void setManualTones(double lowHz, double highHz);
+    bool manualTones() const { return manualLow_ > 0; }
     // Mark and space the other way round.  With auto-reverse on (default)
     // this is only the starting point; with it off, it is fixed.
     void setReverse(bool on);
@@ -184,6 +193,7 @@ private:
 
     detail::RttyCore main_, twin_;
     double fixedShift_, fixedBaud_;
+    double manualLow_, manualHigh_;
     bool reverseSetting_, autoReverse_;
     double t_, swapAt_;
     std::string out_;

@@ -25,6 +25,8 @@
 //      array that the stop/start tone trimming cuts back; the trimming is
 //      applied to the lines not yet handed out;
 //    - the oscillators are rotating phasors (no cos/sin per sample);
+//    - the centre pitch is a setting (setCenterHz; the JS: 1900 Hz), and the
+//      picture can be inverted (setInvert);
 //    - NaN/Inf samples are taken as silence; stop() ends a picture by hand;
 //    - the JS kept the last 4000 lines; here rows simply keep counting.
 //
@@ -55,7 +57,7 @@ bool finite(double v) { return v == v && v - v == 0; }   // not NaN, not +-inf
 }  // namespace
 
 FaxDecoder::FaxDecoder()
-    : lpm_(120), slantPpm_(0), autoSlant_(true), rate_(0), ncoR_(1), ncoI_(0), incR_(1), incI_(0), a_(0), pr_(1),
+    : lpm_(120), slantPpm_(0), autoSlant_(true), centerSet_(0), invert_(false), rate_(0), ncoR_(1), ncoI_(0), incR_(1), incI_(0), a_(0), pr_(1),
       pi_(0), renorm_(0), lineLen_(0), pxLen_(1), slantFactor_(1), pxAcc_(0), pxN_(0), row_(W, 0.0f), rowN_(0),
       sampleInLine_(0), c300R_(1), c300I_(0), w300R_(1), w300I_(0), c450R_(1), c450I_(0), w450R_(1), w450I_(0),
       s300R_(0), s300I_(0), s450R_(0), s450I_(0), win_(1), tw_(0), startRun_(0), stopRun_(0), startMark_(-1),
@@ -97,8 +99,8 @@ void FaxDecoder::clearFilters() {
 void FaxDecoder::setup(double rate) {
     rate_ = rate;
     clearFilters();
-    incR_ = std::cos(kTwoPi * faxAudioHz / rate);
-    incI_ = std::sin(kTwoPi * faxAudioHz / rate);
+    incR_ = std::cos(kTwoPi * centerHz() / rate);
+    incI_ = std::sin(kTwoPi * centerHz() / rate);
     // complex low-pass (~1000 Hz) for the mixed-down signal: 3 cascaded one-pole sections
     a_ = 1 - std::exp(-kTwoPi * 1000 / rate);
     applyLineLen();                  // samples per line (24000 at 48 kHz, 120 LPM)
@@ -142,10 +144,21 @@ void FaxDecoder::setSlantPpm(double ppm) {
     applyLineLen();
 }
 
+// (Addition to the JS: the centre pitch; the mixer follows at once, the
+//  filters and the picture under way are kept)
+void FaxDecoder::setCenterHz(double hz) {
+    if (!finite(hz) || (hz != 0 && (hz < kFaxMinCenterHz || hz > kFaxMaxCenterHz))) return;
+    centerSet_ = hz;
+    if (rate_ > 0) {
+        incR_ = std::cos(kTwoPi * centerHz() / rate_);
+        incI_ = std::sin(kTwoPi * centerHz() / rate_);
+    }
+}
+
 void FaxDecoder::process(const float* audio, std::size_t n, double rate) {
     if (!audio || !n || !finite(rate) || rate < 4000) return;
     if (rate != rate_) setup(rate);
-    const double a = a_, k2pi = rate / kTwoPi;
+    const double a = a_, k2pi = rate / kTwoPi, black = -faxDeviationHz, span = 2 * faxDeviationHz;
     for (std::size_t i = 0; i < n; ++i) {
         double x = audio[i];
         if (!finite(x)) x = 0;      // (Addition to the JS: NaN/Inf taken as silence)
@@ -162,10 +175,11 @@ void FaxDecoder::process(const float* audio, std::size_t n, double rate) {
         // instantaneous frequency from the phase change since the last sample
         const double dr = r * pr_ + im * pi_, di = im * pr_ - r * pi_;
         pr_ = r; pi_ = im;
-        const double f = faxAudioHz + std::atan2(di, dr) * k2pi;
-        double v = (f - 1500) / 800;   // 0 black .. 1 white
+        // (the offset from the centre pitch, Hz)
+        const double d = std::atan2(di, dr) * k2pi;
+        double v = (d - black) / span;   // 0 black .. 1 white
         v = v < 0 ? 0 : v > 1 ? 1 : v;
-        toneStep(f - faxAudioHz);
+        toneStep(d);
         sample(v);
         if ((++renorm_ & 4095) == 0) {
             // keep the oscillators on the unit circle (rounding drifts them)
@@ -463,7 +477,8 @@ void FaxDecoder::emitLine(const float* a, const float* b, int off) {
     ln.rgb.resize(static_cast<std::size_t>(W) * 3);
     for (int i = 0; i < W; ++i) {
         const int j = i + off;
-        const double v = j < W ? a[j] : b[j - W];
+        double v = j < W ? a[j] : b[j - W];
+        if (invert_) v = 1 - v;          // (Addition to the JS: negative picture)
         const int g = static_cast<int>(std::floor(255 * v + 0.5));
         const unsigned char c = static_cast<unsigned char>(g < 0 ? 0 : g > 255 ? 255 : g);
         ln.rgb[i * 3] = ln.rgb[i * 3 + 1] = ln.rgb[i * 3 + 2] = c;
@@ -513,8 +528,8 @@ Status FaxDecoder::status() const {
     Status s;
     s.locked = state_ == Receiving;
     s.signal = state_ == StartTone || state_ == Phasing || state_ == Receiving;
-    s.toneHz = faxAudioHz;
-    s.shiftHz = 800;
+    s.toneHz = centerHz();
+    s.shiftHz = 2 * faxDeviationHz;
     s.quality = phaseStrength_ < 0 ? 0 : phaseStrength_ > 1 ? 1 : phaseStrength_;
     s.pictureWidth = picture_ ? W : 0;
     s.pictureHeight = 0;

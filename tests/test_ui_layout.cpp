@@ -238,6 +238,31 @@ int main() {
         check(screen.contains("Demo band (simulated stations)"), "I opens the Device menu");
         screen.key(gfx::terminal::KeyEscape);
         check(screen.contains("Bands") && screen.contains("Settings"), "side panel at 160 columns: the lists and the Settings panel");
+        {
+            // The Bands list follows the dial: the band tuned in is the
+            // highlighted row (ListBox's selection colour behind it).
+            auto highlighted = [&](const std::string& name, const std::string& group) {
+                const gfx::ui::Surface& sf = ui.app().surface();
+                for (int yy = 0; yy < sf.height(); ++yy) {
+                    const std::string r = screen.row(yy);
+                    if (r.find(name) == std::string::npos || r.find(group) == std::string::npos) continue;
+                    const gfx::Theme& th = ui.app().theme();
+                    const gfx::Rgb unfocused = gfx::lerp(th.panel, th.accent, 0.5);  // (ListBox's selection, not focused)
+                    for (int xx = sf.width() / 2; xx < sf.width(); ++xx)
+                        if (sf.at(xx, yy).bg == unfocused || sf.at(xx, yy).bg == th.focus) return true;
+                }
+                return false;
+            };
+            const double f0 = radio.settings().frequency;
+            radio.tune(7.1e6);
+            run(ui, screen, 0.2);
+            check(highlighted("40 m", "Amate") && !highlighted("FM broadcast", "Broad"),
+                  "Bands list: tuned to 7.1 MHz, 40 m is the highlighted row");
+            radio.tune(f0);
+            run(ui, screen, 0.2);
+            check(highlighted("FM broadcast", "Broad") && !highlighted("40 m", "Amate"),
+                  "Bands list: back on 100.3 MHz, FM broadcast is highlighted again");
+        }
         check(screen.contains("L \xE2\x96\xAE") || screen.contains("L \xE2\x96\xAF"), "audio panel: the L level meter");
         check(rowHas(screen, 49, "demo (simulated stations)"), "status bar on the last row", screen.row(49));
         check(rowHas(screen, 48, "RDS"), "RDS line above it", screen.row(48));
@@ -357,6 +382,101 @@ int main() {
             check(!screen.contains("LNA gain") && screen.contains("PPM correction"), "Settings: the HackRF rows go with it", screen.text());
         }
 
+        // ---- RTTY by hand (D39): the Decoder section and the S / M markers
+        {
+            ui.app().trigger("decoder.RTTY");
+            run(ui, screen, 0.4);
+            screen.clickText("\xE2\x96\xBC Source");
+            screen.clickText("\xE2\x96\xBC Radio");
+            run(ui, screen, 0.2);
+            check(screen.contains("Decoder: RTTY") && screen.contains("Tones") && screen.contains("Speed") &&
+                      screen.contains("Polarity") && screen.contains("Grab signal"),
+                  "RTTY: the Decoder section while RTTY decodes", screen.text());
+            check(clickField(screen, "Tones"), "RTTY: Tones opens");
+            screen.key(gfx::terminal::KeyDown);
+            screen.key(gfx::terminal::KeyEnter);
+            run(ui, screen, 0.3);
+            check(store.get("rtty_tones") == "manual", "RTTY: Tones Manual (saved)");
+            // The markers' labels on the audio spectrum: M and S on the manual colour.
+            auto findMarker = [&ui](char label, int& mx, int& my) {
+                const gfx::ui::Surface& sf = ui.app().surface();
+                for (int yy = sf.height() / 2; yy < sf.height(); ++yy)
+                    for (int xx = 0; xx < sf.width() / 2; ++xx)
+                        if (sf.at(xx, yy).ch == static_cast<std::uint32_t>(label) && sf.at(xx, yy).bg == ui.app().theme().warn) {
+                            mx = xx;
+                            my = yy;
+                            return true;
+                        }
+                return false;
+            };
+            int mx = 0, my = 0, sx = 0, sy = 0;
+            check(findMarker('M', mx, my) && findMarker('S', sx, sy) && sx < mx, "RTTY: S and M marked on the audio spectrum, S left of M");
+            const double mark0 = store.getNumber("rtty_mark", 0);
+            screen.drag(mx, my + 2, mx + 6, my + 2);
+            run(ui, screen, 0.2);
+            check(store.getNumber("rtty_mark", 0) > mark0 + 50, "RTTY: dragging M to the right raises the mark tone (saved)");
+            check(findMarker('M', mx, my) && findMarker('S', sx, sy), "RTTY: the markers follow");
+            screen.drag(sx, sy + 2, mx + 4, sy + 2);  // S past M
+            run(ui, screen, 0.2);
+            check(store.get("rtty_polarity") == "reverse" && store.getNumber("rtty_space", 0) > store.getNumber("rtty_mark", 0),
+                  "RTTY: S dragged past M: polarity Reverse (the drag updates the controls)");
+            check(screen.contains("Reverse"), "RTTY: the Polarity field shows Reverse", screen.text());
+            check(screen.clickText("[ Reset to Auto ]") && store.get("rtty_tones") == "auto" && store.get("rtty_polarity") == "auto",
+                  "RTTY: Reset to Auto");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(!screen.contains("Decoder: RTTY"), "RTTY: the Decoder section goes with the decoder", screen.text());
+            screen.clickText("\xE2\x96\xB6 Source");
+            screen.clickText("\xE2\x96\xB6 Radio");
+        }
+
+        // ---- Every decoder tunable (D39, §8b.2): CW on the demo band's CW station
+        {
+            const double f0 = radio.settings().frequency;
+            radio.tune(7.275e6);
+            ui.app().trigger("decoder.CW");
+            run(ui, screen, 4.0);  // (the tone found)
+            screen.clickText("\xE2\x96\xBC Source");
+            screen.clickText("\xE2\x96\xBC Radio");
+            run(ui, screen, 0.2);
+            check(screen.contains("Decoder: CW") && screen.contains("Speed (WPM)") && screen.contains("Sensitivity") &&
+                      screen.contains("Tone filter"),
+                  "CW: the Decoder section with its controls", screen.text());
+            check(clickField(screen, "Speed (WPM)"), "CW: Speed opens");
+            for (int k = 0; k < 6; ++k) screen.key(gfx::terminal::KeyDown);  // Auto 5 10 12 15 18 [20]
+            screen.key(gfx::terminal::KeyEnter);
+            run(ui, screen, 0.2);
+            check(store.getNumber("dec_cw_wpm", 0) == 20, "CW: Speed 20 WPM chosen and saved");
+            // The tone found, marked T on the audio spectrum (Auto colour); dragged: a tone by hand.
+            int tx = -1, ty = -1;
+            const gfx::ui::Surface& sf = ui.app().surface();
+            for (int yy = 0; yy < sf.height() && tx < 0; ++yy)
+                for (int xx = 0; xx < sf.width() / 2; ++xx)
+                    if (sf.at(xx, yy).ch == 'T' && (sf.at(xx, yy).bg == ui.app().theme().good || sf.at(xx, yy).bg == ui.app().theme().warn)) {
+                        tx = xx;
+                        ty = yy;
+                        break;
+                    }
+            check(tx >= 0, "CW: the tone found is marked T on the audio spectrum", screen.text());
+            if (tx >= 0) {
+                screen.drag(tx, ty + 2, tx + 4, ty + 2);
+                run(ui, screen, 0.2);
+                check(store.getNumber("dec_cw_tone", 0) > 0, "CW: T dragged: a tone by hand (saved)");
+            }
+            check(screen.clickText("[ Reset to Auto ]") && !store.has("dec_cw_wpm") && !store.has("dec_cw_tone"),
+                  "CW: Reset to Auto clears the hand settings");
+            ui.app().trigger("decoder.ACARS");
+            run(ui, screen, 0.3);
+            check(screen.contains("Decoder: ACARS") && screen.contains("Nothing to tune"),
+                  "ACARS: nothing to tune, said so", screen.text());
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.2);
+            radio.tune(f0);
+            screen.clickText("\xE2\x96\xB6 Source");
+            screen.clickText("\xE2\x96\xB6 Radio");
+            run(ui, screen, 0.2);
+        }
+
         // ---- Frequency Manager, band plan, theme (D36, D37)
         {
             run(ui, screen, 0.2);
@@ -424,6 +544,28 @@ int main() {
                   "Display: Trace offers Line, Shaded, Filled, ASCII and ASCII line", screen.text());
             screen.key(gfx::terminal::KeyEscape);
             run(ui, screen, 0.1);
+            // Trace color: Theme by default; a colour of one's own for the line only.
+            {
+                const gfx::Rgb cyan = gfx::rgb(0, 220, 255);
+                auto countColor = [&ui](gfx::Rgb c) {
+                    int n = 0;
+                    const gfx::ui::Surface& sf = ui.app().surface();
+                    for (int yy = 0; yy < sf.height(); ++yy)
+                        for (int xx = 0; xx < sf.width(); ++xx) n += sf.at(xx, yy).fg == c;
+                    return n;
+                };
+                check(screen.contains("Trace color") && store.get("trace_color", "theme") == "theme" && countColor(cyan) == 0,
+                      "Display: Trace color, Theme by default", screen.text());
+                check(clickField(screen, "Trace color") && screen.clickText("Cyan"), "Display: Trace color offers Cyan");
+                run(ui, screen, 0.3);
+                check(store.get("trace_color") == "Cyan" && countColor(cyan) > 20,
+                      "Display: the spectrum's line drawn in the chosen colour (and saved)");
+                check(clickField(screen, "Trace color"), "Display: back to Theme (the list's first item, by keys)");
+                for (int k = 0; k < 15; ++k) screen.key(gfx::terminal::KeyUp);
+                screen.key(gfx::terminal::KeyEnter);
+                run(ui, screen, 0.3);
+                check(store.get("trace_color") == "theme" && countColor(cyan) == 0, "Display: Theme again: the theme's colour, nothing cyan left");
+            }
             const std::string themeBefore = ui.app().theme().name;
             ui.app().trigger("view.theme");
             run(ui, screen, 0.2);

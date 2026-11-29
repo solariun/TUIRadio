@@ -22,6 +22,8 @@
 //    - a NaN/Inf sample is taken as silence, and a sample-rate change during
 //      a picture ends that picture (the JS kept indexing the old rate's
 //      history at the new rate).
+//  And settings the JS did not have: a tone offset (setToneOffset), slant
+//  tracking off (setSlantTracking), and a start without VIS (startMode).
 //
 //  How it fits in
 //  --------------
@@ -55,6 +57,11 @@ const SstvMode kModes[] = {
     {95, "PD120", SstvFamily::Pd, 640, 496, 121.600},
 };
 const int kNModes = static_cast<int>(sizeof kModes / sizeof kModes[0]);
+// Short names for startMode()/modeNames(), in kModes' order.
+const char* const kShortNames[] = {"M1", "M2", "S1", "S2", "PD90", "PD120"};
+
+const double kMixHz = 1750.0;        // the pitch tracker's mixer (nominal)
+const double kSyncMaxHz = 1400.0;    // a sync pulse's mean pitch is below this
 
 int clamp255(double v) {
     const double r = std::floor(v + 0.5);
@@ -114,7 +121,7 @@ SstvLayout sstvLayout(const SstvMode& m) {
 // ===========================================================================
 SstvDecoder::SstvDecoder()
     : rate_(0), fs_(12000), a_(0), D_(1), k_(0), phR_(1), phI_(0), wR_(1), wI_(0), pzR_(0), pzI_(0), havePz_(false),
-      lastF_(1900), F_(kRing, 1900.0f), n_(-1), oldest_(0), st_(Hunt), lead_(0), startRun_(0), sm_(0), smValid_(false),
+      lastF_(1900), toneOffset_(0), slantTracking_(true), syncHunt_(false), F_(kRing, 1900.0f), n_(-1), oldest_(0), st_(Hunt), lead_(0), startRun_(0), sm_(0), smValid_(false),
       visAt_(0), mode_(0), t0_(0), drift_(0), miss_(0), line_(0), rows_(0), picture_(0) {
     for (int i = 0; i < 8; ++i) comp_[i].assign(640, 0.0f);   // the widest format
     L_ = sstvLayout(kModes[0]);
@@ -141,7 +148,71 @@ void SstvDecoder::reset() {
     drift_ = 0;
     miss_ = line_ = rows_ = 0;
     picture_ = 0;
+    syncHunt_ = false;
     out_.clear();
+}
+
+std::vector<std::string> SstvDecoder::modeNames() {
+    return std::vector<std::string>(kShortNames, kShortNames + kNModes);
+}
+
+// (Addition to the JS: the mixer moves with the tone offset, so the pitch it
+//  measures is the nominal one)
+void SstvDecoder::setMixer() {
+    const double w = kTwoPi * (kMixHz + toneOffset_) / rate_;
+    wR_ = std::cos(w); wI_ = std::sin(w);
+}
+
+void SstvDecoder::setToneOffset(double hz) {
+    if (!finite(hz) || std::fabs(hz) > kSstvMaxOffsetHz) return;
+    toneOffset_ = hz;
+    if (rate_ > 0) setMixer();
+}
+
+// (Addition to the JS: a picture without its VIS.  The timing comes from
+//  the first sync pulse found (findFirstSync); rows count from 0.)
+bool SstvDecoder::startMode(const std::string& name) {
+    for (int i = 0; i < kNModes; ++i) {
+        if (name != kShortNames[i]) continue;
+        mode_ = &kModes[i];
+        L_ = sstvLayout(*mode_);
+        t0_ = static_cast<double>(n_ + 1);
+        ++picture_;
+        drift_ = 0; miss_ = 0; line_ = 0; rows_ = 0;
+        syncHunt_ = true;
+        st_ = Image;
+        return true;
+    }
+    return false;
+}
+
+// The first sync pulse after t0_: the place s in the next line's worth of
+// samples where the pitch is lowest over a sync's length both at s and one
+// line later (a lone 1200 Hz stretch, such as Scottie's starting sync, has
+// no partner a line later).  Needs two lines of audio; false until found.
+// When there is none, the search moves on a line (a missed sync).
+bool SstvDecoder::findFirstSync() {
+    const long long Ls = static_cast<long long>(std::floor(L_.lenMs * fs_ / 1000 + 0.5));
+    const long sl = ms(L_.syncLenMs);
+    const long long s0 = static_cast<long long>(std::floor(t0_ + 0.5));
+    if (n_ < s0 + 2 * Ls + sl) return false;
+    double a = 0, b = 0;                         // running sums at s and s + Ls
+    for (long k = 0; k < sl; ++k) { a += at(s0 + k); b += at(s0 + Ls + k); }
+    long long best = s0;
+    double bv = 1e18;
+    for (long long s = s0; s < s0 + Ls; ++s) {
+        if (a + b < bv) { bv = a + b; best = s; }
+        a += at(s + sl) - at(s);
+        b += at(s + Ls + sl) - at(s + Ls);
+    }
+    if (bv / (2.0 * sl) < kSyncMaxHz) {
+        t0_ = static_cast<double>(best) - L_.syncAtMs * fs_ / 1000;
+        syncHunt_ = false;
+        return true;
+    }
+    t0_ += static_cast<double>(Ls);
+    if (++miss_ > 6) end();
+    return false;
 }
 
 // Decimate to ~12 kHz; the low-pass is 900 Hz (4 stages).
@@ -151,8 +222,7 @@ void SstvDecoder::setRate(double rate) {
     if (D_ < 1) D_ = 1;
     fs_ = rate / D_;
     a_ = 1 - std::exp(-kTwoPi * 900 / rate);
-    const double w = kTwoPi * 1750 / rate;
-    wR_ = std::cos(w); wI_ = std::sin(w);
+    setMixer();
     k_ = 0;
 }
 
@@ -178,15 +248,16 @@ void SstvDecoder::process(const float* audio, std::size_t n, double rate) {
     if (!audio || !n || !finite(rate) || rate < 4000) return;
     if (rate != rate_) {
         // (Addition to the JS: a picture under way can't continue at another
-        //  rate: its history is indexed in the old rate's samples)
-        if (st_ != Hunt) end();
+        //  rate: its history is indexed in the old rate's samples;
+        //  startMode() before the first audio waits for it)
+        if (st_ != Hunt && rate_ > 0) end();
         setRate(rate);
     }
     const double a = a_;
     double* lp = lp_;
     for (std::size_t i = 0; i < n; ++i) {
-        // pitch: mix 1750 Hz to 0, low-pass, then the phase step between
-        // decimated samples
+        // pitch: mix 1750 Hz (plus the tone offset) to 0, low-pass, then the
+        // phase step between decimated samples
         const double t = phR_ * wR_ - phI_ * wI_;
         phI_ = phR_ * wI_ + phI_ * wR_;
         phR_ = t;
@@ -207,7 +278,7 @@ void SstvDecoder::process(const float* audio, std::size_t n, double rate) {
         double f = lastF_;
         if (havePz_) {
             const double dr = zr * pzR_ + zi * pzI_, di = zi * pzR_ - zr * pzI_;
-            if (dr * dr + di * di > 1e-24) f = 1750 + std::atan2(di, dr) * fs_ / kTwoPi;
+            if (dr * dr + di * di > 1e-24) f = kMixHz + std::atan2(di, dr) * fs_ / kTwoPi;   // (nominal)
         }
         pzR_ = zr; pzI_ = zi; havePz_ = true;
         f = f < 900 ? 900 : f > 2600 ? 2600 : f;
@@ -291,6 +362,7 @@ void SstvDecoder::step(double f) {
     // its sync) have arrived
     const double Ls = L_.lenMs * fs_ / 1000;
     while (st_ == Image) {
+        if (syncHunt_ && !findFirstSync()) return;
         const double start = t0_ + line_ * Ls + drift_;
         if (static_cast<double>(n) < start + Ls + ms(3)) return;
         // find this line's sync pulse near where it should be (re-aligns for slant)
@@ -303,7 +375,10 @@ void SstvDecoder::step(double f) {
             const double t = mean(s, s + sl);
             if (t < bv) { bv = t; best = s; }
         }
-        if (bv < 1400) { drift_ += (best - e) * 0.5; miss_ = 0; }
+        if (bv < kSyncMaxHz) {
+            if (slantTracking_) drift_ += (best - e) * 0.5;   // (Addition to the JS: can be off)
+            miss_ = 0;
+        }
         else if (++miss_ > 6) { end(); return; }
         decodeLine();
         if (line_ >= sstvLinesPerPicture(*mode_)) { end(); return; }
@@ -372,6 +447,7 @@ void SstvDecoder::end() {
     lead_ = 0;
     startRun_ = 0;
     smValid_ = false;
+    syncHunt_ = false;
 }
 
 void SstvDecoder::takeLines(std::vector<PictureLine>& lines) {
@@ -384,7 +460,7 @@ Status SstvDecoder::status() const {
     Status s;
     s.locked = st_ == Image;
     s.signal = st_ != Hunt;
-    s.toneHz = lastF_;
+    s.toneHz = lastF_ + toneOffset_;            // (in the audio)
     if (mode_) {
         s.mode = mode_->name;
         s.pictureWidth = mode_->width;
@@ -393,7 +469,9 @@ Status SstvDecoder::status() const {
         s.quality = st_ == Image ? (miss_ == 0 ? 1.0 : 1.0 - miss_ / 7.0) : 0;
     }
     char buf[128];
-    if (st_ == Image)
+    if (st_ == Image && syncHunt_)
+        std::snprintf(buf, sizeof buf, "%s  picture %u  looking for sync", mode_->name, picture_);
+    else if (st_ == Image)
         std::snprintf(buf, sizeof buf, "%s  picture %u  row %d/%d  slant %+.1f", mode_->name, picture_, rows_,
                       mode_->height, drift_);
     else if (st_ == Vis)

@@ -74,6 +74,23 @@ rtty.setFixedBaud(50);
 rtty.setAutoReverse(false);
 ```
 
+Everything a decoder finds by itself can also be set by hand (default: found).
+Every setting survives `reset()`:
+
+| Decoder | Settings |
+|---|---|
+| RTTY | `setManualTones(low, high)` (no search), `setFixedShift`, `setFixedBaud`, `setReverse`, `setAutoReverse` |
+| CW | `setFixedTone`, `setFilterWidth`, `setToneFilter`, `setFixedWpm` (5–60), `setSensitivity` (0 normal, 1 weak) |
+| PSK (`PskAutoDecoder`) | `setToneHz` (the AFC holds ±70 Hz around it), `setAfc`, `setFixedSpeed` (31.25 / 62.5 / 125), `setSquelch` (0 normal, 1 weak, 2 off) |
+| NAVTEX, DSC | `setManualSpace` (mark 170 Hz above), `setPolarity` (0 auto, 1 normal, 2 reverse) |
+| HELL | `setToneHz`, `setSpeedTrim` (±20000 ppm) |
+| FAX | `setLpm`, `setAutoSlant`, `setSlantPpm`, `setCenterHz`, `setInvert`; `startNow`, `stop`, `shift` |
+| SSTV | `setToneOffset` (±300 Hz), `startMode(name)` (`modeNames()`: a picture whose VIS was missed), `setSlantTracking` |
+| AX.25 | `setBaud`, `setSlicers`, `setToneOffset` (±500 Hz) |
+| TIME | `setStation` |
+| FT8, FT4 | `setDeep`, `setMaxPasses`, `setBand`, `setMyCall` |
+| WSPR | `setSearchRange`, `setFano` |
+
 ## Where the signal must be in the audio
 
 Demodulate in USB with the dial below the signal by the decoder's

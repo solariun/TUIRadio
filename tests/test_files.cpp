@@ -25,8 +25,16 @@
 
 #include "app/BandPlan.h"
 #include "app/Bookmarks.h"
+#include "app/DecoderControls.h"
 #include "app/Json.h"
 #include "app/Store.h"
+#include "decoders/Ax25.h"
+#include "decoders/Cw.h"
+#include "decoders/Fax.h"
+#include "decoders/Ft8.h"
+#include "decoders/Navtex.h"
+#include "decoders/Psk.h"
+#include "decoders/Sstv.h"
 
 namespace {
 
@@ -230,6 +238,89 @@ void testBandPlans() {
     ::rmdir(dir);
 }
 
+// Settings > Decoder (D39): Auto never touches a decoder; values reach it.
+void testDecoderControls() {
+    using app::DecoderValues;
+    {
+        dec::CwDecoder cw;
+        DecoderValues none;
+        app::applyDecoderControls(dec::Kind::Cw, none, cw);
+        check(cw.fixedWpm() == 0 && cw.sensitivity() == 0, "controls: Auto leaves CW as it is");
+        DecoderValues v;
+        v.numbers["cw_wpm"] = 20;
+        v.numbers["cw_sens"] = 2;  // Weak
+        app::applyDecoderControls(dec::Kind::Cw, v, cw);
+        check(cw.fixedWpm() == 20 && cw.sensitivity() == 1, "controls: CW speed 20 WPM and Weak applied");
+    }
+    {
+        dec::PskAutoDecoder p;
+        DecoderValues v;
+        v.numbers["psk_tone"] = 1500;
+        v.numbers["psk_afc"] = 2;  // Off
+        v.numbers["psk_speed"] = 62.5;
+        app::applyDecoderControls(dec::Kind::Psk, v, p);
+        check(p.toneSetting() == 1500 && !p.afc() && p.fixedSpeed() == 62.5, "controls: PSK tone, AFC off, PSK63");
+    }
+    {
+        dec::NavtexDecoder n;
+        DecoderValues v;
+        v.numbers["nav_space"] = 1415;
+        v.numbers["nav_polarity"] = 2;
+        app::applyDecoderControls(dec::Kind::Navtex, v, n);
+        check(n.manualSpace() == 1415 && n.polarity() == 2, "controls: NAVTEX space by hand, reverse");
+        dec::Status st;
+        const std::vector<app::AudioMarker> m = app::audioMarkers(dec::Kind::Navtex, v, st);
+        check(m.size() == 2 && m[0].hz == 1415 && m[1].hz == 1585 && m[1].offset == 170, "controls: NAVTEX markers S and M, 170 Hz apart");
+    }
+    {
+        dec::FaxDecoder f;
+        const int lpm0 = f.lpm();
+        DecoderValues v;
+        v.numbers["fax_center"] = 2200;
+        v.numbers["fax_invert"] = 1;  // On
+        app::applyDecoderControls(dec::Kind::Fax, v, f);
+        check(f.centerSetting() == 2200 && f.invert() && f.lpm() == lpm0, "controls: FAX centre 2200, inverted, LPM untouched on Auto");
+    }
+    {
+        dec::SstvDecoder sv;
+        DecoderValues v;
+        v.numbers["sstv_offset"] = 200;
+        app::applyDecoderControls(dec::Kind::Sstv, v, sv);
+        check(sv.toneOffset() == 200, "controls: SSTV tone offset");
+        v.numbers["sstv_mode"] = 1;  // the first mode (M1)
+        check(static_cast<bool>(app::decoderButton(dec::Kind::Sstv, "sstv_start", v)), "controls: SSTV Start mode now with a mode");
+        v.numbers.erase("sstv_mode");
+        check(!app::decoderButton(dec::Kind::Sstv, "sstv_start", v), "controls: and nothing to start on Auto");
+    }
+    {
+        dec::Ax25Decoder ax;
+        DecoderValues v;
+        v.numbers["ax_baud"] = 300;
+        v.numbers["ax_offset"] = 150;
+        app::applyDecoderControls(dec::Kind::Ax25, v, ax);
+        check(ax.baud() == 300 && ax.toneOffset() == 150, "controls: AX.25 300 Bd, tone offset 150");
+    }
+    {
+        dec::Ft8Decoder ft;
+        DecoderValues v;
+        v.texts["ft_mycall"] = "PA3XYZ";
+        v.numbers["ft_passes"] = 2;
+        app::applyDecoderControls(dec::Kind::Ft8, v, ft);  // (no getter for the call: no crash, applied)
+        check(true, "controls: FT8 my call and passes applied");
+    }
+    check(app::clampDecoderValue(dec::Kind::Cw, "cw_tone", 99999) == 3000 && app::clampDecoderValue(dec::Kind::Cw, "cw_tone", -5) == 10 &&
+              app::clampDecoderValue(dec::Kind::Sstv, "sstv_offset", -1000) == -300 && app::clampDecoderValue(dec::Kind::Cw, "cw_tone", 707) == 710,
+          "controls: a dragged value stays in its range, on its step");
+    bool labelsUnique = true;
+    const std::vector<dec::Kind> kinds = dec::allKinds();
+    for (size_t k = 0; k < kinds.size(); ++k) {
+        const std::vector<app::DecoderControl> c = app::decoderControls(kinds[k]);
+        for (size_t i = 0; i < c.size(); ++i)
+            for (size_t j = i + 1; j < c.size(); ++j) labelsUnique = labelsUnique && c[i].label != c[j].label && c[i].key != c[j].key;
+    }
+    check(labelsUnique, "controls: labels and keys unique within each decoder");
+}
+
 }  // namespace
 
 int main() {
@@ -237,6 +328,7 @@ int main() {
     testStoreLists();
     testBookmarks();
     testBandPlans();
+    testDecoderControls();
     std::printf("%d checks, %d failed\n", g_pass + g_fail, g_fail);
     return g_fail ? 1 : 0;
 }

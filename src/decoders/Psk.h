@@ -36,6 +36,22 @@
 //  in).  In OFFgrid-SDR the frequency shown is the signal's; the USB dial is
 //  1 kHz below it, so the tone lands at 1000 Hz in the audio.
 //
+//  Settings (PskAutoDecoder; all kept across reset(), default = "Auto", the
+//  behaviour described above):
+//    setToneHz(hz)       0 = the default centre (1000 Hz); else the centre
+//                        where it listens, 200-3000 Hz (clamped).  The AFC
+//                        follows the tone within +-70 Hz of that centre.
+//    setAfc(on)          true (default): the AFC follows the tone; false: the
+//                        tone stays exactly where set.
+//    setFixedSpeed(baud) 0 = find the speed (default); 31.25 / 62.5 / 125:
+//                        only that decoder runs and prints.  Any other value
+//                        is taken as 0.
+//    setSquelch(level)   0 Normal (default); 1 Weak: looser open and close
+//                        limits (prints weaker signals, and a little more
+//                        rubbish on noise); 2 Off: every bit is decoded,
+//                        signal or not (status().locked still tells).
+//  status().toneHz is the tracked tone.  PskDecoder has the same setters.
+//
 //  How it works (per speed)
 //  ------------------------
 //   1. Mix the audio down by the tracked tone frequency f (a local
@@ -92,6 +108,15 @@ namespace dec {
 
 // The audio frequency where PSK (and Hell) tones are expected, Hz.
 const double pskAudioHz = 1000.0;
+// setToneHz() range for the centre, Hz (0 = pskAudioHz).
+const double pskMinToneHz = 200.0;
+const double pskMaxToneHz = 3000.0;
+// The AFC follows the tone this far either side of the centre, Hz.
+const double pskAfcRangeHz = 70.0;
+// setSquelch() levels.
+const int pskSquelchNormal = 0;
+const int pskSquelchWeak = 1;
+const int pskSquelchOff = 2;
 
 // Varicode for ASCII code c (0..127): a string of '0'/'1' (no "00" inside),
 // or nullptr for c outside 0..127.
@@ -115,16 +140,23 @@ public:
     void process(const float* audio, std::size_t n, double rate);
     void takeText(std::string& out);
     Status status() const;
-    double audioCenterHz() const { return pskAudioHz; }
+    double audioCenterHz() const { return centre_; }
 
     // --- extras (used by PskAutoDecoder, useful for tuning aids) ---
     double baud() const { return baud_; }
     double toneHz() const { return f_; }          // the tracked tone
-    void setToneHz(double hz);                    // e.g. click-to-tune
+    // The centre (0 = pskAudioHz, else 200-3000 Hz, clamped); the tone is
+    // moved there and the AFC follows it within +-70 Hz of it.
+    void setToneHz(double hz);
+    double toneSetting() const { return toneSetting_; }   // 0 = default
+    void setAfc(bool on) { afc_ = on; }           // false: the tone stays put
+    bool afc() const { return afc_; }
+    void setSquelch(int level);                   // pskSquelchNormal/Weak/Off
+    int squelch() const { return squelch_; }
     bool isOpen() const { return open_; }         // squelch open: decoding
     double timingQuality() const { return q_; }   // ~1 when the bit timing is good
     unsigned characters() const { return chars_; }
-    // A new frequency: back to 1000 Hz, squelch closed, partial character
+    // A new frequency: back to the centre, squelch closed, partial character
     // dropped (bit timing and text kept), as the JS PskAuto.retune() does.
     void retune();
 
@@ -139,6 +171,12 @@ private:
     double rate_;
     int D_;                       // decimation: ~16 samples a bit
     double a_;                    // one-pole low-pass coefficient
+
+    // settings (kept across reset())
+    double toneSetting_;          // as set (0 = default)
+    double centre_;               // the AFC's centre, Hz
+    bool afc_;
+    int squelch_;
 
     // running state (rebuilt by rebuild())
     double f_, ph_;
@@ -177,19 +215,29 @@ public:
     void process(const float* audio, std::size_t n, double rate);
     void takeText(std::string& out);
     Status status() const;
-    double audioCenterHz() const { return pskAudioHz; }
+    double audioCenterHz() const { return decs_[0].audioCenterHz(); }
 
     // --- extras ---
     // -1 while searching, else 0/1/2 = PSK31/PSK63/PSK125.
     int speedIndex() const { return cur_; }
     const PskDecoder& decoder(int i) const { return decs_[i]; }
     // As the JS app does on a new frequency: restart the speed search,
-    // all decoders back to 1000 Hz, and start a new line of text.
+    // all decoders back to the centre, and start a new line of text.
     void retune();
-    void setToneHz(double hz);
+
+    // --- settings (see the file header; all kept across reset()) ---
+    void setToneHz(double hz);          // 0 = default centre, else 200-3000 Hz
+    double toneSetting() const { return decs_[0].toneSetting(); }
+    void setAfc(bool on);               // default true
+    bool afc() const { return decs_[0].afc(); }
+    void setFixedSpeed(double baud);    // 0 = auto; 31.25 / 62.5 / 125
+    double fixedSpeed() const;
+    void setSquelch(int level);         // 0 Normal, 1 Weak, 2 Off
+    int squelch() const { return decs_[0].squelch(); }
 
 private:
     void restartSearch();
+    void processFixed(const float* audio, std::size_t n, double rate);
 
     PskDecoder decs_[3];
     std::string out_;             // text for takeText
@@ -201,6 +249,7 @@ private:
     unsigned since_[3];
     unsigned chars_;
     std::string scratch_;
+    int fixed_;                   // -1 auto, else the speed index (kept across reset())
 };
 
 }  // namespace dec

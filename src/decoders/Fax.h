@@ -17,7 +17,10 @@
 //    image        the chart, one line every 60/LPM seconds (120 LPM: 0.5 s)
 //    stop tone    ~5 s: black/white alternating 450 times a second
 //
-//  Lines are cut into 1809 pixels (faxWidth: IOC 576 x pi).  Use alone:
+//  Lines are cut into 1809 pixels (faxWidth: IOC 576 x pi).  Settings: the
+//  speed (setLpm), a fixed and a measured slant (setSlantPpm, setAutoSlant),
+//  the centre pitch (setCenterHz: a station tuned off, or a different dial
+//  offset) and a negative picture (setInvert).  Use alone:
 //
 //      #include "decoders/Fax.h"
 //      dec::FaxDecoder fax;                   // 120 LPM
@@ -33,8 +36,9 @@
 //
 //  How it works (port of the JS FaxDecoder)
 //  ----------------------------------------
-//   1. Instantaneous frequency: mix 1900 Hz to 0, low-pass (3 one-pole
-//      stages, 1000 Hz), the phase change per sample.  0..1 = 1500..2300 Hz.
+//   1. Instantaneous frequency: mix the centre (1900 Hz, setCenterHz) to 0,
+//      low-pass (3 one-pole stages, 1000 Hz), the phase change per sample.
+//      0..1 = centre - 400 .. centre + 400 Hz (1500..2300 Hz by default).
 //   2. Pixels: the samples of each pixel averaged; free-running rows of
 //      1809 pixels, one per line period (rate * 60 / LPM samples).
 //   3. Start/stop tones: the frequency swings at 300/450 Hz; the swing is
@@ -62,6 +66,10 @@
 //      phasing pulse straddles the row's edge, the image starts one row
 //      earlier (the JS's test then looked at the line before);
 //    - startNow() allows for the discriminator's filter delay (~1.6 px).
+//    - setCenterHz(): the centre pitch is a setting (the JS: always 1900):
+//      the mixer, the black..white mapping (centre -400 .. +400 Hz) and the
+//      start/stop tone detectors (which measure the swing about the centre)
+//      all follow it.  setInvert(): white and black swapped.
 //    - lines are handed out ~1.25 s late, so that the lines spoiled by a
 //      stop/start tone can still be dropped as the JS does.
 //
@@ -98,6 +106,11 @@ namespace dec {
 const int faxWidth = 1809;
 // Where the fax tones are centred in the audio, Hz (black 1500, white 2300).
 const double faxAudioHz = 1900.0;
+// Half the black..white swing, Hz (black = centre - 400, white = centre + 400).
+const double faxDeviationHz = 400.0;
+// The range setCenterHz() accepts, Hz.
+const double kFaxMinCenterHz = 1000.0;
+const double kFaxMaxCenterHz = 2800.0;
 
 class FaxDecoder : public Decoder {
 public:
@@ -110,7 +123,7 @@ public:
     void process(const float* audio, std::size_t n, double rate);
     void takeText(std::string& out) { (void)out; }
     Status status() const;
-    double audioCenterHz() const { return faxAudioHz; }
+    double audioCenterHz() const { return centerHz(); }
 
     bool hasPicture() const { return true; }
     void takeLines(std::vector<PictureLine>& lines);
@@ -130,6 +143,17 @@ public:
     // the JS.
     void setAutoSlant(bool on) { autoSlant_ = on; }
     bool autoSlant() const { return autoSlant_; }
+    // The centre of the black..white swing in the audio, Hz: 0 = the
+    // default (faxAudioHz, 1900), else kFaxMinCenterHz..kFaxMaxCenterHz
+    // (another value is ignored).  Black is centre - 400, white centre + 400;
+    // the start/stop tones are found around it.  Addition to the JS.
+    void setCenterHz(double hz);
+    double centerSetting() const { return centerSet_; }   // 0 = default
+    double centerHz() const { return centerSet_ > 0 ? centerSet_ : faxAudioHz; }   // in use
+    // Negative picture: white and black swapped (default off).  Addition
+    // to the JS.
+    void setInvert(bool on) { invert_ = on; }
+    bool invert() const { return invert_; }
 
     // --- actions ---
     // Start receiving now, without start tone or phasing (the JS "Start"
@@ -172,6 +196,8 @@ private:
     int lpm_;
     double slantPpm_;
     bool autoSlant_;
+    double centerSet_;   // 0 = faxAudioHz
+    bool invert_;
 
     // discriminator
     double rate_;
