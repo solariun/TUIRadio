@@ -74,6 +74,17 @@ RadioSettings::RadioSettings()
       voiceCleaner(0),
       limiter(true) {}
 
+namespace {
+
+// Seconds on the steady clock (for the receiver link's timers).
+double steadySeconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
+
+const int Radio::kRetrySeconds;
+
 Snapshot::Snapshot()
     : spectrumSerial(0),
       centerHz(0),
@@ -89,6 +100,9 @@ Snapshot::Snapshot()
       dspLoad(0),
       sampleRateMeasured(0),
       overload(false),
+      sourceDown(false),
+      retryIn(0),
+      reconnects(0),
       carrierHz(0),
       voiceProbability(0),
       decoderOn(false),
@@ -103,6 +117,11 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       flushAudio_(false),
       center_(0),
       running_(false),
+      retrySeconds_(kRetrySeconds),
+      lastBlockAt_(0),
+      sourceDown_(false),
+      nextRetryAt_(0),
+      reconnects_(0),
       jobsDropped_(0),
       decoderActive_(false),
       decoderIq_(false),
@@ -134,7 +153,7 @@ Radio::~Radio() { stop(); }
 
 double Radio::offset() const { return settings_.frequency - center_; }
 
-bool Radio::start(const RadioSettings& s, std::string& error) {
+bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
     settings_ = s;
     if (!std::isfinite(settings_.frequency)) settings_.frequency = RadioSettings().frequency;
     settings_.frequency = std::max(24e3, std::min(source_->maxFrequency(), settings_.frequency));
@@ -155,12 +174,22 @@ bool Radio::start(const RadioSettings& s, std::string& error) {
     center_ = source_->tunable() ? settings_.frequency - rate / 4 : source_->centerFrequency();
     if (source_->tunable() && center_ <= 0) center_ = settings_.frequency + rate / 4;
     if (source_->tunable()) source_->setCenterFrequency(center_);
-    if (!source_->start(error)) return false;
-    source_->setGain(settings_.gainDb);
-    if (settings_.ppm != 0) source_->setPpm(settings_.ppm);
-    if (settings_.biasTee) source_->setBiasTee(true);
-    if (settings_.directSampling) source_->setDirectSampling(settings_.directSampling);
-    center_ = source_->centerFrequency();
+    sourceDown_ = false;
+    sourceStatus_.clear();
+    if (!source_->start(error)) {
+        // A stick or board that is not there yet (or not answering): the
+        // program runs and keeps trying (watchLoop), every kRetrySeconds.
+        if (!keepTrying || !source_->reconnectable()) return false;
+        source_->stop();
+        sourceDown_ = true;
+        sourceStatus_ = printable(error, false, 200);
+        nextRetryAt_ = steadySeconds() + retrySeconds_;
+        error.clear();
+    } else {
+        applySourceSettings();
+        center_ = source_->centerFrequency();
+    }
+    lastBlockAt_ = steadySeconds();
     spectrum_.setSize(settings_.fftSize);
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -169,7 +198,64 @@ bool Radio::start(const RadioSettings& s, std::string& error) {
     running_ = true;
     thread_ = std::thread(&Radio::loop, this);
     decoderThread_ = std::thread(&Radio::decoderLoop, this);
+    watchThread_ = std::thread(&Radio::watchLoop, this);
     return true;
+}
+
+// ------------------------------------------------------------ receiver link --
+
+void Radio::applySourceSettings() {
+    source_->setGain(settings_.gainDb);
+    if (settings_.ppm != 0) source_->setPpm(settings_.ppm);
+    if (settings_.biasTee) source_->setBiasTee(true);
+    if (settings_.directSampling) source_->setDirectSampling(settings_.directSampling);
+}
+
+bool Radio::reopenSource(std::string& error) {
+    source_->stop();
+    source_->queue().clear();
+    if (source_->tunable() && center_ > 0) source_->setCenterFrequency(center_);
+    if (!source_->start(error)) {
+        source_->stop();
+        return false;
+    }
+    applySourceSettings();
+    return true;
+}
+
+// Watches the samples: a source that sends nothing for kRetrySeconds (a
+// stick unplugged, a USB error, a server gone) is reopened, and so is one
+// that failed to start, every kRetrySeconds until it answers.  The dial,
+// mode, filters and decoders are untouched: the radio carries on where it
+// was.  The reopen holds mutex_ (tuning waits for it); an absent device
+// fails at once, a present one opens in well under a second.
+void Radio::watchLoop() {
+    while (running_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(retrySeconds_ < 1 ? 20 : 250));
+        if (!running_ || !source_->reconnectable()) continue;
+        const double now = steadySeconds();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!sourceDown_) {
+            if (now - lastBlockAt_.load() < retrySeconds_) continue;
+            sourceDown_ = true;
+            const std::string why = source_->lastError();
+            sourceStatus_ = printable(why.empty() ? std::string("no samples from the receiver") : why, false, 200);
+            nextRetryAt_ = now;  // the first attempt at once
+        }
+        if (now < nextRetryAt_) continue;
+        std::string error;
+        if (reopenSource(error)) {
+            sourceDown_ = false;
+            sourceStatus_.clear();
+            ++reconnects_;
+            lastBlockAt_ = steadySeconds();
+            center_ = source_->centerFrequency();
+            receiverDirty_ = true;
+        } else {
+            sourceStatus_ = printable(error.empty() ? std::string("the receiver does not answer") : error, false, 200);
+            nextRetryAt_ = steadySeconds() + retrySeconds_;
+        }
+    }
 }
 
 bool Radio::switchSource(std::unique_ptr<Source> next, std::string& error) {
@@ -183,7 +269,7 @@ bool Radio::switchSource(std::unique_ptr<Source> next, std::string& error) {
     if (rate > 0) next->setSampleRate(std::max(rate, next->minSampleRate()));
     std::unique_ptr<Source> previous = std::move(source_);
     source_ = std::move(next);
-    if (start(s, error)) return true;
+    if (start(s, error, false)) return true;  // (a receiver that does not open: back to the previous one)
     stop();  // (whatever start() opened: the source, the sound)
     source_ = std::move(previous);
     std::string again;
@@ -194,6 +280,7 @@ bool Radio::switchSource(std::unique_ptr<Source> next, std::string& error) {
 void Radio::stop() {
     stopReplay();
     running_ = false;
+    if (watchThread_.joinable()) watchThread_.join();
     if (thread_.joinable()) thread_.join();
     jobReady_.notify_all();
     if (decoderThread_.joinable()) decoderThread_.join();
@@ -319,6 +406,10 @@ void Radio::snapshot(Snapshot& out) const {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         out = snap_;
+        out.sourceDown = sourceDown_;
+        out.sourceStatus = sourceStatus_;
+        out.retryIn = sourceDown_ ? std::max(0.0, nextRetryAt_ - steadySeconds()) : 0;
+        out.reconnects = reconnects_;
     }
     // Text from the air: shown on the terminal and printed by --headless.
     out.rds.ps = printable(out.rds.ps, false, 64);
@@ -1003,6 +1094,7 @@ void Radio::loopOnce() {
     while (running_) {
         double arrived = 0;
         if (!source_->queue().pop(block, 50, &arrived) || block.size() < 2) continue;
+        lastBlockAt_ = steadySeconds();
         Clock::time_point begin = Clock::now();
         double center;  // this block's centre (center_ is written by the interface thread)
         {

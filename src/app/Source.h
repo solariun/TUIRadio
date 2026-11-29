@@ -88,6 +88,10 @@ public:
     // Which receiver this is, as DeviceChoice::id ("rtl:<serial>",
     // "hackrf:<serial>", "demo"; "" for the others).
     virtual std::string deviceId() const { return std::string(); }
+    // Whether the Radio should reopen it when it fails or stops sending
+    // (RTL-SDR sticks, HackRF boards, SDRconnect, rtl_tcp: yes; files and
+    // the demo band never fail).
+    virtual bool reconnectable() const { return true; }
 
     SampleQueue& queue() { return queue_; }
 

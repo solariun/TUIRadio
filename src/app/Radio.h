@@ -100,6 +100,12 @@ struct Snapshot {
     double dspLoad;               // DSP thread busy fraction (0..1 of one core)
     double sampleRateMeasured;    // samples/s actually arriving
     bool overload;                // IQ samples hitting the rails (lower the gain)
+    // The receiver link (Radio::watchLoop): down = no samples, being
+    // reopened every Radio::kRetrySeconds.
+    bool sourceDown;
+    std::string sourceStatus;     // why it is down (printable), "" when up
+    double retryIn;               // seconds to the next attempt
+    unsigned reconnects;          // times it came back
     double carrierHz;             // measured carrier offset from the dial (NaN = none)
     float voiceProbability;       // AI voice cleaner: speech probability (0..1)
     bool decoderOn;
@@ -112,7 +118,9 @@ public:
     Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput> audio);
     ~Radio();
 
-    bool start(const RadioSettings& settings, std::string& error);
+    // keepTrying: a stick or board that does not open yet does not fail the
+    // start; the Radio runs and reopens it every kRetrySeconds (watchLoop).
+    bool start(const RadioSettings& settings, std::string& error, bool keepTrying = true);
     void stop();
     // Replaces the receiver hardware while running (the Device menu): stops,
     // starts `next` with the current settings and sample rate; if it fails,
@@ -239,6 +247,24 @@ private:
     double center_;  // guarded by mutex_ (the DSP thread copies it per block)
 
     std::atomic<bool> running_;
+
+    // The receiver link: watchLoop() reopens a source that failed to start
+    // or stopped sending samples, every kRetrySeconds (guarded by mutex_).
+public:
+    static const int kRetrySeconds = 5;
+    // The interval (default kRetrySeconds; tests use less).  Before start().
+    void setRetrySeconds(double s) { retrySeconds_ = s > 0.05 ? s : 0.05; }
+private:
+    double retrySeconds_;
+    void watchLoop();
+    bool reopenSource(std::string& error);  // with mutex_ held
+    void applySourceSettings();             // gain, ppm, bias-tee, direct sampling (mutex_ held)
+    std::thread watchThread_;
+    std::atomic<double> lastBlockAt_;       // steady seconds of the last block
+    bool sourceDown_;
+    std::string sourceStatus_;
+    double nextRetryAt_;
+    unsigned reconnects_;
     std::thread thread_;
 
     // Decoder: owned by its own thread (decoderLoop), so a heavy decode

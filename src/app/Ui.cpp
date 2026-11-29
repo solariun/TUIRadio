@@ -209,6 +209,8 @@ struct Ui::Impl {
     void syncControls();
     // The Device menu: the receivers on the bus now, then network ones.
     std::vector<DeviceChoice> deviceChoices;
+    bool sawSourceDown = false;       // the receiver link, as last shown
+    unsigned sawReconnects = 0;
     void fillDeviceMenu(Menu& m);
     void useSource(std::unique_ptr<Source> next, const std::string& what);
     void showMessage(const std::string& title, const std::string& text);
@@ -2033,6 +2035,17 @@ void Ui::Impl::update() {
 
     // Status bar.
     status.clear();
+    // The receiver link (Radio::watchLoop reopens it every few seconds).
+    if (snap.sourceDown != sawSourceDown) {
+        sawSourceDown = snap.sourceDown;
+        if (snap.sourceDown) say("receiver lost: " + snap.sourceStatus + fmt(" (trying again every %d s)", Radio::kRetrySeconds));
+    }
+    if (snap.reconnects != sawReconnects) {
+        sawReconnects = snap.reconnects;
+        say("receiver back: " + radio.sourceName());
+    }
+    if (snap.sourceDown)
+        status.addLeft(fmt("RECEIVER LOST - retry in %.0f s", std::ceil(snap.retryIn)), t.accentText, t.bad);
     status.addLeft(radio.sourceName(), t.accentText, t.accent);
     status.addLeft(fmt("%.3f MS/s", snap.sampleRate / 1e6));
     status.addLeft(fmt("DSP %3.0f%%", snap.dspLoad * 100));

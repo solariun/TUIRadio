@@ -127,6 +127,7 @@ int headless(app::Radio& radio, const app::Options& o) {
     std::fflush(stdout);
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     int second = 0;
+    unsigned reconnects = 0;
     while (!gStop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
@@ -134,6 +135,13 @@ int headless(app::Radio& radio, const app::Options& o) {
             ++second;
             app::Snapshot snap;
             radio.snapshot(snap);  // (its texts are already printable: Radio::snapshot)
+            if (snap.reconnects != reconnects) {
+                reconnects = snap.reconnects;
+                std::printf("receiver back: %s\n", app::printable(radio.sourceName()).c_str());
+            }
+            if (snap.sourceDown)
+                std::printf("t=%2ds RECEIVER LOST: %s (retry in %.0f s)\n", second, snap.sourceStatus.c_str(),
+                            std::ceil(snap.retryIn));
             std::printf("t=%2ds level %6.1f dBFS noise %6.1f  rate %.3f MS/s  dsp %3.0f%%  audio %3.0f ms gaps %u  drops %u%s%s",
                         second, snap.channelDbfs, snap.noiseDbfs, snap.sampleRateMeasured / 1e6, snap.dspLoad * 100,
                         snap.audioQueued * 1000, snap.audioUnderruns, snap.samplesDropped, snap.stereoPilot ? "  STEREO" : "",

@@ -441,8 +441,14 @@ private:
 // stream, converted to the u8 samples every other source gives.
 class SdrConnectSource : public Source {
 public:
+    // Reopened by the Radio like every receiver (every 5 s, Radio::watchLoop);
+    // the client's own reconnection is off so there is one mechanism, one
+    // interval, one status line for all of them.
     explicit SdrConnectSource(const std::string& address) : address_(address), rate_(2048000), center_(100e6) {
-        client_.setAutoReconnect(true);
+        client_.setAutoReconnect(false);
+    }
+    std::string lastError() const {
+        return client_.isConnected() ? std::string() : "lost the connection to SDRconnect at " + printable(address_, false, 80);
     }
     ~SdrConnectSource() { stop(); }
     bool start(std::string& error) {
@@ -575,6 +581,7 @@ private:
 
 class FileSource : public PacedSource {
 public:
+    bool reconnectable() const { return false; }
     FileSource(const std::string& path, double rate, double center)
         : PacedSource(rate, center), path_(path), file_(0), usable_(0), pos_(0) {}
     ~FileSource() {
@@ -831,6 +838,7 @@ void addDecoderStations(dsp::DemoSource& demo) {
 
 class DemoSourceImpl : public PacedSource {
 public:
+    bool reconnectable() const { return false; }
     DemoSourceImpl(double rate, double center) : PacedSource(rate, center), demo_(rate, center), stickHz_(center), dabPhase_(0) {}
     ~DemoSourceImpl() { stopThread(); }
     std::string deviceId() const { return "demo"; }

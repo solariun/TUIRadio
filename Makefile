@@ -125,6 +125,12 @@ bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# The receiver-link test runs the Radio against a simulated stick: it links
+# the app too.
+bin/test_reconnect: build/tests/test_reconnect.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 # The driver tests drive the RTL-SDR and HackRF drivers against simulated
 # hardware.
 bin/test_rtlsdr: build/tests/test_rtlsdr.o $(LIB_RTLSDR) $(LIB_USB)
