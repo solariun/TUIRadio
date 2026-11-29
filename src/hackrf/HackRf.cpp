@@ -44,10 +44,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <exception>
 #include <atomic>
+#include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace hackrf {
@@ -129,25 +131,43 @@ struct HackRf::Impl {
     bool amp, antenna;
     bool streaming;
     // The software gain control (the board has none): on with setAutoGain().
+    // It decides on the USB thread (agcBlock) and writes the registers on a
+    // thread of its own (agcLoop), so the stream never waits for a request.
     std::atomic<bool> agc;
-    int agcGain;              // its current total (LNA + VGA), dB
-    double agcEnergy;         // the samples' energy since the last decision
+    std::atomic<bool> agcReset;  // setAutoGain(): the USB thread clears its sums
+    std::atomic<int> agcGain;    // the total last decided (LNA + VGA), dB
+    double agcEnergy;            // the samples' energy since the last decision (USB thread only)
     std::uint64_t agcCount, agcClipped, agcBytes;
+    std::mutex agcWake;          // guards agcPending / agcQuit for agcCv
+    std::condition_variable agcCv;
+    bool agcPending, agcQuit;
+    int agcWanted;
+    std::thread agcThread;
 
     Impl()
-        : boardId(-1), rate(0), frequency(0), ppm(0), filter(0), lna(16), vga(20), amp(false), antenna(false),
-          streaming(false), agc(false), agcGain(kAgcStart), agcEnergy(0), agcCount(0), agcClipped(0), agcBytes(0) {}
+        : boardId(-1), rate(0), frequency(0), ppm(0), filter(0), lna(kDefaultLna), vga(kDefaultVga), amp(false),
+          antenna(false), streaming(false), agc(false), agcReset(false), agcGain(kAgcStart), agcEnergy(0), agcCount(0),
+          agcClipped(0), agcBytes(0), agcPending(false), agcQuit(false), agcWanted(0) {}
 
-    static const int kAgcStart = 40;     // dB, where the control starts
-    static const int kAgcMax = 102;      // LNA + VGA, the RF amplifier left off (it overloads easily)
+    ~Impl() { stopAgcThread(); }
+
+    static const int kDefaultLna = 16;   // dB, at open (SDR++'s defaults)
+    static const int kDefaultVga = 24;
+    static const int kAgcStart = kDefaultLna + kDefaultVga;  // dB, where the control starts
+    static const int kAgcMax = kMaxLnaGain + kMaxVgaGain;    // the RF amplifier left off (it overloads easily)
+    static const int kLnaStep = 8;
 
     // Runs on the USB thread for every block: measures every 8th sample;
     // every 0.2 s of samples, decides.  Target: the RMS between -26 and
     // -12 dBFS with almost nothing at the rails; a clipping or loud signal
-    // backs off 6 dB at once, a quiet one rises 4 dB.  The registers are
-    // written only if no control call holds the lock (never waits).
+    // backs off 6 dB at once, a quiet one rises 4 dB.  The decision goes
+    // to agcLoop (never a USB request here, never a wait on a request).
     void agcBlock(const std::int8_t* iq, std::size_t n) {
         if (!agc.load()) return;
+        if (agcReset.exchange(false)) {
+            agcEnergy = 0;
+            agcCount = agcClipped = agcBytes = 0;
+        }
         for (std::size_t i = 0; i < n; i += 8) {
             const int v = iq[i];
             agcEnergy += v * v;
@@ -160,24 +180,72 @@ struct HackRf::Impl {
         const double clipped = static_cast<double>(agcClipped) / agcCount;
         agcEnergy = 0;
         agcCount = agcClipped = agcBytes = 0;
-        int next = agcGain;
+        int next = agcGain.load();
         if (clipped > 0.002 || rms > -12) next -= 6;
         else if (rms < -26) next += 4;
         next = next < 0 ? 0 : next > kAgcMax ? kAgcMax : next;
-        if (next == agcGain) return;
-        std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
-        if (!lock.owns_lock() || !agc.load()) return;
-        applyAgc(next);
+        if (next == agcGain.load()) return;
+        agcGain = next;
+        {
+            std::lock_guard<std::mutex> wake(agcWake);  // (held for two stores: never waits on USB)
+            agcWanted = next;
+            agcPending = true;
+        }
+        agcCv.notify_one();
+    }
+    // The control's writer thread: sleeps until a decision or stop().
+    void agcLoop() {
+        for (;;) {
+            int total = 0;
+            {
+                std::unique_lock<std::mutex> wake(agcWake);
+                agcCv.wait(wake, [this]() { return agcPending || agcQuit; });
+                if (agcQuit) return;
+                agcPending = false;
+                total = agcWanted;
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            if (agc.load()) applyAgc(total);
+        }
+    }
+    void startAgcThread() {
+        stopAgcThread();
+        agcQuit = false;
+        agcPending = false;
+        agcThread = std::thread(&Impl::agcLoop, this);
+    }
+    void stopAgcThread() {
+        if (!agcThread.joinable()) return;
+        {
+            std::lock_guard<std::mutex> wake(agcWake);
+            agcQuit = true;
+        }
+        agcCv.notify_one();
+        agcThread.join();
+    }
+    // A total over LNA and VGA with as few writes as possible: the LNA
+    // stays while the VGA can make up the rest (one request per step);
+    // past that, the nearest LNA step that brings the VGA back in range.
+    // The stage that goes down is written first, so the gain never passes
+    // above either end on its way.  The amplifier is not touched.
+    static void agcSplit(int total, int currentLna, int& l, int& v) {
+        const int lowest = std::max(0, total - kMaxVgaGain);
+        const int lnaLow = (lowest + kLnaStep - 1) / kLnaStep * kLnaStep;
+        const int lnaHigh = std::min(kMaxLnaGain, total) / kLnaStep * kLnaStep;
+        l = currentLna < lnaLow ? lnaLow : currentLna > lnaHigh ? lnaHigh : currentLna;
+        v = total - l;
     }
     void applyAgc(int total) {
         int l = 0, v = 0;
-        bool a = false;
-        HackRf::splitGain(total, l, v, a);
+        agcSplit(total, lna, l, v);
         try {
-            setAmp(false);
-            setLna(l);
-            setVga(v);
-            agcGain = total;
+            if (l < lna) {
+                setLna(l);
+                if (v != vga) setVga(v);
+            } else {
+                if (v != vga) setVga(v);
+                if (l != lna) setLna(l);
+            }
         } catch (const std::exception&) {
             // (Unplugged: the stream stops by itself.)
         }
@@ -199,13 +267,15 @@ struct HackRf::Impl {
         out(kAntennaEnable, on ? 1 : 0, 0, 0, 0);
         antenna = on;
     }
-    // Everything the radio needs, again: the firmware powers the RF path
-    // down while the transceiver is off and sets it up afresh when it
-    // starts receiving, so libhackrf's hackrf_transfer tunes (and sets
-    // amplifier and antenna power) after hackrf_start_rx.  Done the same
-    // way here, right after switching to receive.
-    void applyAll() {
-        applyRate();
+    // The RF path again: the firmware powers it down while the transceiver
+    // is off and sets it up afresh when it starts receiving, so libhackrf's
+    // hackrf_transfer tunes (and sets gains, amplifier and antenna power)
+    // after hackrf_start_rx.  Done the same way here, right after switching
+    // to receive.  Never the sample rate or the baseband filter: sent at
+    // that moment they left the board streaming ~12.5 MS/s whatever rate
+    // was asked (E61, measured on a HackRF One, firmware 2024.02.1); they
+    // were set before the switch and the firmware keeps them.
+    void applyAfterReceive() {
         applyFrequency();
         setAmp(amp);
         setAntenna(antenna);
@@ -261,8 +331,11 @@ struct HackRf::Impl {
 //  Public API
 // ---------------------------------------------------------------------------
 
+const int HackRf::Impl::kDefaultLna;
+const int HackRf::Impl::kDefaultVga;
 const int HackRf::Impl::kAgcStart;
 const int HackRf::Impl::kAgcMax;
+const int HackRf::Impl::kLnaStep;
 
 HackRf::HackRf() : impl_(new Impl) {}
 
@@ -317,8 +390,8 @@ bool HackRf::open(std::unique_ptr<usb::Device> device, const usb::DeviceInfo&) {
         impl_->out(kSetTransceiverMode, kModeOff, 0, 0, 0);
         impl_->setAmp(false);
         impl_->setAntenna(false);
-        impl_->setLna(16);
-        impl_->setVga(20);
+        impl_->setLna(Impl::kDefaultLna);
+        impl_->setVga(Impl::kDefaultVga);
     } catch (const std::exception& e) {
         error_ = e.what();
         impl_->device.reset();
@@ -465,9 +538,15 @@ bool HackRf::setAutoGain() {
         return false;
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->agcEnergy = 0;
-    impl_->agcCount = impl_->agcClipped = impl_->agcBytes = 0;
+    try {
+        if (impl_->amp) impl_->setAmp(false);
+    } catch (const std::exception& e) {
+        error_ = e.what();
+        return false;
+    }
     impl_->applyAgc(Impl::kAgcStart);
+    impl_->agcGain = Impl::kAgcStart;
+    impl_->agcReset = true;
     impl_->agc = true;
     return true;
 }
@@ -475,7 +554,27 @@ bool HackRf::setAutoGain() {
 bool HackRf::autoGain() const { return impl_->agc.load(); }
 
 int HackRf::currentGain() const {
-    return impl_->agc.load() ? impl_->agcGain : impl_->lna + impl_->vga + (impl_->amp ? kAmpGain : 0);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->lna + impl_->vga + (impl_->amp ? kAmpGain : 0);
+}
+
+int HackRf::lnaGain() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->lna;
+}
+
+int HackRf::vgaGain() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->vga;
+}
+
+bool HackRf::amp() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->amp;
+}
+
+std::vector<std::uint32_t> HackRf::basebandFilters() {
+    return std::vector<std::uint32_t>(kFilters, kFilters + sizeof kFilters / sizeof kFilters[0]);
 }
 
 std::vector<double> HackRf::gains() const {
@@ -499,7 +598,7 @@ bool HackRf::start(SampleCallback callback, std::size_t bufferBytes, int transfe
     std::lock_guard<std::mutex> lock(impl_->mutex);
     try {
         impl_->out(kSetTransceiverMode, kModeReceive, 0, 0, 0);
-        impl_->applyAll();
+        impl_->applyAfterReceive();
     } catch (const std::exception& e) {
         error_ = e.what();
         return false;
@@ -519,12 +618,14 @@ bool HackRf::start(SampleCallback callback, std::size_t bufferBytes, int transfe
         return false;
     }
     impl_->streaming = true;
+    impl_->startAgcThread();
     return true;
 }
 
 void HackRf::stop() {
     if (!impl_->device || !impl_->streaming) return;
     impl_->device->stopStream();  // (not under the mutex: the stream thread never takes it)
+    impl_->stopAgcThread();       // (nor this: its writer takes it)
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->streaming = false;
     try {

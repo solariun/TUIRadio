@@ -1,0 +1,242 @@
+// ============================================================================
+//  TUIRadio - a terminal software-defined radio receiver, in C++11.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+// ----------------------------------------------------------------------------
+//  File:   tests/test_files.cpp
+//  Layer:  Tests
+//
+//  What this file does
+//  -------------------
+//  The files other programs write (D36-D38): app::Json (valid and hostile
+//  text), SDR++'s bookmark JSON in and out of the Store's lists, the Store's
+//  [lists] / five-field [memories] (and old files), and the band plans (the
+//  21 built in, a user's plan replacing one, hostile plans).
+// ============================================================================
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "app/BandPlan.h"
+#include "app/Bookmarks.h"
+#include "app/Json.h"
+#include "app/Store.h"
+
+namespace {
+
+int g_pass = 0, g_fail = 0;
+
+void check(bool ok, const std::string& what) {
+    if (ok) {
+        ++g_pass;
+    } else {
+        ++g_fail;
+        std::printf("FAIL  %s\n", what.c_str());
+    }
+}
+
+bool parses(const std::string& text) {
+    app::Json j;
+    std::string e;
+    return app::Json::parse(text, j, e);
+}
+
+void testJson() {
+    app::Json j;
+    std::string e;
+    check(app::Json::parse("{\"a\": [1, 2.5e3, -0.5, true, false, null, \"x\\u00e9\\ud83d\\ude00\\n\"]}", j, e) &&
+              j["a"].size() == 7 && j["a"][1].num() == 2500 && j["a"][2].num() == -0.5 && j["a"][3].flag() &&
+              j["a"][5].isNull() && j["a"][6].text() == "x\xC3\xA9\xF0\x9F\x98\x80\n",
+          "json: values, escapes, a surrogate pair to UTF-8");
+    check(j["missing"].isNull() && j["a"][99].isNull() && j["a"]["key"].isNull() && j["a"].text().empty(),
+          "json: missing keys and indices are Null (never a crash)");
+    const char* bad[] = {"",           "{",          "[1,]",           "{\"a\":1,}",   "// c\n1",  "NaN",
+                         "1e999",      "01",         "1.",             "\"\\ud800\"", "\"\\udc00\"", "\"a\nb\"",
+                         "\"\\x\"",    "[1] 2",      "\"\xC0\xAF\"",   "\"\xED\xA0\x80\"", "{\"a\" 1}", "tru",
+                         "\"\xF4\x90\x80\x80\""};
+    bool allRefused = true;
+    for (std::size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        if (parses(bad[i])) {
+            allRefused = false;
+            std::printf("      accepted: %s\n", bad[i]);
+        }
+    check(allRefused, "json: trailing commas, comments, NaN, overflow, lone surrogates, bad UTF-8, junk after: refused");
+    check(!parses(std::string(100000, '[') + std::string(100000, ']')), "json: 100 000 levels refused (no stack overflow)");
+    check(parses(std::string(64, '[') + std::string(64, ']')), "json: 64 levels accepted");
+    std::string many = "[";
+    for (int i = 0; i < 250000; ++i) many += i ? ",0" : "0";
+    many += "]";
+    check(!parses(many), "json: more than 200 000 values refused");
+    check(!parses("\"" + std::string(70000, 'a') + "\""), "json: a string over 64 kB refused");
+    check(!parses(std::string(5 * 1024 * 1024, ' ') + "1"), "json: more than 4 MB refused");
+    app::Json o = app::Json::object();
+    o.set("q\"\\\n\x01", app::Json::number(1.5));
+    o.set("list", app::Json::array());
+    app::Json back;
+    check(app::Json::parse(o.dump(), back, e) && back["q\"\\\n\x01"].num() == 1.5 && back["list"].isArray(),
+          "json: what dump() writes parses back (escapes included)");
+}
+
+void testStoreLists() {
+    app::Store s;
+    std::string e;
+    s.loadText("[memories]\nOld|94000000|WFM|0\n", e);
+    check(s.memories.size() == 1 && s.memories[0].list == "General" && s.lists.size() == 1 && s.lists[0].name == "General",
+          "store: an old four-field memory loads into General");
+    s.loadText("[lists]\nShortwave|0\n[memories]\nRadio Brasil|6140050|AM|2946|Shortwave\n", e);
+    app::MemoryList* sw = s.findList("Shortwave");
+    check(sw && !sw->shown && s.memoriesIn("Shortwave").size() == 1, "store: [lists] and the list field read");
+    app::Store again;
+    again.loadText(s.saveText(), e);
+    check(again.findList("Shortwave") && !again.findList("Shortwave")->shown && again.memoriesIn("Shortwave").size() == 1 &&
+              again.memoriesIn("General").size() == 1,
+          "store: lists survive save and load");
+    app::Memory dup = {"Old", 95000000, dsp::Mode::NFM, 0, "Shortwave"};
+    again.addMemory(dup);
+    check(again.memoriesIn("General").size() == 1 && again.memoriesIn("Shortwave").size() == 2,
+          "store: the same name in another list is another bookmark");
+    check(again.renameList("Shortwave", "SW") && again.memoriesIn("SW").size() == 2 && !again.findList("Shortwave"),
+          "store: renaming a list moves its bookmarks");
+    check(!again.renameList("SW", "General") && !again.renameList("SW", "#"), "store: a taken or empty name refused");
+    check(again.removeList("SW") && again.memoriesIn("SW").empty() && again.memories.size() == 1, "store: removing a list removes its bookmarks");
+    check(!again.removeList("General"), "store: the last list stays");
+    app::Store hostile;
+    std::string lines = "[lists]\n";
+    for (int i = 0; i < 400; ++i) lines += "L" + std::to_string(i) + "|1\n";
+    lines += "[lists]\n[x|1\n|1\n";
+    hostile.loadText(lines, e);
+    check(hostile.lists.size() == app::kMaxLists, "store: at most 256 lists");
+}
+
+const char* const kSdrppConfig =
+    "{\"bookmarkDisplayMode\": 1, \"lists\": {\"General\": {\"bookmarks\": {\"Radio Brasil\": {\"bandwidth\": "
+    "2946.284594729876, \"frequency\": 6140050.0, \"mode\": 2}}, \"showOnWaterfall\": true}, \"Hidden\": "
+    "{\"bookmarks\": {}, \"showOnWaterfall\": false}}, \"selectedList\": \"General\"}";
+
+void testBookmarks() {
+    app::Store s;
+    std::string e;
+    s.loadText("", e);
+    app::ImportResult r;
+    check(app::importBookmarks(kSdrppConfig, "General", s, r, e) && r.added == 1 && r.lists == 2,
+          "bookmarks: SDR++'s frequency_manager_config.json imported (Gustavo's format)");
+    const std::vector<std::size_t> g = s.memoriesIn("General");
+    check(g.size() == 1 && s.memories[g[0]].name == "Radio Brasil" && s.memories[g[0]].hz == 6140050 &&
+              s.memories[g[0]].mode == dsp::Mode::AM && std::fabs(s.memories[g[0]].bandwidth - 2946.28) < 0.01,
+          "bookmarks: name, frequency, mode 2 = AM, bandwidth");
+    check(s.findList("Hidden") && !s.findList("Hidden")->shown, "bookmarks: showOnWaterfall false = not shown");
+    const std::string out = app::exportBookmarks(s, "General");
+    app::Store t;
+    t.loadText("", e);
+    check(app::importBookmarks(out, "Copy", t, r, e) && t.memoriesIn("Copy").size() == 1 &&
+              t.memories[t.memoriesIn("Copy")[0]].hz == 6140050,
+          "bookmarks: an export imports back into another list");
+    app::Json j;
+    check(app::Json::parse(out, j, e) && j["bookmarks"]["Radio Brasil"]["mode"].num() == 2,
+          "bookmarks: the export is SDR++'s list format");
+    bool modes = true;
+    const dsp::Mode all[] = {dsp::Mode::NFM, dsp::Mode::WFM, dsp::Mode::AM, dsp::Mode::DSB,
+                             dsp::Mode::USB, dsp::Mode::CW,  dsp::Mode::LSB, dsp::Mode::RAW};
+    for (int i = 0; i < 8; ++i) {
+        dsp::Mode m;
+        modes = modes && app::sdrppMode(all[i]) == i && app::fromSdrppMode(i, m) && m == all[i];
+    }
+    check(modes && app::sdrppMode(dsp::Mode::SAM) == 2, "bookmarks: SDR++'s mode numbers both ways (SAM -> AM)");
+    app::Store h;
+    h.loadText("", e);
+    const char* hostile =
+        "{\"bookmarks\": {\"nan\": {\"frequency\": \"x\"}, \"neg\": {\"frequency\": -5}, \"huge\": {\"frequency\": 1e30},"
+        " \"\\u001b[31mred\": {\"frequency\": 7000000, \"mode\": 99, \"bandwidth\": 1e12},"
+        " \"#start\": {\"frequency\": 7100000, \"mode\": 2.5}}}";
+    check(app::importBookmarks(hostile, "General", h, r, e) && r.added == 2 && r.skipped == 3,
+          "bookmarks: no frequency, negative, 1e30: skipped");
+    bool clean = true;
+    for (std::size_t i = 0; i < h.memories.size(); ++i) {
+        const std::string& n = h.memories[i].name;
+        clean = clean && n.find('\x1b') == std::string::npos && !n.empty() && n[0] != '#' &&
+                h.memories[i].mode == dsp::Mode::AM && h.memories[i].bandwidth == 0;
+    }
+    check(clean, "bookmarks: names cleaned (no ESC, no leading #), unknown modes AM, absurd bandwidth = default");
+    {
+        // 90 000 bookmarks (a hostile file; more is refused by the JSON reader): bounded time, the Store's cap kept.
+        std::string big = "{\"bookmarks\": {";
+        for (int i = 0; i < 90000; ++i) big += (i ? ",\"b" : "\"b") + std::to_string(i) + "\": {\"frequency\": 7000000}";
+        big += "}}";
+        app::Store full;
+        full.loadText("", e);
+        const std::clock_t t0 = std::clock();
+        const bool ok = app::importBookmarks(big, "General", full, r, e);
+        const double secs = static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC;
+        check(ok && full.memories.size() == app::kMaxMemories && r.added == 10000 && r.skipped == 80000 && secs < 5.0,
+              "bookmarks: 90 000 in a file: 10 000 kept, the rest skipped, in " + std::to_string(secs) + " s");
+    }
+    check(!app::importBookmarks("[1,2]", "General", h, r, e) && !e.empty() &&
+              !app::importBookmarks("{\"other\": 1}", "General", h, r, e),
+          "bookmarks: JSON that is not a bookmark file refused");
+}
+
+void testBandPlans() {
+    std::vector<std::string> problems;
+    char dir[] = "/tmp/tuiradio-plans-XXXXXX";
+    if (!mkdtemp(dir)) return;
+    std::vector<app::BandPlan> plans = app::loadBandPlans(&problems, dir);
+    check(plans.size() == 21 && problems.empty(), "band plans: the 21 built-in plans read without a problem");
+    const app::BandPlan* nl = app::findPlan(plans, "Netherlands");
+    check(nl && nl->country == "Netherlands" && nl->countryCode == "NL" && nl->author == "Davide Rovelli" &&
+              nl->bands.size() == 324,
+          "band plans: Netherlands, its country, author and 324 of its 326 bands (two end below their start)");
+    const app::BandPlan* gen = app::findPlan(plans, "General");
+    bool fourty = false;
+    for (std::size_t i = 0; gen && i < gen->bands.size(); ++i)
+        fourty = fourty || (gen->bands[i].start <= 7.1e6 && gen->bands[i].end >= 7.1e6 &&
+                            app::bandKind(gen->bands[i].type) == "amateur");
+    check(fourty, "band plans: General has an amateur band at 7.1 MHz");
+    check(app::bandKind("amateur1") == "amateur" && app::bandKind("Broadcast") == "broadcast" &&
+              app::bandKind("LTE.FDD.downlink").empty() && app::bandKind("").empty(),
+          "band plans: colour families by the type's leading letters");
+    {
+        std::ofstream f((std::string(dir) + "/mine.json").c_str());
+        f << "{\"name\": \"General\", \"country_name\": \"Mine\", \"bands\": [{\"name\": \"\\u001b]0;x\", \"type\": "
+             "\"amateur\", \"start\": 1, \"end\": 2}, {\"name\": \"bad\", \"start\": 5, \"end\": 1}, {\"name\": \"inf\", "
+             "\"start\": 0, \"end\": 1e300}]}";
+    }
+    {
+        std::ofstream f((std::string(dir) + "/broken.json").c_str());
+        f << "{\"name\": ";
+    }
+    problems.clear();
+    plans = app::loadBandPlans(&problems, dir);
+    gen = app::findPlan(plans, "General");
+    check(plans.size() == 21 && gen && gen->country == "Mine" && gen->bands.size() == 1,
+          "band plans: a user's plan replaces the built-in one of the same name; bad bands dropped");
+    check(gen && gen->bands[0].name.find('\x1b') == std::string::npos, "band plans: names cleaned");
+    check(problems.size() == 1 && problems[0].find("broken.json") == 0, "band plans: a broken file is reported, not fatal");
+    for (int i = 0; i < 70; ++i) {
+        std::ofstream f((std::string(dir) + "/many" + std::to_string(100 + i) + ".json").c_str());
+        f << "{\"name\": \"P" << i << "\", \"bands\": []}";
+    }
+    problems.clear();
+    plans = app::loadBandPlans(&problems, dir);
+    check(plans.size() == app::kMaxPlans && !problems.empty(), "band plans: at most 64 plans, the extra files reported");
+    for (int i = 0; i < 70; ++i) std::remove((std::string(dir) + "/many" + std::to_string(100 + i) + ".json").c_str());
+    std::remove((std::string(dir) + "/mine.json").c_str());
+    std::remove((std::string(dir) + "/broken.json").c_str());
+    ::rmdir(dir);
+}
+
+}  // namespace
+
+int main() {
+    testJson();
+    testStoreLists();
+    testBookmarks();
+    testBandPlans();
+    std::printf("%d checks, %d failed\n", g_pass + g_fail, g_fail);
+    return g_fail ? 1 : 0;
+}

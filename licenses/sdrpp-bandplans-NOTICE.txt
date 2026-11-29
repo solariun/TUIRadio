@@ -1,0 +1,16 @@
+SDR++ band plans (bandplans/*.json)
+====================================
+
+The 21 files in bandplans/ are the band plans that ship with SDR++
+(https://github.com/AlexandreRouma/SDRPlusPlus, root/res/bandplans/),
+copied unchanged from SDR++'s resources.  SDR++ is Copyright Alexandre
+Rouma (Ryzerth) and its contributors and is licensed under the GNU General
+Public License, version 3 (or later) -- the same licence as TUIRadio.
+
+Each file names its own author in "author_name" and "author_url"
+(e.g. Netherlands: Davide Rovelli; General: Ryzerth); TUIRadio shows them
+in the Settings panel's Band Plan section.
+
+TUIRadio builds them into the program (tools/embed.cpp) and reads them with
+app::Json (src/app/Json.h).  A plan of the same name in the user's
+<config>/bandplans/ folder replaces the built-in one.

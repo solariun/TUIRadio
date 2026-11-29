@@ -81,7 +81,12 @@ RadioSettings::RadioSettings()
       invertIq(false),
       rds(true),
       audioHighPass(false),
-      audioLowPass(true) {}
+      audioLowPass(true),
+      stageLna(16),
+      stageVga(24),
+      stageAmp(false),
+      stageAutoGain(false),
+      basebandFilterHz(0) {}
 
 namespace {
 
@@ -218,12 +223,25 @@ bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
 // ------------------------------------------------------------ receiver link --
 
 void Radio::applySourceSettings() {
-    source_->setGain(settings_.gainDb);
+    if (!source_->hasGainStages()) source_->setGain(settings_.gainDb);
     if (settings_.ppm != 0) source_->setPpm(settings_.ppm);
     if (settings_.biasTee) source_->setBiasTee(true);
     if (settings_.directSampling) source_->setDirectSampling(settings_.directSampling);
     if (!settings_.offsetTuning) source_->setOffsetTuning(false);
     if (settings_.rtlAgc) source_->setRtlAgc(true);
+    applyStages();
+}
+
+// A receiver with gain stages takes its own gain (D35), not gainDb.
+void Radio::applyStages() {
+    if (!source_->hasGainStages()) return;
+    if (settings_.stageAutoGain) {
+        source_->setGain(-1);
+    } else {
+        const GainStages g = {settings_.stageLna, settings_.stageVga, settings_.stageAmp, 0};
+        source_->setGainStages(g);
+    }
+    if (settings_.basebandFilterHz > 0) source_->setBasebandFilter(settings_.basebandFilterHz);
 }
 
 bool Radio::reopenSource(std::string& error) {
@@ -429,8 +447,76 @@ RADIO_SETTER(setMuted, bool, muted)
 
 void Radio::setGain(double dB) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (source_->hasGainStages()) {
+        // One figure (the control bar, G / g) split over the stages.
+        settings_.stageAutoGain = dB < 0;
+        source_->setGain(dB);
+        if (dB >= 0) {
+            const GainStages g = source_->gainStages();
+            settings_.stageLna = g.lna;
+            settings_.stageVga = g.vga;
+            settings_.stageAmp = g.amp;
+        }
+        return;
+    }
     settings_.gainDb = dB;
     source_->setGain(dB);
+}
+
+bool Radio::hasGainStages() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return source_->hasGainStages();
+}
+
+void Radio::setGainStages(const GainStages& g) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.stageLna = g.lna;
+    settings_.stageVga = g.vga;
+    settings_.stageAmp = g.amp;
+    settings_.stageAutoGain = false;
+    source_->setGainStages(g);
+}
+
+GainStages Radio::gainStages() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return source_->gainStages();
+}
+
+GainStageLimits Radio::gainStageLimits() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return source_->gainStageLimits();
+}
+
+void Radio::setStageAutoGain(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.stageAutoGain = on;
+    if (on) {
+        source_->setGain(-1);
+    } else {
+        // Back to manual where the control left the board (no jump).
+        const GainStages g = source_->gainStages();
+        settings_.stageLna = g.lna;
+        settings_.stageVga = g.vga;
+        settings_.stageAmp = g.amp;
+        source_->setGainStages(g);
+    }
+}
+
+void Radio::setBasebandFilter(double hz) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.basebandFilterHz = hz > 0 ? hz : 0;
+    source_->setBasebandFilter(settings_.basebandFilterHz);
+}
+
+std::vector<double> Radio::basebandFilters() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return source_->basebandFilters();
+}
+
+double Radio::currentGainDb() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!source_->hasGainStages()) return settings_.gainDb;
+    return settings_.stageAutoGain ? -1 : source_->gainStages().total();
 }
 
 void Radio::setPpm(double ppm) {

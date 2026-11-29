@@ -16,10 +16,13 @@
 //  Request numbers here are written out on purpose (not taken from the
 //  driver): the test is the second, independent copy of the protocol.
 // ============================================================================
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "hackrf/HackRf.h"
@@ -48,18 +51,21 @@ struct Log {
     bool refuseGain;
     bool streaming;
     usb::BulkCallback stream;  // the driver's sample callback, to feed samples
+    std::vector<std::pair<int, int> > order;  // (request, value) in the order sent
     Log() : refuseGain(false), streaming(false) {}
 };
 
 class FakeBoard : public usb::Device {
 public:
     explicit FakeBoard(Log& log)
-        : last(log.last), count(log.count), refuseGain(log.refuseGain), streaming(log.streaming), stream(log.stream) {}
+        : last(log.last), count(log.count), refuseGain(log.refuseGain), streaming(log.streaming), stream(log.stream),
+          order(log.order) {}
     std::map<int, Sent>& last;
     std::map<int, int>& count;
     bool& refuseGain;
     bool& streaming;
     usb::BulkCallback& stream;
+    std::vector<std::pair<int, int> >& order;
 
     int control(std::uint8_t type, std::uint8_t request, std::uint16_t value, std::uint16_t index, std::uint8_t* data,
                 std::uint16_t length, unsigned) {
@@ -67,6 +73,7 @@ public:
         if ((type & 0x80) == 0 && length) s.data.assign(data, data + length);
         last[request] = s;
         ++count[request];
+        order.push_back(std::make_pair(static_cast<int>(request), static_cast<int>(value)));
         if (type & 0x80) {
             switch (request) {
                 case 14: data[0] = 2; return 1;  // HackRF One
@@ -94,6 +101,17 @@ public:
     void stopStream() { streaming = false; }
     std::string lastError() const { return "fake"; }
 };
+
+// Waits (up to timeoutMs) for a condition the driver's gain thread makes true.
+template <class F>
+bool waitFor(F ok, int timeoutMs = 2000) {
+    const int kSliceMs = 1;
+    for (int t = 0; t < timeoutMs; t += kSliceMs) {
+        if (ok()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kSliceMs));
+    }
+    return ok();
+}
 
 std::uint32_t le32(const std::vector<std::uint8_t>& d, std::size_t at) {
     return d.size() < at + 4 ? 0 : d[at] | (d[at + 1] << 8) | (d[at + 2] << 16) | (std::uint32_t(d[at + 3]) << 24);
@@ -131,7 +149,7 @@ int main() {
     check(rf.boardName() == "HackRF One" && rf.firmwareVersion() == "2024.02.1", "board id 2 and the firmware version read");
     check(rf.serialNumber() == "0b0a09080f0e0d0c1312111017161514", "serial number: the four words after the part id");
     check(board->last[1].value == 0, "open: transceiver off (request 1, value 0)");
-    check(board->last[19].index == 16 && board->last[20].index == 20, "open: LNA 16 dB, VGA 20 dB (requests 19, 20)");
+    check(board->last[19].index == 16 && board->last[20].index == 24, "open: LNA 16 dB, VGA 24 dB (requests 19, 20; SDR++'s defaults)");
     check(board->last[23].value == 0 && board->last[17].value == 0, "open: antenna power and amplifier off");
 
     check(rf.setSampleRate(2048000), "2.048 MS/s");
@@ -167,30 +185,65 @@ int main() {
     board->refuseGain = true;
     check(!rf.setGain(20) && !rf.error().empty(), "a gain the firmware refuses is an error");
     board->refuseGain = false;
-    check(rf.setAutoGain() && rf.autoGain() && rf.currentGain() == 40 && board->last[19].index == 40 &&
-              board->last[20].index == 0 && board->last[17].value == 0,
-          "automatic: the software control starts at 40 dB (LNA 40, VGA 0), amplifier off");
+    rf.setGain(30);  // LNA 24, VGA 6
+    check(rf.setAutoGain() && rf.autoGain() && rf.currentGain() == 40 && rf.lnaGain() == 24 && rf.vgaGain() == 16 &&
+              !rf.amp(),
+          "automatic: starts at 40 dB keeping the LNA where it was (LNA 24, VGA 16), amplifier off");
     check(rf.gains().size() == 59 && rf.gains().back() == 116, "gains: 0-116 dB in 2 dB steps");
     check(rf.setAntennaPower(true) && board->last[23].value == 1, "antenna power on (request 23)");
 
     check(rf.start([](const std::int8_t*, std::size_t) {}) && board->streaming && board->last[1].value == 1,
           "start: transceiver to receive, bulk endpoint 0x81");
     check(!rf.start([](const std::int8_t*, std::size_t) {}, 1000), "a buffer that is not a multiple of 512 refused");
-    // The software gain control, fed samples through the stream callback.
+    {
+        // E61: the sample clock must not be reprogrammed right after the
+        // switch to receive (the board then streamed ~12.5 MS/s whatever
+        // rate was asked; libhackrf's hackrf_transfer sends only frequency,
+        // gains, amplifier and antenna there).
+        rf.stop();
+        board->order.clear();
+        rf.start([](const std::int8_t*, std::size_t) {});
+        std::size_t rx = board->order.size();
+        for (std::size_t i = 0; i < board->order.size(); ++i)
+            if (board->order[i].first == 1 && board->order[i].second == 1) rx = i;
+        bool rateAfter = false, freqAfter = false, gainsAfter = false;
+        for (std::size_t i = rx; i < board->order.size(); ++i) {
+            rateAfter = rateAfter || board->order[i].first == 6 || board->order[i].first == 7;
+            freqAfter = freqAfter || board->order[i].first == 16;
+            gainsAfter = gainsAfter || board->order[i].first == 19;
+        }
+        check(rx < board->order.size() && !rateAfter, "start: no sample rate or filter request after receive is on");
+        check(freqAfter && gainsAfter, "start: frequency and gains sent again after receive is on (as hackrf_transfer)");
+    }
+    // The software gain control, fed samples through the stream callback:
+    // it decides on the stream's thread and writes from its own (E61).
     rf.setSampleRate(2048000);
-    rf.setAutoGain();
+    rf.setGain(30);  // LNA 24, VGA 6
+    rf.setAutoGain();  // 40 dB: LNA 24, VGA 16
     std::size_t delivered = 0;
     rf.start([&delivered](const std::int8_t*, std::size_t n) { delivered += n; });
     std::vector<std::uint8_t> loud(32768, 127), quiet(32768, 2);  // (bytes as the USB layer delivers them)
+    const int lnaWrites = board->count[19], vgaWrites = board->count[20];
     for (int i = 0; i < 26 && board->stream; ++i) board->stream(&loud[0], loud.size());  // ~0.4 s of samples
-    check(rf.currentGain() == 34 && board->last[19].index == 32 && board->last[20].index == 2,
-          "automatic: a clipping signal backs off 6 dB (40 -> 34: LNA 32, VGA 2)");
+    check(waitFor([&rf]() { return rf.currentGain() == 34; }) && rf.lnaGain() == 24 && rf.vgaGain() == 10,
+          "automatic: a clipping signal backs off 6 dB (40 -> 34) on the VGA alone (LNA 24, VGA 10)");
+    check(board->count[19] == lnaWrites && board->count[20] == vgaWrites + 1, "automatic: one step is one USB request");
     check(delivered == 26 * loud.size(), "automatic: every block still reaches the program's callback");
     for (int i = 0; i < 26 && board->stream; ++i) board->stream(&quiet[0], quiet.size());  // (flushes the last loud block)
+    waitFor([&rf]() { return rf.currentGain() == 38; });
     const int before = rf.currentGain();
     for (int k = 0; k < 2; ++k)
         for (int i = 0; i < 25 && board->stream; ++i) board->stream(&quiet[0], quiet.size());
-    check(rf.currentGain() == before + 8, "automatic: a quiet signal (-36 dBFS) rises 4 dB per decision");
+    check(waitFor([&rf, before]() { return rf.currentGain() == before + 8; }),
+          "automatic: a quiet signal (-36 dBFS) rises 4 dB per decision");
+    for (int i = 0; i < 2000 && board->stream && rf.vgaGain() < 62; ++i) {
+        board->stream(&quiet[0], quiet.size());
+        waitFor([]() { return false; }, 1);
+    }
+    for (int k = 0; k < 4; ++k)
+        for (int i = 0; i < 25 && board->stream; ++i) board->stream(&quiet[0], quiet.size());
+    check(waitFor([&rf]() { return rf.lnaGain() > 24; }) && rf.vgaGain() <= 62,
+          "automatic: past the VGA's top the LNA moves up a step and the VGA comes back in range");
     rf.setGain(20);
     for (int i = 0; i < 26 && board->stream; ++i) board->stream(&loud[0], loud.size());
     check(!rf.autoGain() && rf.currentGain() == 20, "a manual gain stops the control (loud samples change nothing)");

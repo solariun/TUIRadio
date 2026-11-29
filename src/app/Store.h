@@ -51,7 +51,17 @@ struct Memory {
     double hz;
     dsp::Mode mode;
     double bandwidth;  // 0 = the mode's default
+    std::string list;  // the Frequency Manager's list ("" = kDefaultList, D36)
 };
+
+// A named list of memories (bookmarks); shown = drawn on the spectrum.
+struct MemoryList {
+    std::string name;
+    bool shown;
+};
+const char* const kDefaultList = "General";
+const std::size_t kMaxMemories = 10000;  // memories in all lists (more are dropped)
+const std::size_t kMaxLists = 256;
 
 struct Label {
     double hz;
@@ -95,10 +105,19 @@ public:
     std::map<std::string, std::string> values;
     std::map<std::string, double> bandMemory;  // band name -> last frequency
     std::vector<Memory> memories;              // in the order added
+    std::vector<MemoryList> lists;             // in the order made (at least kDefaultList after load)
     std::vector<Label> labels;                 // sorted by frequency
 
     // Memories and labels helpers.
-    void addMemory(const Memory& m);           // replaces one with the same name
+    void addMemory(const Memory& m);           // replaces one with the same name in the same list
+    // Lists (D36): a missing one is made (shown); renaming moves its
+    // memories (false if the new name is taken or empty); removing a list
+    // removes its memories (the last list is never removed).
+    MemoryList* findList(const std::string& name);
+    void ensureList(const std::string& name);
+    bool renameList(const std::string& from, const std::string& to);
+    bool removeList(const std::string& name);
+    std::vector<std::size_t> memoriesIn(const std::string& list) const;  // indices into memories
     void addLabel(double hz, const std::string& text);  // replaces one within 500 Hz
     bool removeLabelNear(double hz, double within);
 
@@ -113,6 +132,8 @@ public:
     // "clock.txt" (anything else, a path included, is refused).  Read: at
     // most 4 MB.  Written atomically, 0600.
     static bool readConfigFile(const std::string& name, std::string& content, std::string& error);
+    // Any file the user names (an import): a regular file of at most 4 MB.
+    static bool readFile(const std::string& path, std::string& content, std::string& error);
     static bool writeConfigFile(const std::string& name, const std::string& content, std::string& error);
 
     // --backup FILE: settings.ini and clock.txt as one text file (0600).

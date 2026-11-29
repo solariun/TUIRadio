@@ -25,10 +25,13 @@
 //  The board is a wideband receiver: 1 MHz to 6 GHz, 2 to 20 MS/s, signed
 //  8-bit I/Q.  Its gain is three stages: the RF amplifier (0 or 14 dB), the
 //  IF LNA (0-40 dB in 8 dB steps) and the baseband VGA (0-62 dB in 2 dB
-//  steps); setGain() spreads one figure over them.  The hardware has no
-//  automatic gain: setAutoGain() turns on the driver's own, which measures
-//  the samples as they stream and moves LNA and VGA (never the RF
-//  amplifier) to keep them near -20 dBFS, backing off at once on clipping.
+//  steps); setGain() spreads one figure over them.  Opened at LNA 16 dB,
+//  VGA 24 dB, amplifier off.  The hardware has no automatic gain:
+//  setAutoGain() turns on the driver's own, which measures the samples as
+//  they stream and moves the VGA (the LNA only when the VGA runs out, never
+//  the RF amplifier) to keep them near -20 dBFS, backing off at once on
+//  clipping; it decides on the USB thread and writes from a thread of its
+//  own, so the stream never waits for a USB request.
 //
 //  How it fits in
 //  --------------
@@ -113,6 +116,8 @@ public:
     // An explicit baseband filter (1.75-28 MHz, the nearest step below);
     // 0 = automatic (follows the sample rate).
     bool setBasebandFilter(std::uint32_t hz);
+    // The MAX2837's filter steps, Hz (1.75 ... 28 MHz).
+    static std::vector<std::uint32_t> basebandFilters();
 
     // ---- gain
     // The three stages directly (rounded down to their steps).
@@ -125,9 +130,12 @@ public:
     // The driver's software gain control (until a manual gain is set).
     bool setAutoGain();
     bool autoGain() const;
-    // The total gain now (LNA + VGA + amplifier), dB; under automatic gain,
-    // where the control has gone.
+    // The gain the board has now (LNA + VGA + amplifier), dB; under
+    // automatic gain, where the control has moved it.
     int currentGain() const;
+    int lnaGain() const;
+    int vgaGain() const;
+    bool amp() const;
     std::vector<double> gains() const;    // 0-116 dB in 2 dB steps
     // How setGain(dB) splits (for display and tests).
     static void splitGain(double dB, int& lna, int& vga, bool& amp);

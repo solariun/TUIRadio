@@ -216,6 +216,11 @@ void applyStore(const app::Store& st, app::Options& o) {
     o.radio.limiter = st.get("limiter", "1") == "1";
     o.radio.offsetTuning = st.get("offset_tuning", "1") == "1";
     o.radio.rtlAgc = st.get("rtl_agc", "0") == "1";
+    o.radio.stageLna = st.getInt("hackrf_lna", 0, 40, o.radio.stageLna);
+    o.radio.stageVga = st.getInt("hackrf_vga", 0, 62, o.radio.stageVga);
+    o.radio.stageAmp = st.get("hackrf_amp", "0") == "1";
+    o.radio.stageAutoGain = st.get("hackrf_auto_gain", "0") == "1";
+    o.radio.basebandFilterHz = st.getNumber("hackrf_filter", 0);
     o.radio.iqCorrection = st.get("iq_correction", "1") == "1";
     o.radio.invertIq = st.get("invert_iq", "0") == "1";
     o.radio.rds = st.get("rds", "1") == "1";
@@ -298,6 +303,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "tuiradio: %s\n", error.c_str());
         return 1;
     }
+    if (o.gainGiven && radio.hasGainStages()) radio.setGain(o.radio.gainDb);  // (split over LNA, VGA, amplifier)
     if (o.upconverter > 0) {
         radio.setUpconverter(o.upconverter);
         store.setNumber("upconverter", o.upconverter);

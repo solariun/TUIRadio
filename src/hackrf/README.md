@@ -11,7 +11,10 @@ system's USB (the same `src/usb` layer the RTL-SDR driver uses):
 It speaks the HackRF firmware's USB vendor requests as libhackrf sends them
 (GPL-2.0+); only the receive side is implemented. Like `hackrf_transfer`, it sets the
 frequency, gains, amplifier and antenna power again right after the board starts
-receiving (the firmware sets the RF path up afresh at that moment).
+receiving (the firmware sets the RF path up afresh at that moment) — but never the
+sample rate or the baseband filter: sent at that moment they left a HackRF One
+(firmware 2024.02.1) streaming about 12.5 MS/s whatever rate was asked. Opened at
+LNA 16 dB, VGA 24 dB, amplifier off.
 
 | | |
 |---|---|
@@ -52,9 +55,12 @@ rf.stop();
 
 Also: `setFrequencyCorrection(ppm)`, `setBasebandFilter(hz)` (0 = automatic),
 `setAntennaPower(bool)`, `setAutoGain()` (the hardware has no AGC: this turns on the
-driver's own, which measures the samples as they stream and moves LNA and VGA to keep
-them near -20 dBFS, backing off 6 dB at once on clipping; `autoGain()`, `currentGain()`
-show where it is; any manual gain stops it), `serialNumber()`, `splitGain()` (how `setGain` divides a figure),
+driver's own, which measures the samples as they stream and moves the VGA — the LNA
+only when the VGA runs out of range, never the amplifier — to keep them near -20 dBFS,
+backing off 6 dB at once on clipping; it decides on the USB thread and writes from a
+thread of its own, so the stream never waits for a USB request; `autoGain()`,
+`currentGain()`, `lnaGain()`, `vgaGain()`, `amp()` show where it is; any manual gain
+stops it), `basebandFilters()` (the filter steps), `serialNumber()`, `splitGain()` (how `setGain` divides a figure),
 and `open(std::unique_ptr<usb::Device>, info)` for a device opened some other way (your
 own USB layer, or a test double: `tests/test_hackrf.cpp`). Every call returns `false`
 with `error()` on failure; it never throws.

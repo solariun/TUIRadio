@@ -82,6 +82,13 @@ struct RadioSettings {
     bool rds;             // decode RDS in WFM (default on)
     bool audioHighPass;   // 300 Hz high-pass on the sound (default off)
     bool audioLowPass;    // WFM: 15 kHz audio low-pass (default on)
+    // A receiver with gain stages (a HackRF, D35): its own gain, never
+    // gainDb's (which stays the other receivers').
+    int stageLna;         // dB (default 16)
+    int stageVga;         // dB (default 24)
+    bool stageAmp;        // RF amplifier (default off)
+    bool stageAutoGain;   // the driver's software gain control (default off)
+    double basebandFilterHz;  // 0 = automatic (follows the rate)
 };
 
 // The sound being played, measured (the audio panel): what comes out of the
@@ -153,6 +160,17 @@ public:
     void setDirectSampling(int mode);     // 0 off, 1 I, 2 Q
     void setOffsetTuning(bool on);
     void setRtlAgc(bool on);
+    // Receivers with gain stages (a HackRF): the stages, the driver's gain
+    // control, the baseband filter (Hz, 0 = automatic).
+    bool hasGainStages() const;
+    void setGainStages(const GainStages& g);
+    GainStages gainStages() const;  // what the board has now (moved by its gain control)
+    GainStageLimits gainStageLimits() const;
+    void setStageAutoGain(bool on);
+    void setBasebandFilter(double hz);
+    std::vector<double> basebandFilters() const;
+    // The gain in effect, dB (< 0: automatic), for whichever receiver.
+    double currentGainDb() const;
     void setIqCorrection(bool on);
     void setInvertIq(bool on);
     void setRds(bool on);
@@ -296,6 +314,7 @@ private:
     void watchLoop();
     bool reopenSource(std::string& error);  // with mutex_ held
     void applySourceSettings();             // gain, ppm, bias-tee, direct sampling (mutex_ held)
+    void applyStages();                     // a HackRF's stages, gain control, filter (mutex_ held)
     std::thread watchThread_;
     std::atomic<double> lastBlockAt_;       // steady seconds of the last block
     bool sourceDown_;

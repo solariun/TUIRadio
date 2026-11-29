@@ -60,6 +60,18 @@ private:
     std::atomic<unsigned> dropped_;
 };
 
+// A receiver's separate gain stages (a HackRF: LNA, VGA, RF amplifier).
+struct GainStages {
+    int lna, vga;  // dB
+    bool amp;
+    int ampDb;     // what the amplifier adds when on (filled by the source)
+    int total() const { return lna + vga + (amp ? ampDb : 0); }
+};
+// Their ranges and steps (dB).
+struct GainStageLimits {
+    int maxLna, lnaStep, maxVga, vgaStep;
+};
+
 class Source {
 public:
     virtual ~Source() {}
@@ -82,6 +94,20 @@ public:
     // the RTL2832U's digital AGC.
     virtual bool setOffsetTuning(bool) { return false; }
     virtual bool setRtlAgc(bool) { return false; }
+    // HackRF only (false / empty elsewhere): the three gain stages set one
+    // by one, and the baseband filter (Hz, 0 = automatic) with its steps.
+    virtual bool hasGainStages() const { return false; }
+    virtual bool setGainStages(const GainStages&) { return false; }
+    virtual GainStages gainStages() const {
+        GainStages g = {0, 0, false, 0};
+        return g;
+    }
+    virtual GainStageLimits gainStageLimits() const {
+        GainStageLimits l = {0, 1, 0, 1};
+        return l;
+    }
+    virtual bool setBasebandFilter(double) { return false; }
+    virtual std::vector<double> basebandFilters() const { return std::vector<double>(); }
     virtual bool tunable() const { return true; }  // files: no
     // The highest frequency it tunes to (Hz): the R82xx's 1.766 GHz unless
     // the source knows better (an E4000 stick: 2.2 GHz).

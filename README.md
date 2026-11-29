@@ -125,7 +125,8 @@ Only a C++11 compiler and `make` are needed: no libraries.
 board, stream 2 s, report the rate); `make test` runs every test.
 `bin/tuiradio --list` shows every RTL-SDR stick and HackRF board; `--device N`
 or `--hackrf N` picks one (with no RTL-SDR stick plugged in, the first HackRF
-is used).
+is used). On a HackRF, `-g DB` is split over LNA, VGA and amplifier, and `-g auto`
+turns on the driver's software gain control.
 
 ### Linux: give your user the stick
 
@@ -164,12 +165,16 @@ side bar (click a section's title to fold it; **,** or *View ▾ > Settings* sho
 place of the spectrum in narrow windows):
 
 ![The Settings panel: Source and Radio sections](docs/img/settings.png)
+![The Frequency Manager and Band Plan sections](docs/img/frequency-manager.png)
+![The spectrum with the band plan strip and a bookmark](docs/img/bandplan.png)
 
 | Section | Options |
 |---|---|
-| **Source** | device (and *Refresh devices*), sample rate, direct sampling (off / I / Q), PPM correction, gain, tuner AGC, bias-T, **offset tuning** (E4000: moves the DC spike out of the band), **RTL AGC** (the RTL2832U's digital AGC), **IQ correction** (removes the DC offset), **Invert IQ** (puts a mirrored spectrum right), offset mode and MHz (SpyVerter, Ham It Up or a custom upconverter) |
+| **Source** | only what the current receiver has. Every receiver: device (and *Refresh devices*), sample rate, PPM correction, **IQ correction** (removes the DC offset), **Invert IQ** (puts a mirrored spectrum right), offset mode and MHz (SpyVerter, Ham It Up or a custom upconverter). **RTL-SDR:** direct sampling (off / I / Q), gain, tuner AGC, bias-T, **offset tuning** (E4000: moves the DC spike out of the band), **RTL AGC** (the RTL2832U's digital AGC). **HackRF:** **baseband filter** (Auto or 1.75–28 MHz), **LNA gain** (0–40 dB, steps of 8), **VGA gain** (0–62 dB, steps of 2), **Amp** (+14 dB), **Auto gain** (the driver's software control), bias-T (antenna power). The HackRF keeps its own gain (default LNA 16, VGA 24, amp off, as SDR++), so switching receivers never carries one board's gain to the other |
 | **Radio** | mode (WFM, NFM, AM, SAM, USB, LSB, CW, **DSB**, **RAW**), bandwidth, snap interval (the tuning step), de-emphasis (none / 50 / 75 µs), squelch, noise reduction, **high pass** (300 Hz), **low pass** (WFM 15 kHz), stereo, **decode RDS**, volume |
-| **Display** | zoom, waterfall floor and range, hide the DC spike |
+| **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
+| **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
+| **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace** (*Line*: thin dots, the default; *Filled*), hide the DC spike |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
 Everything is saved with the other settings (except bias-T, which powers the antenna).

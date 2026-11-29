@@ -33,6 +33,7 @@ struct Options {
     double fileCenter;       // --center Hz (file's centre frequency)
     double sampleRate;       // --rate Hz
     RadioSettings radio;     // --freq, --mode, --gain, --ppm, --bias-tee ...
+    bool gainGiven;          // --gain on the command line (a HackRF then splits it over its stages)
 
     std::string theme;       // --theme
     std::string colormap;    // --colormap ("" = the theme's)

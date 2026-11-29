@@ -14,6 +14,8 @@
 //      main.png          the whole screen, FM with RDS, at 160 x 50
 //      controlbar.png    the header, toolbar and control bar
 //      settings.png      the Settings panel (Source and Radio sections)
+//      frequency-manager.png  its Frequency Manager and Band Plan sections
+//      bandplan.png      the spectrum with the band plan strip and bookmarks
 //      device-menu.png   the Device menu open
 //      radio-menu.png    the Radio menu open
 //      rtty.png          the RTTY decoder printing text
@@ -92,6 +94,13 @@ int main(int argc, char** argv) {
     std::string err = app::parse(5, const_cast<char**>(args), o);
     app::Store store;
     store.load(err);
+    {
+        // Bookmarks for the Frequency Manager's picture (and on the spectrum).
+        app::Memory a = {"Classic", 99.4e6, dsp::Mode::WFM, 0, "General"};
+        app::Memory b = {"Radio Brasil", 6140050, dsp::Mode::AM, 0, "General"};
+        store.addMemory(a);
+        store.addMemory(b);
+    }
     app::Radio radio(app::makeDemoSource(o.sampleRate, o.radio.frequency), audio::AudioOutput::createNull());
     if (!radio.start(o.radio, err)) {
         std::printf("radio: %s\n", err.c_str());
@@ -106,6 +115,18 @@ int main(int argc, char** argv) {
         shot(ui, "main", 0, 0, 160, 50);
         shot(ui, "controlbar", 0, 0, 160, 7);
         shot(ui, "settings", 119, 19, 41, 29);
+        // The Frequency Manager and the Band Plan (Source and Radio folded).
+        screen.clickText("\xE2\x96\xBC Source");
+        screen.clickText("\xE2\x96\xBC Radio");
+        screen.clickText("\xE2\x96\xB6 Frequency Manager");
+        screen.clickText("\xE2\x96\xB6 Band Plan");
+        run(ui, screen, 0.3);
+        shot(ui, "frequency-manager", 119, 19, 41, 29);
+        shot(ui, "bandplan", 0, 6, 120, 13);
+        screen.clickText("\xE2\x96\xBC Band Plan");
+        screen.clickText("\xE2\x96\xBC Frequency Manager");
+        screen.clickText("\xE2\x96\xB6 Radio");
+        screen.clickText("\xE2\x96\xB6 Source");
 
         screen.clickText("Device \xE2\x96\xBE");
         run(ui, screen, 0.2);

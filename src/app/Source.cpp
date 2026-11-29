@@ -973,6 +973,23 @@ public:
     }
     bool setGain(double dB) { return dB < 0 ? rf_.setAutoGain() : rf_.setGain(dB); }
     std::vector<double> gains() const { return rf_.gains(); }
+    bool hasGainStages() const { return true; }
+    bool setGainStages(const GainStages& g) { return rf_.setAmp(g.amp) && rf_.setLnaGain(g.lna) && rf_.setVgaGain(g.vga); }
+    GainStages gainStages() const {
+        GainStages g = {rf_.lnaGain(), rf_.vgaGain(), rf_.amp(), hackrf::HackRf::kAmpGain};
+        return g;
+    }
+    GainStageLimits gainStageLimits() const {
+        GainStageLimits l = {hackrf::HackRf::kMaxLnaGain, kLnaStepDb, hackrf::HackRf::kMaxVgaGain, kVgaStepDb};
+        return l;
+    }
+    bool setBasebandFilter(double hz) {
+        return hz >= 0 && hz < hackrf::HackRf::kMaxSampleRate * 2.0 && rf_.setBasebandFilter(static_cast<std::uint32_t>(hz));
+    }
+    std::vector<double> basebandFilters() const {
+        const std::vector<std::uint32_t> f = hackrf::HackRf::basebandFilters();
+        return std::vector<double>(f.begin(), f.end());
+    }
     bool setPpm(double ppm) { return rf_.setFrequencyCorrection(ppm); }
     bool setBiasTee(bool on) { return rf_.setAntennaPower(on); }  // (the antenna port's 3.3 V)
     double maxFrequency() const { return static_cast<double>(hackrf::HackRf::kMaxFrequency); }
@@ -981,6 +998,8 @@ public:
     std::string lastError() const { return rf_.error(); }
 
 private:
+    static const int kLnaStepDb = 8;  // the MAX2837's steps
+    static const int kVgaStepDb = 2;
     static std::uint32_t clampRate(double hz) {
         return static_cast<std::uint32_t>(std::max<double>(hackrf::HackRf::kMinSampleRate,
                                                            std::min<double>(hackrf::HackRf::kMaxSampleRate, hz)));

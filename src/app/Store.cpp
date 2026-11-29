@@ -58,7 +58,7 @@ namespace {
 // No settings file, backup or clock file is anywhere near this big; a
 // bigger one is refused instead of being read into memory.
 const std::size_t kMaxFileBytes = 4u * 1024u * 1024u;
-const std::size_t kMaxEntries = 10000;  // memories, labels, bands, settings
+const std::size_t kMaxEntries = kMaxMemories;  // memories, labels, bands, settings
 const std::size_t kMaxText = 256;       // bytes of one name, label or value
 
 // The only files a backup may carry (and readConfigFile may read).
@@ -245,7 +245,17 @@ bool Store::loadText(const std::string& text, std::string& error) {
             m.bandwidth = 0;
             double bw;
             if (f.size() > 3 && parseFinite(f[3], bw) && bw > 0 && bw < 1e9) m.bandwidth = bw;
+            m.list = f.size() > 4 ? cleanLead(f[4]) : std::string();
+            if (m.list.empty()) m.list = kDefaultList;
+            if (!findList(m.list) && lists.size() >= kMaxLists) continue;
+            ensureList(m.list);
             memories.push_back(m);
+        } else if (section == "lists") {
+            std::vector<std::string> f = split(line, '|');
+            const std::string name = cleanLead(f[0]);
+            if (name.empty() || lists.size() >= kMaxLists) continue;
+            ensureList(name);
+            findList(name)->shown = !(f.size() > 1 && trim(f[1]) == "0");
         } else if (section == "labels") {
             size_t bar = line.find('|');
             if (bar == std::string::npos || labels.size() >= kMaxEntries) continue;
@@ -258,6 +268,7 @@ bool Store::loadText(const std::string& text, std::string& error) {
         }
     }
     std::sort(labels.begin(), labels.end(), [](const Label& a, const Label& b) { return a.hz < b.hz; });
+    ensureList(kDefaultList);
     return true;
 }
 
@@ -279,10 +290,13 @@ std::string Store::saveText() const {
     out << "\n[bands]\n";
     for (std::map<std::string, double>::const_iterator i = bandMemory.begin(); i != bandMemory.end(); ++i)
         out << clean(i->first) << "=" << number(i->second) << "\n";
-    out << "\n[memories]\n# name|frequency Hz|mode|filter Hz (0 = default)\n";
+    out << "\n[lists]\n# name|shown on the spectrum (1/0)\n";
+    for (size_t i = 0; i < lists.size(); ++i) out << cleanLead(lists[i].name) << "|" << (lists[i].shown ? 1 : 0) << "\n";
+    out << "\n[memories]\n# name|frequency Hz|mode|filter Hz (0 = default)|list\n";
     for (size_t i = 0; i < memories.size(); ++i)
         out << clean(memories[i].name) << "|" << number(memories[i].hz) << "|" << dsp::modeName(memories[i].mode) << "|"
-            << number(memories[i].bandwidth) << "\n";
+            << number(memories[i].bandwidth) << "|"
+            << cleanLead(memories[i].list.empty() ? std::string(kDefaultList) : memories[i].list) << "\n";
     out << "\n[labels]\n# frequency Hz|text\n";
     for (size_t i = 0; i < labels.size(); ++i) out << number(labels[i].hz) << "|" << clean(labels[i].text) << "\n";
     return out.str();
@@ -318,13 +332,65 @@ void Store::setNumber(const std::string& key, double value) { values[cleanLead(k
 void Store::addMemory(const Memory& m) {
     Memory c = m;
     c.name = cleanLead(m.name);
+    c.list = cleanLead(m.list);
+    if (c.list.empty()) c.list = kDefaultList;
+    if (!findList(c.list) && lists.size() >= kMaxLists) return;
+    ensureList(c.list);
     for (size_t i = 0; i < memories.size(); ++i) {
-        if (memories[i].name == c.name) {
+        if (memories[i].name == c.name && memories[i].list == c.list) {
             memories[i] = c;
             return;
         }
     }
     if (memories.size() < kMaxEntries) memories.push_back(c);
+}
+
+MemoryList* Store::findList(const std::string& name) {
+    for (size_t i = 0; i < lists.size(); ++i)
+        if (lists[i].name == name) return &lists[i];
+    return 0;
+}
+
+void Store::ensureList(const std::string& name) {
+    const std::string n = cleanLead(name);
+    if (n.empty() || findList(n) || lists.size() >= kMaxLists) return;
+    MemoryList l = {n, true};
+    lists.push_back(l);
+}
+
+bool Store::renameList(const std::string& from, const std::string& to) {
+    const std::string n = cleanLead(to);
+    MemoryList* l = findList(from);
+    if (!l || n.empty() || findList(n)) return false;
+    l->name = n;
+    for (size_t i = 0; i < memories.size(); ++i)
+        if (memories[i].list == from) memories[i].list = n;
+    return true;
+}
+
+bool Store::removeList(const std::string& name) {
+    if (lists.size() <= 1 || !findList(name)) return false;
+    for (size_t i = 0; i < lists.size(); ++i)
+        if (lists[i].name == name) {
+            lists.erase(lists.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    std::vector<Memory> kept;
+    for (size_t i = 0; i < memories.size(); ++i)
+        if (memories[i].list != name) kept.push_back(memories[i]);
+    memories.swap(kept);
+    return true;
+}
+
+std::vector<std::size_t> Store::memoriesIn(const std::string& list) const {
+    std::vector<std::size_t> out;
+    for (size_t i = 0; i < memories.size(); ++i)
+        if (memories[i].list == list) out.push_back(i);
+    return out;
+}
+
+bool Store::readFile(const std::string& path, std::string& content, std::string& error) {
+    return readSmallFile(path, content, error);
 }
 
 void Store::addLabel(double hz, const std::string& text) {

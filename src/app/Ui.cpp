@@ -48,9 +48,11 @@
 #include "Ui.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
-#include <cstring>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 
 #include <graphicx/actions.h>
@@ -76,7 +78,9 @@
 #include "../decoders/Ft8.h"
 #include "../dsp/Propagation.h"
 #include "../dsp/SpectrumTools.h"
+#include "BandPlan.h"
 #include "Bands.h"
+#include "Bookmarks.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
 
@@ -183,6 +187,42 @@ struct Ui::Impl {
     double setOffsetMhz = 0;
     bool setOffsetTuning = true, setRtlAgc = false, setIqCorr = true, setInvert = false, setHighPass = false, setLowPass = true,
          setRds = true, setHideSpike = true;
+    // A receiver with gain stages (a HackRF, D35): its own rows.
+    int setLna = 16, setVga = 24, setBaseband = 0;
+    bool setAmp = false;
+    std::vector<double> filterChoices;  // Hz; index 0 = automatic
+    std::string settingsSourceId;       // the receiver the Source rows were built for
+    std::string fmList = kDefaultList;  // the Frequency Manager's list being edited (D36)
+    int setTrace = 0;                   // 0 Line (thin dots, as the scope), 1 Filled
+    // Frequency Manager (D36): the list being edited, its bookmarks.
+    std::vector<std::string> fmListNames;
+    int setFmList = 0, setFmDisplay = 0;  // display: 0 top, 1 bottom, 2 off
+    bool setFmShown = true;
+    ListBox fmBox;
+    std::vector<size_t> fmRows;           // fmBox row -> store.memories index
+    void fillFmBox();
+    int fmSelected() const;               // store.memories index, -1 = none
+    void fmAdd();
+    void fmEdit();
+    void fmRemove();
+    void fmApply();
+    void fmImport();
+    void fmExport();
+    void fmNewList();
+    void fmRenameList();
+    void fmDeleteList();
+    // Band plan (D37).
+    std::vector<BandPlan> plans;
+    int setPlan = 0, setPlanPos = 0;      // position: 0 top, 1 bottom
+    bool setPlanOn = true;
+    // Display: theme and waterfall colours as choices (t / c cycle them).
+    int setThemeIdx = 0, setMapIdx = 0;   // map: 0 = the theme's own
+    bool settingsBuilt = false;
+    void applyTrace() {
+        const Plot::Style st = setTrace == 1 ? Plot::Style::Filled : Plot::Style::Line;
+        spectrum.style = st;
+        audioSpectrum.style = st;
+    }
     std::string recFolder = ".", recTemplate = "$t_$f_$h-$m-$s_$d-$M-$y";
     void buildSettings();
     void syncSettings();
@@ -424,11 +464,12 @@ void Ui::Impl::syncControls() {
     modes.selected = modeIndex(s.mode);
     volume.value = s.volume * 100;
     squelch.value = s.squelchDb < -120 ? -120 : s.squelchDb;
-    autoGain.checked = s.gainDb < 0;
-    if (s.gainDb >= 0 && !gainSteps.empty()) {
+    const double gainNow = radio.currentGainDb();
+    autoGain.checked = gainNow < 0;
+    if (gainNow >= 0 && !gainSteps.empty()) {
         size_t best = 0;
         for (size_t i = 0; i < gainSteps.size(); ++i)
-            if (std::fabs(gainSteps[i] - s.gainDb) < std::fabs(gainSteps[best] - s.gainDb)) best = i;
+            if (std::fabs(gainSteps[i] - gainNow) < std::fabs(gainSteps[best] - gainNow)) best = i;
         gain.value = static_cast<double>(best);
     }
     stereo.checked = s.stereo;
@@ -657,10 +698,10 @@ void Ui::Impl::saveMemory() {
     while (!name.empty() && name[name.size() - 1] == ' ') name.erase(name.size() - 1);
     if (name.empty()) name = formatShort(s.frequency) + " " + dsp::modeName(s.mode);
     ask("Save memory", "Name:", name, [this, s](const std::string& text) {
-        Memory m = {text.empty() ? formatShort(s.frequency) : text, s.frequency, s.mode, s.bandwidth};
+        Memory m = {text.empty() ? formatShort(s.frequency) : text, s.frequency, s.mode, s.bandwidth, fmList};
         store.addMemory(m);
         listTabs.selected = 1;
-        fillList();
+        fillFmBox();  // (the Frequency Manager's rows; fills the list too)
         say("memory saved: " + m.name);
     });
 }
@@ -883,6 +924,7 @@ void Ui::Impl::deleteSelected() {
     const std::string name = store.memories[static_cast<size_t>(list.selected)].name;
     store.memories.erase(store.memories.begin() + list.selected);
     fillList();
+    fillFmBox();  // (its rows point into memories)
     say("memory deleted: " + name);
 }
 
@@ -1169,6 +1211,11 @@ void Ui::Impl::saveState() {
     // The Settings panel (bias-tee is never saved: it powers the antenna).
     store.set("offset_tuning", s.offsetTuning ? "1" : "0");
     store.set("rtl_agc", s.rtlAgc ? "1" : "0");
+    store.setNumber("hackrf_lna", s.stageLna);
+    store.setNumber("hackrf_vga", s.stageVga);
+    store.set("hackrf_amp", s.stageAmp ? "1" : "0");
+    store.set("hackrf_auto_gain", s.stageAutoGain ? "1" : "0");
+    store.setNumber("hackrf_filter", s.basebandFilterHz);
     store.set("iq_correction", s.iqCorrection ? "1" : "0");
     store.set("invert_iq", s.invertIq ? "1" : "0");
     store.set("rds", s.rds ? "1" : "0");
@@ -1176,6 +1223,11 @@ void Ui::Impl::saveState() {
     store.set("audio_low_pass", s.audioLowPass ? "1" : "0");
     if (snap.sampleRate > 0) store.setNumber("sample_rate", snap.sampleRate);
     store.set("theme", themes[themeIndex]);
+    store.set("fm_list", fmList);
+    store.set("fm_display", setFmDisplay == 1 ? "bottom" : setFmDisplay == 2 ? "off" : "top");
+    if (setPlan >= 0 && setPlan < static_cast<int>(plans.size())) store.set("bandplan", plans[static_cast<size_t>(setPlan)].name);
+    store.set("bandplan_pos", setPlanPos == 1 ? "bottom" : "top");
+    store.set("bandplan_on", setPlanOn ? "1" : "0");
     store.set("colormap", mapIndex < 0 ? std::string() : std::string(colormapName(maps[static_cast<size_t>(mapIndex)])));
     store.setNumber("step", stepIndex);
     store.setNumber("zoom", zoom.value);
@@ -1230,7 +1282,7 @@ void Ui::Impl::build() {
     audioSpectrum.formatY = [](double v) { return fmt("%.0f", v); };
     {
         Plot::Series as;
-        as.fill = true;
+        as.fill = true;  // (drawn filled only with Trace: Filled)
         as.useColor = false;
         as.color = rgb(0, 0, 0);
         audioSpectrum.series.push_back(as);
@@ -1262,7 +1314,7 @@ void Ui::Impl::build() {
     };
     spectrum.formatY = [](double v) { return fmt("%.0f", v); };
     Plot::Series series;
-    series.fill = true;
+    series.fill = true;  // (drawn filled only with Trace: Filled)
     series.useColor = false;
     series.color = rgb(0, 0, 0);
     spectrum.series.push_back(series);
@@ -1352,7 +1404,7 @@ void Ui::Impl::build() {
     gain.step = 1;
     gain.value = gain.max * 0.7;
     gain.format = [this](double v) {
-        if (radio.settings().gainDb < 0) return std::string("auto");
+        if (radio.currentGainDb() < 0) return std::string("auto");
         size_t i = static_cast<size_t>(v + 0.5);
         return gainSteps.empty() ? std::string("-") : fmt("%.1f dB", gainSteps[std::min(i, gainSteps.size() - 1)]);
     };
@@ -1363,7 +1415,8 @@ void Ui::Impl::build() {
         autoGain.checked = false;
     };
     autoGain.onChange = [this](bool on) {
-        if (on) radio.setGain(-1);
+        if (radio.hasGainStages()) radio.setStageAutoGain(on);
+        else if (on) radio.setGain(-1);
         else if (!gainSteps.empty()) radio.setGain(gainSteps[std::min(static_cast<size_t>(gain.value + 0.5), gainSteps.size() - 1)]);
     };
     bandwidth.format = [](double v) { return formatShort(v); };
@@ -1374,6 +1427,26 @@ void Ui::Impl::build() {
     setRecType = store.get("rec_type", "0") == "1" ? 1 : 0;
     setOffsetMhz = store.getNumber("upconverter", 0) / 1e6;
     setOffsetMode = setOffsetMhz <= 0 ? 0 : std::fabs(setOffsetMhz - 120) < 1e-6 ? 2 : std::fabs(setOffsetMhz - 125) < 1e-6 ? 3 : 1;
+    setTrace = store.get("trace", "line") == "filled" ? 1 : 0;
+    applyTrace();
+    // Frequency Manager and band plan (D36, D37).
+    store.ensureList(kDefaultList);
+    fmList = store.get("fm_list", kDefaultList);
+    if (!store.findList(fmList)) fmList = store.lists.empty() ? std::string(kDefaultList) : store.lists[0].name;
+    const std::string fmd = store.get("fm_display", "top");
+    setFmDisplay = fmd == "bottom" ? 1 : fmd == "off" ? 2 : 0;
+    fmBox.border = false;
+    fmBox.onActivate = [this](int) { fmApply(); };
+    {
+        std::vector<std::string> problems;
+        plans = loadBandPlans(&problems);
+        if (!problems.empty()) say("band plan not read: " + printable(problems[0], false, 120));
+        const std::string want = store.get("bandplan", "General");
+        for (size_t i = 0; i < plans.size(); ++i)
+            if (plans[i].name == want) setPlan = static_cast<int>(i);
+        setPlanPos = store.get("bandplan_pos", "top") == "bottom" ? 1 : 0;
+        setPlanOn = store.get("bandplan_on", "1") == "1";
+    }
     buildSettings();
     zoom.step = 1;
     zoom.format = [](double v) { return fmt("x%.0f", std::pow(2.0, std::floor(v + 0.5))); };
@@ -1599,7 +1672,7 @@ void Ui::Impl::registerActions() {
      })
         .key('a')
         .group("Radio")
-        .checked([this]() { return radio.settings().gainDb < 0; });
+        .checked([this]() { return radio.currentGainDb() < 0; });
     a.add("radio.record", "Record", [this]() { toggleRecording(); })
         .key('R')
         .group("Radio")
@@ -1869,6 +1942,33 @@ std::vector<double> ratesFor(const std::string& id, double current) {
     return r;
 }
 
+// SDR++'s band plan colours (its default bandColors), by family.
+Rgb bandColour(const std::string& kind) {
+    if (kind == "amateur") return rgb(255, 0, 0);
+    if (kind == "aviation") return rgb(0, 255, 0);
+    if (kind == "broadcast") return rgb(0, 0, 255);
+    if (kind == "marine") return rgb(0, 255, 255);
+    if (kind == "military") return rgb(255, 255, 0);
+    return rgb(128, 128, 128);
+}
+const double kBandBlend = 0.5;  // a band's colour halfway into the background
+const double kMinDialHz = 24e3;  // the lowest dial frequency (as the control bar)
+
+// A path the user typed: "~/" is their home.
+std::string userPath(const std::string& typed) {
+    const char* home = std::getenv("HOME");
+    if (typed.compare(0, 2, "~/") == 0 && home && home[0] == '/') return std::string(home) + typed.substr(1);
+    return typed;
+}
+
+// How the spectra are drawn (Graphicx Plot::Style).
+std::vector<std::string> traceNames() {
+    std::vector<std::string> n;
+    n.push_back("Line");  // thin dots, as the scope
+    n.push_back("Filled");
+    return n;
+}
+
 // Upconverters (Offset mode): none, custom, then the usual HF ones.
 const char* const kOffsetModes[] = {"None", "Custom", "SpyVerter (120 MHz)", "Ham It Up (125 MHz)"};
 const double kOffsetMhz[] = {0, 0, 120, 125};
@@ -1876,7 +1976,30 @@ const double kOffsetMhz[] = {0, 0, 120, 125};
 }  // namespace
 
 void Ui::Impl::buildSettings() {
+    // Rebuilding (another receiver, a list renamed) keeps the folds.
+    const char* const kSections[] = {"Source", "Radio", "Frequency Manager", "Band Plan", "Display", "Recorder"};
+    const size_t kSectionCount = sizeof kSections / sizeof kSections[0];
+    bool wasOpen[kSectionCount];
+    for (size_t i = 0; i < kSectionCount; ++i) wasOpen[i] = settings.sectionOpen(kSections[i]);
     settings.clear();
+    fmListNames.clear();
+    for (size_t i = 0; i < store.lists.size(); ++i) fmListNames.push_back(store.lists[i].name);
+    std::vector<std::string> planNames;
+    for (size_t i = 0; i < plans.size(); ++i) planNames.push_back(plans[i].name);
+    if (planNames.empty()) planNames.push_back("(none)");
+    std::string planNote;
+    if (setPlan >= 0 && setPlan < static_cast<int>(plans.size())) {
+        const BandPlan& bp = plans[static_cast<size_t>(setPlan)];
+        planNote = "Country: " + (bp.country.empty() ? std::string("-") : bp.country) +
+                   (bp.countryCode.empty() ? std::string() : " (" + bp.countryCode + ")") +
+                   "\nAuthor: " + (bp.author.empty() ? std::string("-") : bp.author) +
+                   (bp.source == "built in" ? std::string() : "\nFile: " + bp.source);
+    }
+    std::vector<std::string> themeChoices(themes.begin(), themes.end());
+    std::vector<std::string> mapChoices(1, "Theme's own");
+    for (size_t i = 0; i < maps.size(); ++i) mapChoices.push_back(colormapName(maps[i]));
+    const char* fmDisp[] = {"Top", "Bottom", "Off"};
+    const char* planPos[] = {"Top", "Bottom"};
     settingsDevices = availableDevices();
     std::vector<std::string> devices;
     for (size_t i = 0; i < settingsDevices.size(); ++i) devices.push_back(settingsDevices[i].label);
@@ -1893,19 +2016,39 @@ void Ui::Impl::buildSettings() {
     const char* deemph[] = {"None", "50 us", "75 us"};
     const char* nr[] = {"Off", "Low", "Medium", "High"};
     const char* rec[] = {"Audio (WAV)", "Baseband (IQ .cu8)"};
+    // The baseband filter steps of a receiver that has them (a HackRF).
+    filterChoices.assign(1, 0.0);
+    const std::vector<double> filters = radio.basebandFilters();
+    filterChoices.insert(filterChoices.end(), filters.begin(), filters.end());
+    std::vector<std::string> filterNames(1, "Auto");
+    for (size_t i = 1; i < filterChoices.size(); ++i) filterNames.push_back(fmt("%.2f MHz", filterChoices[i] / 1e6));
     syncSettings();
+    // Source: only what this receiver has (D35).
+    const std::string id = radio.sourceId();
+    settingsSourceId = id;
+    const bool stages = radio.hasGainStages(), rtl = id.compare(0, 4, "rtl:") == 0;
     settings.section("Source", true)
         .choice("Device", devices, &setDevice)
         .button("Refresh devices", [this]() { buildSettings(); })
-        .choice("Sample rate", rates, &setRate)
-        .choice("Direct sampling", std::vector<std::string>(direct, direct + 3), &setDirect)
-        .number("PPM correction", &setPpm, -200, 200)
-        .add("Gain", gain)
-        .add("Tuner AGC", autoGain)
-        .add("Bias T", biasTee)
-        .check("Offset tuning", &setOffsetTuning)
-        .check("RTL AGC", &setRtlAgc)
-        .check("IQ correction", &setIqCorr)
+        .choice("Sample rate", rates, &setRate);
+    if (stages) {
+        const GainStageLimits lim = radio.gainStageLimits();
+        settings.choice("Baseband filter", filterNames, &setBaseband)
+            .number("PPM correction", &setPpm, -200, 200)
+            .slider("LNA gain", 0, lim.maxLna, &setLna, lim.lnaStep)
+            .slider("VGA gain", 0, lim.maxVga, &setVga, lim.vgaStep)
+            .check("Amp (+14 dB)", &setAmp)
+            .add("Auto gain", autoGain)
+            .add("Bias T", biasTee);
+    } else {
+        if (rtl) settings.choice("Direct sampling", std::vector<std::string>(direct, direct + 3), &setDirect);
+        settings.number("PPM correction", &setPpm, -200, 200)
+            .add("Gain", gain)
+            .add(rtl ? "Tuner AGC" : "Auto gain", autoGain)
+            .add("Bias T", biasTee);
+        if (rtl) settings.check("Offset tuning", &setOffsetTuning).check("RTL AGC", &setRtlAgc);
+    }
+    settings.check("IQ correction", &setIqCorr)
         .check("Invert IQ", &setInvert)
         .choice("Offset mode", offsets, &setOffsetMode)
         .number("Offset (MHz)", &setOffsetMhz, 0, 10000, 0.1, 3)
@@ -1921,10 +2064,33 @@ void Ui::Impl::buildSettings() {
         .add("Stereo", stereo)
         .check("Decode RDS", &setRds)
         .add("Volume", volume)
+        .section("Frequency Manager", false)
+        .choice("List", fmListNames, &setFmList)
+        .button("New list", [this]() { fmNewList(); })
+        .button("Rename list", [this]() { fmRenameList(); })
+        .button("Delete list", [this]() { fmDeleteList(); })
+        .check("On spectrum", &setFmShown)
+        .add("", fmBox, 6)
+        .button("Add here", [this]() { fmAdd(); })
+        .button("Edit", [this]() { fmEdit(); })
+        .button("Remove", [this]() { fmRemove(); })
+        .button("Apply", [this]() { fmApply(); })
+        .button("Import", [this]() { fmImport(); })
+        .button("Export", [this]() { fmExport(); })
+        .note("Apply tunes to the bookmark; Import / Export use SDR++'s bookmark files")
+        .choice("Bookmark names", std::vector<std::string>(fmDisp, fmDisp + 3), &setFmDisplay)
+        .section("Band Plan", false)
+        .choice("Plan", planNames, &setPlan)
+        .choice("Position", std::vector<std::string>(planPos, planPos + 2), &setPlanPos)
+        .check("Show band plan", &setPlanOn)
+        .note(planNote)
         .section("Display", false)
+        .choice("Theme", themeChoices, &setThemeIdx)
+        .choice("Color map", mapChoices, &setMapIdx)
         .add("Zoom", zoom)
         .add("WF floor", wfFloor)
         .add("WF range", wfRange)
+        .choice("Trace", traceNames(), &setTrace)
         .check("Hide DC spike", &setHideSpike)
         .section("Recorder", false)
         .choice("Record", std::vector<std::string>(rec, rec + 2), &setRecType)
@@ -1934,6 +2100,10 @@ void Ui::Impl::buildSettings() {
         .button("Start / stop", [this]() { toggleRecording(); });
     settings.onFieldChange = [this](const std::string& label) { applySetting(label); };
     settings.labelWidth = 16;
+    if (settingsBuilt)
+        for (size_t i = 0; i < kSectionCount; ++i) settings.setSectionOpen(kSections[i], wasOpen[i]);
+    settingsBuilt = true;
+    fillFmBox();
 }
 
 // The bound variables from the radio (every frame: keys, menus and the
@@ -1949,6 +2119,15 @@ void Ui::Impl::syncSettings() {
     setPpm = static_cast<int>(std::floor(s.ppm + 0.5));
     setOffsetTuning = s.offsetTuning;
     setRtlAgc = s.rtlAgc;
+    if (radio.hasGainStages()) {
+        const GainStages g = radio.gainStages();  // (where the gain control has moved it)
+        setLna = g.lna;
+        setVga = g.vga;
+        setAmp = g.amp;
+        setBaseband = 0;
+        for (size_t i = 1; i < filterChoices.size(); ++i)
+            if (std::fabs(filterChoices[i] - s.basebandFilterHz) < 1) setBaseband = static_cast<int>(i);
+    }
     setIqCorr = s.iqCorrection;
     setInvert = s.invertIq;
     setModeIdx = modeIndex(s.mode);
@@ -1959,6 +2138,11 @@ void Ui::Impl::syncSettings() {
     setLowPass = s.audioLowPass;
     setRds = s.rds;
     setHideSpike = radio.hideCentreSpike();
+    for (size_t i = 0; i < fmListNames.size(); ++i)
+        if (fmListNames[i] == fmList) setFmList = static_cast<int>(i);
+    if (MemoryList* l = store.findList(fmList)) setFmShown = l->shown;
+    setThemeIdx = static_cast<int>(themeIndex);
+    setMapIdx = mapIndex + 1;
 }
 
 void Ui::Impl::applySetting(const std::string& label) {
@@ -1967,7 +2151,6 @@ void Ui::Impl::applySetting(const std::string& label) {
             const DeviceChoice c = settingsDevices[static_cast<size_t>(setDevice)];
             if (c.id != radio.sourceId()) {
                 useSource(makeSource(c, snap.sampleRate > 0 ? snap.sampleRate : 2048000, radio.settings().frequency), c.label);
-                buildSettings();  // (other rates, other gain steps)
             }
         }
     } else if (label == "Sample rate") {
@@ -1981,6 +2164,33 @@ void Ui::Impl::applySetting(const std::string& label) {
         radio.setOffsetTuning(setOffsetTuning);
     } else if (label == "RTL AGC") {
         radio.setRtlAgc(setRtlAgc);
+    } else if (label == "LNA gain" || label == "VGA gain" || label == "Amp (+14 dB)") {
+        const GainStages g = {setLna, setVga, setAmp, 0};
+        radio.setGainStages(g);
+        autoGain.checked = false;
+    } else if (label == "List") {
+        if (setFmList >= 0 && setFmList < static_cast<int>(fmListNames.size())) fmList = fmListNames[static_cast<size_t>(setFmList)];
+        fillFmBox();
+    } else if (label == "On spectrum") {
+        if (MemoryList* l = store.findList(fmList)) l->shown = setFmShown;
+    } else if (label == "Plan") {
+        buildSettings();  // (its country and author)
+    } else if (label == "Theme") {
+        if (setThemeIdx >= 0 && setThemeIdx < static_cast<int>(themes.size())) {
+            themeIndex = static_cast<size_t>(setThemeIdx);
+            app.setTheme(theme(themes[themeIndex]));
+            waterfall.clear();
+        }
+    } else if (label == "Color map") {
+        mapIndex = setMapIdx >= 1 && setMapIdx <= static_cast<int>(maps.size()) ? setMapIdx - 1 : -1;
+        waterfall.clear();
+    } else if (label == "Trace") {
+        setTrace = setTrace == 1 ? 1 : 0;
+        applyTrace();
+        store.set("trace", setTrace == 1 ? "filled" : "line");
+    } else if (label == "Baseband filter") {
+        if (setBaseband >= 0 && setBaseband < static_cast<int>(filterChoices.size()))
+            radio.setBasebandFilter(filterChoices[static_cast<size_t>(setBaseband)]);
     } else if (label == "IQ correction") {
         radio.setIqCorrection(setIqCorr);
     } else if (label == "Invert IQ") {
@@ -2078,7 +2288,7 @@ void Ui::Impl::syncControlBar() {
     if (f == &muteToggle) app.clearFocus();
     const RadioSettings s = radio.settings();
     const double top = radio.maxFrequency();
-    tuneSpin.setRange(24e3, top > 0 ? top : 1.766e9).setStep(step());
+    tuneSpin.setRange(kMinDialHz, top > 0 ? top : 1.766e9).setStep(step());
     if (!tuneSpin.editing()) tuneSpin.setValue(s.frequency);
     if (!stepSpin.editing()) stepSpin.setValue(stepIndex);
     filterSpin.setRange(bandwidth.min, bandwidth.max).setStep(bandwidth.step);
@@ -2086,13 +2296,204 @@ void Ui::Impl::syncControlBar() {
     if (!volSpin.editing()) volSpin.setValue(volume.value);
     if (!sqlSpin.editing()) sqlSpin.setValue(squelch.value);
     gainSpin.setRange(-1, gainSteps.empty() ? -1 : static_cast<double>(gainSteps.size() - 1));
-    if (!gainSpin.editing()) gainSpin.setValue(s.gainDb < 0 ? -1 : gain.value);
+    if (!gainSpin.editing()) gainSpin.setValue(radio.currentGainDb() < 0 ? -1 : gain.value);
     muteToggle.checked = s.muted;
+}
+
+// ------------------------------------------------------ frequency manager --
+// The Settings panel's Frequency Manager (D36): one list at a time.
+
+void Ui::Impl::fillFmBox() {
+    const int keep = fmBox.selected;
+    fmRows = store.memoriesIn(fmList);
+    fmBox.items.clear();
+    for (size_t i = 0; i < fmRows.size(); ++i) {
+        const Memory& m = store.memories[fmRows[i]];
+        ListBox::Item it = {printable(m.name, false, 40), formatShort(m.hz) + " " + dsp::modeName(m.mode), false, rgb(0, 0, 0)};
+        fmBox.items.push_back(it);
+    }
+    if (fmRows.empty()) {
+        ListBox::Item none = {"(Add here saves the frequency you are on)", std::string(), true, app.theme().dim};
+        fmBox.items.push_back(none);
+    }
+    fmBox.selected = keep >= 0 && keep < static_cast<int>(fmRows.size()) ? keep : (fmRows.empty() ? -1 : 0);
+    if (listTabs.selected == 1) fillList();
+}
+
+int Ui::Impl::fmSelected() const {
+    if (fmBox.selected < 0 || fmBox.selected >= static_cast<int>(fmRows.size())) return -1;
+    const size_t i = fmRows[static_cast<size_t>(fmBox.selected)];
+    return i < store.memories.size() ? static_cast<int>(i) : -1;
+}
+
+void Ui::Impl::fmAdd() {
+    const RadioSettings s = radio.settings();
+    std::string name = snap.rds.ps;
+    while (!name.empty() && name[name.size() - 1] == ' ') name.erase(name.size() - 1);
+    if (name.empty()) name = formatShort(s.frequency) + " " + dsp::modeName(s.mode);
+    ask("Add bookmark", "Name (list " + printable(fmList, false, 40) + "):", name, [this, s](const std::string& text) {
+        Memory m = {text.empty() ? formatShort(s.frequency) : text, s.frequency, s.mode, s.bandwidth, fmList};
+        store.addMemory(m);
+        fillFmBox();
+        say("bookmark saved in " + printable(fmList, false, 40));
+    });
+}
+
+void Ui::Impl::fmEdit() {
+    const int i = fmSelected();
+    if (i < 0) {
+        say("choose a bookmark in the list first");
+        return;
+    }
+    const Memory old = store.memories[static_cast<size_t>(i)];
+    ask("Edit bookmark", "Name:", old.name, [this, old](const std::string& name) {
+        ask("Edit bookmark", "Frequency:", formatShort(old.hz), [this, old, name](const std::string& f) {
+            double hz = 0;
+            if (!parseFrequency(f, hz) || !(hz >= kMinDialHz && hz <= radio.maxFrequency())) {
+                say("not a frequency: " + printable(f, false, 40));
+                return;
+            }
+            const std::string n = cleanLead(name.empty() ? old.name : name);
+            for (size_t k = 0; k < store.memories.size(); ++k) {
+                Memory& m = store.memories[k];
+                if (m.list == old.list && m.name == n && n != old.name) {
+                    say("there is already a bookmark called " + printable(n, false, 40));
+                    return;
+                }
+            }
+            for (size_t k = 0; k < store.memories.size(); ++k) {
+                Memory& m = store.memories[k];
+                if (m.list == old.list && m.name == old.name) {
+                    m.name = n;
+                    m.hz = hz;
+                    break;
+                }
+            }
+            fillFmBox();
+        });
+    });
+}
+
+void Ui::Impl::fmRemove() {
+    const int i = fmSelected();
+    if (i < 0) {
+        say("choose a bookmark in the list first");
+        return;
+    }
+    const Memory m = store.memories[static_cast<size_t>(i)];
+    app.confirm("Remove bookmark", "Remove " + printable(m.name, false, 60) + " (" + formatShort(m.hz) + ") from " + printable(m.list, false, 40) + "?",
+                [this, m]() {
+                    for (size_t k = 0; k < store.memories.size(); ++k)
+                        if (store.memories[k].list == m.list && store.memories[k].name == m.name) {
+                            store.memories.erase(store.memories.begin() + static_cast<std::ptrdiff_t>(k));
+                            break;
+                        }
+                    fillFmBox();
+                },
+                "Remove", "Cancel");
+}
+
+void Ui::Impl::fmApply() {
+    const int i = fmSelected();
+    if (i < 0) return;
+    const Memory& m = store.memories[static_cast<size_t>(i)];
+    stopScan();
+    radio.setMode(m.mode);
+    if (m.bandwidth > 0) radio.setBandwidth(m.bandwidth);
+    tune(m.hz, false);
+    syncControls();
+}
+
+void Ui::Impl::fmImport() {
+    ask("Import bookmarks", "SDR++ JSON file (a list export, or SDR++'s own file):", sdrppBookmarksPath(),
+        [this](const std::string& typed) {
+            std::string text, error;
+            const std::string path = userPath(typed);
+            if (!Store::readFile(path, text, error)) {
+                showMessage("Import", printable(error, false, 300));
+                return;
+            }
+            ImportResult r;
+            if (!importBookmarks(text, fmList, store, r, error)) {
+                showMessage("Import", printable(path, false, 200) + ": " + printable(error, false, 200));
+                return;
+            }
+            buildSettings();  // (new lists)
+            say("imported " + std::to_string(r.added) + " bookmarks in " + std::to_string(r.lists) + " list(s)" +
+                (r.skipped ? ", " + std::to_string(r.skipped) + " skipped" : std::string()));
+        });
+}
+
+void Ui::Impl::fmExport() {
+    ask("Export bookmarks", "New file for the list " + printable(fmList, false, 40) + ":",
+        "~/tuiradio-" + fileNamePart(fmList) + ".json", [this](const std::string& typed) {
+            const std::string path = userPath(typed);
+            std::FILE* f = createNewFile(path);
+            if (!f) {
+                showMessage("Export", "cannot create " + printable(path, false, 200) + ": " + std::strerror(errno) +
+                                          " (an existing file is never overwritten)");
+                return;
+            }
+            const std::string text = exportBookmarks(store, fmList);
+            const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+            if (std::fclose(f) != 0 || !ok) {
+                showMessage("Export", "could not write all of " + printable(path, false, 200));
+                return;
+            }
+            say("exported " + std::to_string(store.memoriesIn(fmList).size()) + " bookmarks to " + printable(path, false, 120));
+        });
+}
+
+void Ui::Impl::fmNewList() {
+    ask("New list", "Name:", std::string(), [this](const std::string& text) {
+        const std::string n = cleanLead(text);
+        if (n.empty() || store.findList(n) || store.lists.size() >= kMaxLists) {
+            say(n.empty() ? std::string("a list needs a name") : store.findList(n) ? "that list exists already" : "too many lists");
+            return;
+        }
+        store.ensureList(n);
+        fmList = n;
+        buildSettings();
+    });
+}
+
+void Ui::Impl::fmRenameList() {
+    const std::string from = fmList;
+    ask("Rename list", "New name for " + printable(from, false, 40) + ":", from, [this, from](const std::string& text) {
+        if (!store.renameList(from, text)) {
+            say("that name is empty or taken");
+            return;
+        }
+        fmList = cleanLead(text);
+        buildSettings();
+    });
+}
+
+void Ui::Impl::fmDeleteList() {
+    const std::string name = fmList;
+    if (store.lists.size() <= 1) {
+        say("the last list stays (remove its bookmarks instead)");
+        return;
+    }
+    const size_t n = store.memoriesIn(name).size();
+    app.confirm("Delete list", "Delete the list " + printable(name, false, 40) + " and its " + std::to_string(n) + " bookmark(s)?",
+                [this, name]() {
+                    store.removeList(name);
+                    fmList = store.lists[0].name;
+                    buildSettings();
+                },
+                "Delete", "Cancel");
 }
 
 void Ui::Impl::update() {
     radio.snapshot(snap);
     RadioSettings s = radio.settings();
+    // Another receiver (the Device menu, a reconnection): its own rows.
+    if (radio.sourceId() != settingsSourceId) {
+        gainSteps = radio.gains();
+        gain.max = gainSteps.empty() ? 1 : static_cast<double>(gainSteps.size() - 1);
+        buildSettings();
+    }
     syncControlBar();
     syncSettings();
     const Theme& t = app.theme();
@@ -2252,6 +2653,30 @@ void Ui::Impl::update() {
             if (l.hz < winLow || l.hz > winHigh) continue;
             Plot::Marker m = {l.hz, lerp(t.background, t.text, 0.55), l.text};
             spectrum.markers.push_back(m);
+        }
+        // Bookmarks of the lists shown (Frequency Manager, D36).
+        spectrum.markerLabelsAtBottom = setFmDisplay == 1;
+        if (setFmDisplay != 2) {
+            for (size_t i = 0; i < store.memories.size(); ++i) {
+                const Memory& m = store.memories[i];
+                if (m.hz < winLow || m.hz > winHigh) continue;
+                const MemoryList* l = store.findList(m.list);
+                if (!l || !l->shown) continue;
+                Plot::Marker bm = {m.hz, lerp(t.background, t.good, 0.75), m.name};
+                spectrum.markers.push_back(bm);
+            }
+        }
+        // The band plan's strip (D37), colours by type as SDR++.
+        spectrum.spans.clear();
+        spectrum.spansAtBottom = setPlanPos == 1;
+        if (setPlanOn && setPlan >= 0 && setPlan < static_cast<int>(plans.size())) {
+            const BandPlan& bp = plans[static_cast<size_t>(setPlan)];
+            for (size_t i = 0; i < bp.bands.size(); ++i) {
+                const PlanBand& b = bp.bands[i];
+                if (b.end < winLow || b.start > winHigh) continue;
+                Plot::Span sp(b.start, b.end, lerp(t.background, bandColour(bandKind(b.type)), kBandBlend), b.name);
+                spectrum.spans.push_back(sp);
+            }
         }
         if (snap.decoderOn && s.mode == dsp::Mode::USB && s.decoderShift > 0) {
             if (!probe || probe->kind() != snap.decoderKind) probe = dec::makeDecoder(snap.decoderKind);

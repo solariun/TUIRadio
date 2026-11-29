@@ -34,17 +34,23 @@
 //  seconds) for text; keep their waits generous and their checks loose
 //  enough for a slow machine.
 // ============================================================================
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 
 #include <graphicx/actions.h>
 #include <graphicx/testing.h>
 
+#include "app/Bookmarks.h"
 #include "app/Options.h"
 #include "app/Radio.h"
 #include "app/Source.h"
@@ -52,6 +58,73 @@
 #include "app/Ui.h"
 
 namespace {
+
+// The demo band dressed as a HackRF (gain stages, a baseband filter, an id
+// "hackrf:..."): the Settings panel's HackRF rows without the board.  Its
+// samples are the demo's, moved from the demo's queue into its own.
+class StagedDemo : public app::Source {
+public:
+    StagedDemo(double rate, double centre) : inner_(app::makeDemoSource(rate, centre)), running_(false), filter_(0) {
+        app::GainStages g = {16, 24, false, kAmpDb};
+        stages_ = g;
+    }
+    ~StagedDemo() { stop(); }
+    bool start(std::string& error) {
+        if (!inner_->start(error)) return false;
+        running_ = true;
+        pump_ = std::thread([this]() {
+            std::vector<std::uint8_t> block;
+            while (running_)
+                if (inner_->queue().pop(block, 50)) queue_.push(&block[0], block.size());
+        });
+        return true;
+    }
+    void stop() {
+        running_ = false;
+        if (pump_.joinable()) pump_.join();
+        inner_->stop();
+    }
+    std::string name() const { return "staged demo"; }
+    double sampleRate() const { return inner_->sampleRate(); }
+    bool setSampleRate(double hz) { return inner_->setSampleRate(hz); }
+    double centerFrequency() const { return inner_->centerFrequency(); }
+    bool setCenterFrequency(double hz) { return inner_->setCenterFrequency(hz); }
+    bool setGain(double dB) {
+        if (dB >= 0) {
+            app::GainStages g = {0, 0, false, kAmpDb};
+            g.lna = std::min(40, static_cast<int>(dB) / 8 * 8);
+            g.vga = static_cast<int>(dB) - g.lna;
+            stages_ = g;
+        }
+        return true;
+    }
+    std::vector<double> gains() const { return std::vector<double>(1, 0.0); }
+    std::string deviceId() const { return "hackrf:test"; }
+    bool hasGainStages() const { return true; }
+    bool setGainStages(const app::GainStages& g) {
+        stages_ = g;
+        stages_.ampDb = kAmpDb;
+        return true;
+    }
+    app::GainStages gainStages() const { return stages_; }
+    app::GainStageLimits gainStageLimits() const {
+        app::GainStageLimits l = {40, 8, 62, 2};
+        return l;
+    }
+    bool setBasebandFilter(double hz) {
+        filter_ = hz;
+        return true;
+    }
+    std::vector<double> basebandFilters() const { return std::vector<double>(1, 1750000.0); }
+
+private:
+    static const int kAmpDb = 14;
+    std::unique_ptr<app::Source> inner_;
+    std::atomic<bool> running_;
+    std::thread pump_;
+    app::GainStages stages_;
+    double filter_;
+};
 
 int checks = 0, failures = 0;
 
@@ -224,31 +297,136 @@ int main() {
         // ---- the Settings panel (SDR++'s Source / Radio sections)
         {
             screen.key(gfx::terminal::KeyEscape);
-            check(screen.contains("\xE2\x96\xBC Source") && screen.contains("\xE2\x96\xBC Radio") && screen.contains("Offset tuning") &&
-                      screen.contains("RTL AGC") && screen.contains("IQ correction") && screen.contains("Invert IQ") &&
-                      screen.contains("Sample rate") && screen.contains("PPM correction"),
+            check(screen.contains("\xE2\x96\xBC Source") && screen.contains("\xE2\x96\xBC Radio") &&
+                      screen.contains("IQ correction") && screen.contains("Invert IQ") && screen.contains("Sample rate") &&
+                      screen.contains("PPM correction") && screen.contains("Auto gain"),
                   "Settings: the Source section's options", screen.text());
+            check(!screen.contains("RTL AGC") && !screen.contains("Offset tuning") && !screen.contains("Direct sampling") &&
+                      !screen.contains("LNA gain"),
+                  "Settings: the demo band shows no RTL-SDR or HackRF rows (D35)", screen.text());
             check(radio.settings().iqCorrection && clickField(screen, "IQ correction") && !radio.settings().iqCorrection,
                   "Settings: IQ correction off by a click");
             check(clickField(screen, "IQ correction") && radio.settings().iqCorrection, "Settings: and on again");
             check(!radio.settings().invertIq && clickField(screen, "Invert IQ") && radio.settings().invertIq, "Settings: Invert IQ on");
             clickField(screen, "Invert IQ");
-            check(clickField(screen, "RTL AGC") && radio.settings().rtlAgc, "Settings: RTL AGC on (kept even on the demo band)");
-            clickField(screen, "RTL AGC");
             // The Radio section follows the radio: DSB picked in the header shows in it.
             check(screen.clickText("DSB") && radio.settings().mode == dsp::Mode::DSB, "header: the DSB mode button");
             run(ui, screen, 0.1);
             check(screen.contains("[ DSB"), "Settings: the Mode field shows DSB", screen.text());
             screen.clickText("WFM");
             // Folding a section.
-            check(screen.clickText("\xE2\x96\xBC Source") && screen.contains("\xE2\x96\xB6 Source") && !screen.contains("Offset tuning"),
+            check(screen.clickText("\xE2\x96\xBC Source") && screen.contains("\xE2\x96\xB6 Source") && !screen.contains("PPM correction"),
                   "Settings: a click on \xE2\x96\xBC Source folds it");
             check(screen.contains("Noise reduction") && screen.contains("Decode RDS"), "Settings: the Radio section moves up into view");
             check(radio.settings().rds && clickField(screen, "Decode RDS") && !radio.settings().rds, "Settings: Decode RDS off");
             clickField(screen, "Decode RDS");
             check(!radio.settings().audioHighPass && clickField(screen, "High pass") && radio.settings().audioHighPass, "Settings: High pass on");
             clickField(screen, "High pass");
-            check(screen.clickText("\xE2\x96\xB6 Source") && screen.contains("Offset tuning"), "Settings: and unfolds again");
+            check(screen.clickText("\xE2\x96\xB6 Source") && screen.contains("PPM correction"), "Settings: and unfolds again");
+        }
+
+        // ---- a receiver with gain stages (a HackRF, D35): its own Source rows
+        {
+            std::string e;
+            check(radio.switchSource(std::unique_ptr<app::Source>(new StagedDemo(o.sampleRate, o.radio.frequency)), e),
+                  "a HackRF-like receiver switched in", e);
+            run(ui, screen, 0.3);
+            check(screen.contains("LNA gain") && screen.contains("VGA gain") && screen.contains("Amp (+14 dB)") &&
+                      screen.contains("Baseband filter") && screen.contains("Auto gain"),
+                  "Settings: a HackRF shows LNA, VGA, Amp, Baseband filter, Auto gain", screen.text());
+            check(!screen.contains("RTL AGC") && !screen.contains("Offset tuning") && !screen.contains("Direct sampling") &&
+                      !screen.contains("Tuner AGC"),
+                  "Settings: and none of the RTL-SDR's rows", screen.text());
+            const app::GainStages g0 = radio.gainStages();
+            check(g0.lna == 16 && g0.vga == 24 && !g0.amp && radio.currentGainDb() == 40,
+                  "HackRF: manual LNA 16 / VGA 24 / Amp off by default (not the software control)");
+            check(clickField(screen, "Amp (+14 dB)") && radio.gainStages().amp && radio.settings().stageAmp &&
+                      radio.currentGainDb() == 54,
+                  "Settings: Amp on by a click (54 dB)");
+            clickField(screen, "Amp (+14 dB)");
+            const double rtlGain = radio.settings().gainDb;
+            radio.setGain(30);
+            check(radio.gainStages().total() == 30 && radio.settings().gainDb == rtlGain,
+                  "HackRF: the control bar's gain splits over the stages and leaves the RTL-SDR's gain alone");
+            radio.setGain(-1);
+            check(radio.currentGainDb() < 0 && radio.settings().stageAutoGain, "HackRF: Gain down to auto = the software control");
+            radio.setStageAutoGain(false);
+            check(radio.currentGainDb() == 30 && !radio.settings().stageAutoGain, "HackRF: auto off keeps the gain where it was");
+            check(radio.switchSource(app::makeDemoSource(o.sampleRate, o.radio.frequency), e), "back to the demo band", e);
+            run(ui, screen, 0.3);
+            check(!screen.contains("LNA gain") && screen.contains("PPM correction"), "Settings: the HackRF rows go with it", screen.text());
+        }
+
+        // ---- Frequency Manager, band plan, theme (D36, D37)
+        {
+            run(ui, screen, 0.2);
+            screen.clickText("\xE2\x96\xBC Source");
+            screen.clickText("\xE2\x96\xBC Radio");
+            check(screen.clickText("\xE2\x96\xB6 Frequency Manager") && screen.contains("Add here") &&
+                      screen.contains("Bookmark names") && screen.contains("General"),
+                  "Frequency Manager: its section opens with the General list", screen.text());
+            const size_t before = store.memoriesIn("General").size();
+            check(screen.clickText("[ Add here ]") && screen.contains("Add bookmark"), "Frequency Manager: Add here asks a name");
+            screen.key(gfx::terminal::KeyEnter);
+            run(ui, screen, 0.1);
+            const std::vector<size_t> general = store.memoriesIn("General");
+            check(general.size() == before + 1 && std::abs(store.memories[general.back()].hz - radio.settings().frequency) < 1,
+                  "Frequency Manager: the frequency you are on saved in General");
+            check(screen.clickText("[ New list ]"), "Frequency Manager: New list asks a name");
+            screen.type("DX");
+            screen.key(gfx::terminal::KeyEnter);
+            run(ui, screen, 0.1);
+            check(store.findList("DX") && screen.contains("[ DX"), "Frequency Manager: a new list, chosen at once", screen.text());
+            // Import SDR++'s own file into the lists.
+            const std::string path = std::string(dir) + "/fm.json";
+            {
+                std::FILE* f = std::fopen(path.c_str(), "w");
+                std::fputs("{\"lists\": {\"Shortwave\": {\"bookmarks\": {\"Radio Brasil\": {\"bandwidth\": 2946.3, "
+                           "\"frequency\": 6140050.0, \"mode\": 2}}, \"showOnWaterfall\": true}}}",
+                           f);
+                std::fclose(f);
+            }
+            check(screen.clickText("[ Import ]") && screen.contains("Import bookmarks"), "Frequency Manager: Import asks a file");
+            for (size_t i = 0; i < app::sdrppBookmarksPath().size(); ++i) screen.key(gfx::terminal::KeyBackspace);
+            screen.type(path);
+            screen.key(gfx::terminal::KeyEnter);
+            run(ui, screen, 0.1);
+            const std::vector<size_t> sw = store.memoriesIn("Shortwave");
+            check(sw.size() == 1 && store.memories[sw[0]].mode == dsp::Mode::AM && store.memories[sw[0]].hz == 6140050,
+                  "Frequency Manager: SDR++'s file imported (Shortwave: Radio Brasil, AM)");
+            // A bookmark in view is drawn on the spectrum with its name.
+            app::Memory near = {"MYMARK", radio.settings().frequency + 200e3, dsp::Mode::WFM, 0, "General"};
+            store.addMemory(near);
+            run(ui, screen, 0.3);
+            check(screen.contains("MYMARK"), "Frequency Manager: a shown list's bookmark is named on the spectrum", screen.text());
+            store.findList("General")->shown = false;
+            run(ui, screen, 0.3);
+            check(!screen.contains("MYMARK"), "Frequency Manager: a hidden list's bookmarks are not drawn");
+            store.findList("General")->shown = true;
+            screen.clickText("\xE2\x96\xBC Frequency Manager");
+            // Band plan: General has "FM Broadcast" (87.5-108 MHz) over the demo band.
+            check(screen.clickText("\xE2\x96\xB6 Band Plan") && screen.contains("Author: Ryzerth") &&
+                      screen.contains("Country: Worldwide"),
+                  "Band plan: its section shows the plan's country and author", screen.text());
+            run(ui, screen, 0.3);
+            check(screen.contains("FM Broadcast"), "Band plan: the band's name in the strip over the spectrum", screen.text());
+            check(clickField(screen, "Show band plan"), "Band plan: switched off by a click");
+            run(ui, screen, 0.3);
+            check(!screen.contains("FM Broadcast"), "Band plan: and the strip is gone");
+            clickField(screen, "Show band plan");
+            screen.clickText("\xE2\x96\xBC Band Plan");
+            // Display: Theme, Color map and Trace as choices.
+            check(screen.clickText("\xE2\x96\xB6 Display") && screen.contains("Theme") && screen.contains("Color map") &&
+                      screen.contains("Trace") && screen.contains("[ Line"),
+                  "Display: Theme, Color map and Trace (Line by default)", screen.text());
+            const std::string themeBefore = ui.app().theme().name;
+            ui.app().trigger("view.theme");
+            run(ui, screen, 0.2);
+            check(ui.app().theme().name != themeBefore, "Display: t still cycles the theme (the choice follows)");
+            screen.clickText("\xE2\x96\xBC Display");
+            screen.clickText("\xE2\x96\xB6 Source");
+            screen.clickText("\xE2\x96\xB6 Radio");
+            std::remove(path.c_str());
         }
 
         // ---- menus by mouse
@@ -296,7 +474,7 @@ int main() {
         check(!screen.contains("Bands") && !screen.contains("\xE2\x96\xBC Source"), "no side panel at 80 columns");
         screen.key(',');
         run(ui, screen, 0.2);
-        check(screen.contains("\xE2\x96\xBC Source") && screen.contains("Offset tuning"), ", shows the Settings panel in place of the spectrum (80 columns)");
+        check(screen.contains("\xE2\x96\xBC Source") && screen.contains("PPM correction"), ", shows the Settings panel in place of the spectrum (80 columns)");
         screen.key(gfx::terminal::KeyEscape);
         screen.key(',');
         run(ui, screen, 0.2);

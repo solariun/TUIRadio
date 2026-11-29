@@ -58,6 +58,12 @@ CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
 APP_SRCS      := $(wildcard src/app/*.cpp)
 GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 
+# The band plans (D37), built into the program by tools/embed.cpp.
+BANDPLAN_JSON := $(sort $(wildcard bandplans/*.json))
+GEN_BANDPLANS := build/gen/BandPlanData.cpp
+APP_OBJS      := $(call obj,$(APP_SRCS)) build/gen/BandPlanData.o
+APP_LIB_OBJS  := $(filter-out build/src/app/main.o,$(APP_OBJS))
+
 LIB_USB      := build/lib/libtuiradio-usb.a
 LIB_RTLSDR   := build/lib/libtuiradio-rtlsdr.a
 LIB_HACKRF   := build/lib/libtuiradio-hackrf.a
@@ -94,7 +100,7 @@ build/lib/%.a:
 
 # Link order: users before what they use (decoders need dsp's FFT and the
 # codecs: DAB+ and DRM AAC, DAB MP2).
-bin/tuiradio: $(call obj,$(APP_SRCS)) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -112,13 +118,30 @@ bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 
 # The interface test runs the whole program's screen offscreen (Graphicx
 # TestScreen): it links the app (without main.o) and every library.
-bin/test_ui_layout: build/tests/test_ui_layout.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_ui_layout: build/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The security test feeds hostile files, peers and text to the app's own
 # code (Store, Source, SafeText, Options): it links the app too.
-bin/test_security_app: build/tests/test_security_app.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_security_app: build/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+# The files the app needs inside it (band plans), as a generated source.
+bin/embed: tools/embed.cpp
+	@mkdir -p bin
+	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
+
+$(GEN_BANDPLANS): bin/embed $(BANDPLAN_JSON)
+	@mkdir -p build/gen
+	bin/embed app/BandPlan.h kBandPlanFiles $(BANDPLAN_JSON) > $@.tmp && mv $@.tmp $@
+
+build/gen/BandPlanData.o: $(GEN_BANDPLANS)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# The file readers (JSON, band plans, bookmarks): app code, no screen.
+bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -127,7 +150,7 @@ bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The README's pictures: the real interface offscreen on the demo band.
-bin/screenshots: build/tools/screenshots.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/screenshots: build/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -137,7 +160,7 @@ screenshots: bin/screenshots
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.
-bin/test_reconnect: build/tests/test_reconnect.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_reconnect: build/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
