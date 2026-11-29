@@ -193,7 +193,7 @@ struct Ui::Impl {
     std::vector<double> filterChoices;  // Hz; index 0 = automatic
     std::string settingsSourceId;       // the receiver the Source rows were built for
     std::string fmList = kDefaultList;  // the Frequency Manager's list being edited (D36)
-    int setTrace = 0;                   // 0 Line (thin dots, as the scope), 1 Filled
+    int setTrace = 1;                   // 0 Line (thin dots), 1 Shaded (a soft glow under it), 2 Filled, 3 ASCII (+ glow), 4 ASCII line
     // Frequency Manager (D36): the list being edited, its bookmarks.
     std::vector<std::string> fmListNames;
     int setFmList = 0, setFmDisplay = 0;  // display: 0 top, 1 bottom, 2 off
@@ -219,9 +219,13 @@ struct Ui::Impl {
     int setThemeIdx = 0, setMapIdx = 0;   // map: 0 = the theme's own
     bool settingsBuilt = false;
     void applyTrace() {
-        const Plot::Style st = setTrace == 1 ? Plot::Style::Filled : Plot::Style::Line;
+        const Plot::Style st = setTrace == 0   ? Plot::Style::Line
+                               : setTrace == 2 ? Plot::Style::Filled
+                               : setTrace == 3 ? Plot::Style::Ascii
+                               : setTrace == 4 ? Plot::Style::AsciiLine
+                                               : Plot::Style::Shaded;
         spectrum.style = st;
-        audioSpectrum.style = st;
+        audioSpectrum.style = Plot::Style::Line;  // the sound's spectrum: always the thin line (Gustavo)
     }
     std::string recFolder = ".", recTemplate = "$t_$f_$h-$m-$s_$d-$M-$y";
     void buildSettings();
@@ -1427,7 +1431,10 @@ void Ui::Impl::build() {
     setRecType = store.get("rec_type", "0") == "1" ? 1 : 0;
     setOffsetMhz = store.getNumber("upconverter", 0) / 1e6;
     setOffsetMode = setOffsetMhz <= 0 ? 0 : std::fabs(setOffsetMhz - 120) < 1e-6 ? 2 : std::fabs(setOffsetMhz - 125) < 1e-6 ? 3 : 1;
-    setTrace = store.get("trace", "line") == "filled" ? 1 : 0;
+    {
+        const std::string tr = store.get("trace", "shaded");
+        setTrace = tr == "line" ? 0 : tr == "filled" ? 2 : tr == "ascii" ? 3 : tr == "ascii_line" ? 4 : 1;
+    }
     applyTrace();
     // Frequency Manager and band plan (D36, D37).
     store.ensureList(kDefaultList);
@@ -1964,8 +1971,11 @@ std::string userPath(const std::string& typed) {
 // How the spectra are drawn (Graphicx Plot::Style).
 std::vector<std::string> traceNames() {
     std::vector<std::string> n;
-    n.push_back("Line");  // thin dots, as the scope
+    n.push_back("Line");    // thin dots, as the scope
+    n.push_back("Shaded");  // the line over a soft glow of its colour (the theme's)
     n.push_back("Filled");
+    n.push_back("ASCII");   // plain characters ' - _ | over the same glow
+    n.push_back("ASCII line");  // those characters alone, no background
     return n;
 }
 
@@ -2185,9 +2195,10 @@ void Ui::Impl::applySetting(const std::string& label) {
         mapIndex = setMapIdx >= 1 && setMapIdx <= static_cast<int>(maps.size()) ? setMapIdx - 1 : -1;
         waterfall.clear();
     } else if (label == "Trace") {
-        setTrace = setTrace == 1 ? 1 : 0;
+        setTrace = setTrace >= 0 && setTrace <= 4 ? setTrace : 1;
         applyTrace();
-        store.set("trace", setTrace == 1 ? "filled" : "line");
+        const char* const names[] = {"line", "shaded", "filled", "ascii", "ascii_line"};
+        store.set("trace", names[setTrace]);
     } else if (label == "Baseband filter") {
         if (setBaseband >= 0 && setBaseband < static_cast<int>(filterChoices.size()))
             radio.setBasebandFilter(filterChoices[static_cast<size_t>(setBaseband)]);

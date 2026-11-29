@@ -417,8 +417,13 @@ int main() {
             screen.clickText("\xE2\x96\xBC Band Plan");
             // Display: Theme, Color map and Trace as choices.
             check(screen.clickText("\xE2\x96\xB6 Display") && screen.contains("Theme") && screen.contains("Color map") &&
-                      screen.contains("Trace") && screen.contains("[ Line"),
-                  "Display: Theme, Color map and Trace (Line by default)", screen.text());
+                      screen.contains("Trace") && screen.contains("[ Shaded"),
+                  "Display: Theme, Color map and Trace (Shaded by default)", screen.text());
+            check(screen.clickText("[ Shaded") && screen.contains("ASCII line") && screen.contains("Line") &&
+                      screen.contains("Filled"),
+                  "Display: Trace offers Line, Shaded, Filled, ASCII and ASCII line", screen.text());
+            screen.key(gfx::terminal::KeyEscape);
+            run(ui, screen, 0.1);
             const std::string themeBefore = ui.app().theme().name;
             ui.app().trigger("view.theme");
             run(ui, screen, 0.2);

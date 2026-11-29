@@ -15,7 +15,8 @@
 //      controlbar.png    the header, toolbar and control bar
 //      settings.png      the Settings panel (Source and Radio sections)
 //      frequency-manager.png  its Frequency Manager and Band Plan sections
-//      bandplan.png      the spectrum with the band plan strip and bookmarks
+//      bandplan.png      the spectrum with the band plan strip and bookmarks (Shaded trace)
+//      trace-ascii.png   the same in the ASCII trace
 //      device-menu.png   the Device menu open
 //      radio-menu.png    the Radio menu open
 //      rtty.png          the RTTY decoder printing text
@@ -153,6 +154,17 @@ int main(int argc, char** argv) {
         run(ui, screen, 9);
         shot(ui, "dab", 0, 0, 160, 50);
         ui.app().trigger("decoder.off");
+    }
+    {
+        // The spectrum in the ASCII trace (Display > Trace: ASCII).
+        radio.tune(100.3e6);
+        store.set("trace", "ascii");
+        app::Ui ui(radio, o, store);
+        gfx::ui::TestScreen screen(ui.app(), 160, 50);
+        run(ui, screen, 1.0);
+        screen.key(gfx::terminal::KeyEscape);
+        run(ui, screen, 2.0);
+        shot(ui, "trace-ascii", 0, 6, 120, 13);
     }
     radio.stop();
     std::printf("%d pictures, %d failed\n", g_saved, g_failed);

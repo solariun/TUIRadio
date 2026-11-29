@@ -167,6 +167,7 @@ place of the spectrum in narrow windows):
 ![The Settings panel: Source and Radio sections](docs/img/settings.png)
 ![The Frequency Manager and Band Plan sections](docs/img/frequency-manager.png)
 ![The spectrum with the band plan strip and a bookmark](docs/img/bandplan.png)
+![The same spectrum with Trace: ASCII](docs/img/trace-ascii.png)
 
 | Section | Options |
 |---|---|
@@ -174,7 +175,7 @@ place of the spectrum in narrow windows):
 | **Radio** | mode (WFM, NFM, AM, SAM, USB, LSB, CW, **DSB**, **RAW**), bandwidth, snap interval (the tuning step), de-emphasis (none / 50 / 75 µs), squelch, noise reduction, **high pass** (300 Hz), **low pass** (WFM 15 kHz), stereo, **decode RDS**, volume |
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
-| **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace** (*Line*: thin dots, the default; *Filled*), hide the DC spike |
+| **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone. *Line* and *ASCII line* leave the background as it is), hide the DC spike |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
 Everything is saved with the other settings (except bias-T, which powers the antenna).
