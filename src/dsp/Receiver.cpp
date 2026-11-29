@@ -56,6 +56,11 @@
 //  size in use (std::vector members that only ever grow).  Any parameter
 //  that changes a filter design goes through build(); cheap ones (offset,
 //  de-emphasis, squelch, volume) are applied in configure() directly.
+//  The IQ is untrusted (a network source can send any float): process()
+//  zeroes non-finite or absurd samples first (finiteIq()), so no NaN ever
+//  reaches a filter, an AGC or a PLL (where it would stick, and become an
+//  out-of-range integer conversion); keep that the first step.  A
+//  non-finite offsetHz given to configure() keeps the last good one.
 // ============================================================================
 #include "Receiver.h"
 
@@ -586,6 +591,18 @@ struct Receiver::Impl {
     // ---- Audio clean-up filters (created on first use) ----------------------
     std::unique_ptr<NoiseBlanker> nb;
     std::vector<Complex> nbBuf;  // the blanked copy of the IQ (grows only)
+    std::vector<Complex> fiBuf;  // the cleaned copy of the IQ when it held non-finite samples (grows only)
+
+    // (untrusted IQ: a non-finite or absurd sample (|x| > 1e15) is made 0; a copy is made only when there is one)
+    const Complex* finiteIq(const Complex* iq, std::size_t n) {
+        std::size_t i = 0;
+        while (i < n && std::fabs(iq[i].real()) <= 1e15f && std::fabs(iq[i].imag()) <= 1e15f) ++i;
+        if (i == n) return iq;
+        if (fiBuf.size() < n) fiBuf.resize(n);
+        for (std::size_t k = 0; k < n; ++k)
+            fiBuf[k] = std::fabs(iq[k].real()) <= 1e15f && std::fabs(iq[k].imag()) <= 1e15f ? iq[k] : Complex(0, 0);
+        return &fiBuf[0];
+    }
     bool nbOn = false;
     std::atomic<unsigned long long> nbBlanked{0}, nbTotal{0};
     std::unique_ptr<HumFilter> hum;
@@ -742,7 +759,8 @@ struct Receiver::Impl {
         if (n == 0) return;
         const Mode mode = cfg.mode;
 
-        // 0. Noise blanker (raw IQ, before the mixer, as the JS).
+        // 0. Noise blanker (raw IQ, before the mixer, as the JS), after non-finite samples are zeroed.
+        iq = finiteIq(iq, n);
         iq = blank(iq, n);
 
         // 1. Shift the tuned signal to 0 Hz (planar output).
@@ -948,8 +966,14 @@ struct Receiver::Impl {
 Receiver::Receiver(int audioRate) : impl_(new Impl(audioRate)) {}
 Receiver::~Receiver() {}
 
-void Receiver::configure(const ReceiverConfig& c) {
+namespace {
+double old0(double v) { return std::isfinite(v) ? v : 0.0; }
+}  // namespace
+
+void Receiver::configure(const ReceiverConfig& cIn) {
     Impl& s = *impl_;
+    ReceiverConfig c = cIn;
+    if (!std::isfinite(c.offsetHz)) c.offsetHz = old0(s.cfg.offsetHz);   // (a NaN offset would reach every oscillator)
     const ReceiverConfig old = s.cfg;
     s.cfg = c;
     if (c.offsetHz != old.offsetHz || c.sampleRate != old.sampleRate) s.filtersRetuned();

@@ -30,9 +30,15 @@
 //  Contributing
 //  ------------
 //  No allocation per sample (only per decoded frame and on a rate change).
-//  Run tests/test_decoders_ax25.cpp after any change.
+//  Run tests/test_decoders_ax25.cpp after any change.  Frames are hostile:
+//  the text queued for takeText() is the monitor line (infoText() escapes
+//  every byte that isn't printable ASCII) and aprsDescribe() of safeText()
+//  fields; any rate is refused or set up safely (the modem never sees a
+//  rate it can't divide by).
 // ============================================================================
 #include "Ax25.h"
+
+#include <algorithm>
 
 #include "ax25/hdlc.h"
 #include "ax25/modem.h"
@@ -177,7 +183,9 @@ void Ax25Decoder::setup(double rate) {
     I.outRate = rate / I.dec.factor();
     I.active = I.outRate >= minOut;
     const modem::Type type = baud_ == 9600 ? modem::GMSK_9600 : baud_ == 300 ? modem::AFSK_300 : modem::AFSK_1200;
-    I.demod.init(type, static_cast<int>(std::floor(I.outRate + 0.5)), slicers_);
+    // (a rate too low to decode leaves the decoder idle; the modem is still set up at a rate it can take, as its
+    //  arithmetic divides by the rate and scales by it into integers)
+    I.demod.init(type, static_cast<int>(std::floor(std::max(I.outRate, minOut) + 0.5)), slicers_);
     Ax25Decoder* self = this;
     for (int k = 0; k < modem::MAX_SLICERS; ++k) {
         I.hdlc[k].init();

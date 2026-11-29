@@ -26,10 +26,18 @@
 //      99400000|Veronica
 //  Text fields never contain '|' or line breaks (they are replaced by
 //  spaces on the way in).
+//
+//  Contributing
+//  ------------
+//  These files are untrusted input (hand-edited, or restored from a backup
+//  someone sent): see Store.cpp's rules (sizes capped, numbers finite, text
+//  printable, a backup names only kConfigFiles, files 0600 written
+//  atomically).
 // ============================================================================
 #ifndef TUIRADIO_APP_STORE_H
 #define TUIRADIO_APP_STORE_H
 
+#include <istream>
 #include <map>
 #include <string>
 #include <vector>
@@ -59,6 +67,9 @@ struct LogEntry {
     std::string notes;
 };
 
+// The line that starts each file in a --backup file.
+const char* const kBackupTag = "#tuiradio-backup ";
+
 class Store {
 public:
     // The directory (created on save).  TUIRADIO_CONFIG overrides it (tests).
@@ -67,10 +78,16 @@ public:
     // Reads settings.ini; a missing file is not an error.
     bool load(std::string& error);
     bool save(std::string& error) const;
+    // The same, from / to text (load() and save() use them; tests too).
+    bool loadText(const std::string& text, std::string& error);
+    std::string saveText() const;
 
     // [settings] values.
     std::string get(const std::string& key, const std::string& fallback = std::string()) const;
     double getNumber(const std::string& key, double fallback) const;
+    // A whole number in [lo, hi]: the saved value clamped (as a double, so
+    // 1e300 never overflows an int), fallback when missing or not a number.
+    int getInt(const std::string& key, int lo, int hi, int fallback) const;
     void set(const std::string& key, const std::string& value);
     void setNumber(const std::string& key, double value);
     bool has(const std::string& key) const { return values.count(key) != 0; }
@@ -88,13 +105,33 @@ public:
     // The logbook.
     static bool appendLog(const LogEntry& entry, std::string& error);
     static std::vector<LogEntry> readLog(std::size_t newestCount);
+    static std::vector<LogEntry> parseLog(std::istream& in, std::size_t newestCount);
+    static std::string logLine(const LogEntry& entry);  // one CSV line (with '\n')
     static std::string logPath();
+
+    // The other files of the directory, by name: only "settings.ini" and
+    // "clock.txt" (anything else, a path included, is refused).  Read: at
+    // most 4 MB.  Written atomically, 0600.
+    static bool readConfigFile(const std::string& name, std::string& content, std::string& error);
+    static bool writeConfigFile(const std::string& name, const std::string& content, std::string& error);
+
+    // --backup FILE: settings.ini and clock.txt as one text file (0600).
+    static bool backup(const std::string& path, std::string& error);
+    // --restore FILE: only the files above, each written atomically; a
+    // backup naming anything else (a path, "../x") is refused as a whole.
+    static bool restore(const std::string& path, std::string& error);
+    // A backup's text split into its files (false + error if it is not one).
+    static bool parseBackup(const std::string& text, std::map<std::string, std::string>& files, std::string& error);
 };
 
 // "2026-11-25 14:03:07" (UTC now).
 std::string utcNow();
-// A field made safe for the files (no '|', ',', '"', line breaks).
+// A field made safe for the files and the screen: printable (no control
+// characters), no '|', ',', '"', at most 256 bytes, trimmed.
 std::string clean(const std::string& text);
+// clean() without a leading "#", ";" or "[" (keys and memory names: they
+// start a line of the file).
+std::string cleanLead(const std::string& text);
 
 }  // namespace app
 

@@ -12,6 +12,14 @@
 //  the sound output, starts the Radio, and runs either the terminal
 //  interface (Ui) or the headless loop (--headless N: one status line per
 //  second, for tests, scripts and remote checks).
+//
+//  Contributing
+//  ------------
+//  Everything printed here that came from the air or a peer (RDS, decoded
+//  text, device names) goes through printable(); --backup / --restore go
+//  through Store (only settings.ini and clock.txt, never a path from the
+//  file); SIGPIPE is ignored (a closed pipe or socket is an error to
+//  handle, not a reason to die).
 // ============================================================================
 #include <algorithm>
 #include <chrono>
@@ -29,8 +37,6 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
-#include <fstream>
-#include <sstream>
 
 #include "../decoders/Clock.h"
 #include "../rtlsdr/RtlSdr.h"
@@ -38,6 +44,7 @@
 #include "Options.h"
 #include "Radio.h"
 #include "DecoderPlan.h"
+#include "SafeText.h"
 #include "Store.h"
 #include "Ui.h"
 
@@ -54,8 +61,8 @@ int listSticks() {
     }
     for (size_t i = 0; i < sticks.size(); ++i) {
         const usb::DeviceInfo& d = sticks[i];
-        std::printf("[%zu] %04x:%04x  %s / %s  serial %s\n", i, d.vendorId, d.productId, d.manufacturer.c_str(),
-                    d.product.c_str(), d.serial.c_str());
+        std::printf("[%zu] %04x:%04x  %s / %s  serial %s\n", i, d.vendorId, d.productId, app::printable(d.manufacturer).c_str(),
+                    app::printable(d.product).c_str(), app::printable(d.serial).c_str());
     }
     return 0;
 }
@@ -63,6 +70,9 @@ int listSticks() {
 // Headless pictures (FAX, SSTV): kept row by row and saved as PNG when the
 // next picture starts and at the end (unattended fax archiving).
 struct PictureSaver {
+    // A picture is at most this many rows (a fax chart is ~1800): a row
+    // number from a confused decoder can't make it allocate gigabytes.
+    static const int kMaxRows = 8192;
     unsigned id;
     int width;
     std::vector<std::vector<unsigned char> > rows;
@@ -74,10 +84,13 @@ struct PictureSaver {
             for (int x = 0; x < width; ++x)
                 img.set(x, static_cast<int>(y), gfx::rgb(rows[y][x * 3], rows[y][x * 3 + 1], rows[y][x * 3 + 2]));
         std::time_t now = std::time(0);
-        char name[64];
-        std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", std::localtime(&now));
-        std::string path = "tuiradio-" + kind + "-" + name + "-" + std::to_string(id) + ".png", error;
-        if (gfx::savePng(path, img, error)) std::printf("picture saved: %s (%dx%d)\n", path.c_str(), width, static_cast<int>(rows.size()));
+        char name[64] = "00000000-000000";
+        std::tm local;
+        if (::localtime_r(&now, &local)) std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", &local);
+        // A new file (never over another, never through a link).
+        std::string path, error;
+        if (app::writeNewFile("tuiradio-" + app::fileNamePart(kind) + "-" + name + "-" + std::to_string(id), ".png",
+                              gfx::encodePng(img), path, error)) std::printf("picture saved: %s (%dx%d)\n", path.c_str(), width, static_cast<int>(rows.size()));
         else std::printf("picture not saved: %s\n", error.c_str());
         rows.clear();
     }
@@ -89,7 +102,7 @@ struct PictureSaver {
                 id = l.picture;
                 width = static_cast<int>(l.rgb.size() / 3);
             }
-            if (l.row < 0 || width <= 0) continue;
+            if (l.row < 0 || l.row >= kMaxRows || width <= 0) continue;
             if (static_cast<size_t>(l.row) >= rows.size())
                 rows.resize(static_cast<size_t>(l.row) + 1, std::vector<unsigned char>(static_cast<size_t>(width) * 3, 0));
             rows[static_cast<size_t>(l.row)] = l.rgb;
@@ -103,7 +116,7 @@ int headless(app::Radio& radio, const app::Options& o) {
     signal(SIGINT, onSignal);
     signal(SIGTERM, onSignal);
     app::RadioSettings s = radio.settings();
-    std::printf("source: %s\naudio: %s\ntuned: %s Hz %s\n", radio.sourceName().c_str(), radio.audioName().c_str(),
+    std::printf("source: %s\naudio: %s\ntuned: %s Hz %s\n", app::printable(radio.sourceName()).c_str(), app::printable(radio.audioName()).c_str(),
                 app::formatFrequency(s.frequency).c_str(), dsp::modeName(s.mode));
     std::fflush(stdout);
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
@@ -114,7 +127,7 @@ int headless(app::Radio& radio, const app::Options& o) {
         if (elapsed >= second + 1) {
             ++second;
             app::Snapshot snap;
-            radio.snapshot(snap);
+            radio.snapshot(snap);  // (its texts are already printable: Radio::snapshot)
             std::printf("t=%2ds level %6.1f dBFS noise %6.1f  rate %.3f MS/s  dsp %3.0f%%  audio %3.0f ms gaps %u  drops %u%s%s",
                         second, snap.channelDbfs, snap.noiseDbfs, snap.sampleRateMeasured / 1e6, snap.dspLoad * 100,
                         snap.audioQueued * 1000, snap.audioUnderruns, snap.samplesDropped, snap.stereoPilot ? "  STEREO" : "",
@@ -181,10 +194,11 @@ void applyStore(const app::Store& st, app::Options& o) {
     o.radio.stereo = st.get("stereo", o.radio.stereo ? "1" : "0") == "1";
     o.radio.deemphasisUs = st.getNumber("deemphasis", o.radio.deemphasisUs);
     o.radio.noiseBlanker = st.get("noise_blanker", "0") == "1";
-    o.radio.noiseReduction = static_cast<int>(st.getNumber("noise_reduction", 0));
-    o.radio.humFilterHz = static_cast<int>(st.getNumber("hum_filter", 0));
+    o.radio.noiseReduction = st.getInt("noise_reduction", 0, 3, 0);
+    o.radio.humFilterHz = st.getInt("hum_filter", 0, 60, 0);
+    if (o.radio.humFilterHz != 50 && o.radio.humFilterHz != 60) o.radio.humFilterHz = 0;
     o.radio.autoNotch = st.get("auto_notch", "0") == "1";
-    o.radio.voiceCleaner = static_cast<int>(st.getNumber("voice_cleaner", 0));
+    o.radio.voiceCleaner = st.getInt("voice_cleaner", 0, 4, 0);
     o.radio.limiter = st.get("limiter", "1") == "1";
     if (!st.get("theme").empty()) o.theme = st.get("theme");
     o.locator = st.get("locator", o.locator);
@@ -198,34 +212,23 @@ int main(int argc, char** argv) {
     std::string error;
     bool fresh = false;
     for (int i = 1; i < argc; ++i) fresh = fresh || std::string(argv[i]) == "--fresh";
+    // SIGPIPE: a player, a peer or a pipe on stdout going away is an error
+    // the code handles (EPIPE), never a reason to die.
+    signal(SIGPIPE, SIG_IGN);
     // --backup / --restore: the settings file (memories, labels ...) and
-    // the clock, as one text file.
+    // the clock, as one text file (only those two files, never a path).
     for (int i = 1; i + 1 < argc; ++i) {
         std::string a = argv[i];
-        std::string dir = app::Store::directory();
         if (a == "--backup") {
-            std::ifstream s1((dir + "/settings.ini").c_str()), s2((dir + "/clock.txt").c_str());
-            std::ofstream out(argv[i + 1]);
-            out << "#tuiradio-backup settings.ini\n" << s1.rdbuf() << "\n#tuiradio-backup clock.txt\n" << s2.rdbuf();
-            std::printf("%s %s\n", out ? "settings saved to" : "cannot write", argv[i + 1]);
-            return out ? 0 : 1;
+            bool ok = app::Store::backup(argv[i + 1], error);
+            if (ok) std::printf("settings saved to %s\n", argv[i + 1]);
+            else std::fprintf(stderr, "tuiradio: %s\n", error.c_str());
+            return ok ? 0 : 1;
         }
         if (a == "--restore") {
-            std::ifstream in(argv[i + 1]);
-            if (!in) {
-                std::fprintf(stderr, "tuiradio: cannot read %s\n", argv[i + 1]);
+            if (!app::Store::restore(argv[i + 1], error)) {
+                std::fprintf(stderr, "tuiradio: %s: %s\n", argv[i + 1], error.c_str());
                 return 1;
-            }
-            std::string line, file;
-            std::ofstream out;
-            mkdir(dir.c_str(), 0755);
-            while (std::getline(in, line)) {
-                if (line.compare(0, 16, "#tuiradio-backup ") == 0) {
-                    if (out.is_open()) out.close();
-                    out.open((dir + "/" + line.substr(16)).c_str());
-                    continue;
-                }
-                if (out.is_open()) out << line << "\n";
             }
             std::printf("settings restored from %s\n", argv[i + 1]);
         }
@@ -235,6 +238,7 @@ int main(int argc, char** argv) {
         applyStore(store, o);
     }
     error = app::parse(argc, argv, o);
+    app::sanitize(o);  // (the saved settings and the command line: finite, in range)
     if (!error.empty()) {
         std::fprintf(stderr, "tuiradio: %s\n", error.c_str());
         return 2;
@@ -276,13 +280,14 @@ int main(int argc, char** argv) {
     if (!o.wav.empty() && !radio.startRecording(o.wav, error)) std::fprintf(stderr, "tuiradio: %s\n", error.c_str());
     // Slot-based decoders follow the saved clock correction (clock.txt).
     {
-        std::ifstream in((app::Store::directory() + "/clock.txt").c_str());
-        std::stringstream text;
-        text << in.rdbuf();
+        std::string text, ignored;
         dec::ClockCorrection clock;
         timeval tv;
         gettimeofday(&tv, 0);
-        if (in && clock.load(text.str())) radio.setClockOffset(clock.offsetAt(tv.tv_sec + tv.tv_usec * 1e-6));
+        if (app::Store::readConfigFile("clock.txt", text, ignored) && clock.load(text)) {
+            double off = clock.offsetAt(tv.tv_sec + tv.tv_usec * 1e-6);
+            if (std::isfinite(off) && std::fabs(off) < 86400) radio.setClockOffset(off);
+        }
     }
     dec::Kind kind;
     if (o.headlessSeconds > 0 && !o.decoder.empty() && dec::parseKind(o.decoder, kind)) {

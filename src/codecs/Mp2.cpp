@@ -40,6 +40,9 @@
 //  ------------
 //  Keep the arithmetic as it is (the tests compare with pl_mpeg sample for
 //  sample).  Strict C++11, no warnings with -Wall -Wextra -pedantic-errors.
+//  Frames are hostile: every read goes through Bits (bounded by the frame),
+//  every table index is from a field's own range, and the samples handed out
+//  are finite and within +-8.
 // ============================================================================
 /*
    pl_mpeg's MP2 decoder: PL_MPEG - MPEG1 Video decoder, MP2 Audio decoder, MPEG-PS demuxer
@@ -514,6 +517,12 @@ bool Mp2Decoder::decode(const std::uint8_t *frame, std::size_t len, std::vector<
         pad_.fpad[1] = frame[frame_size - 1];
         pad_.scfCrcBytes = scf;
         pad_.xpadEnd = frame_size - 2 - scf;
+    }
+    // (TUIRadio: the frame comes from the air; a crafted one (largest scale factors) can push samples far past full
+    //  scale: finite and within +-8 (real audio is within about +-1, so this never touches it))
+    for (std::size_t i = 0; i < pcm.size(); i++) {
+        const float v = pcm[i];
+        if (!(v >= -8.0f && v <= 8.0f)) pcm[i] = v > 8.0f ? 8.0f : v < -8.0f ? -8.0f : 0.0f;
     }
     return true;
 }

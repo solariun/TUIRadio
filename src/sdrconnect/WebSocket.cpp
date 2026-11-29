@@ -24,6 +24,12 @@
 //  (MSG_NOSIGNAL) on Linux and per socket (SO_NOSIGPIPE) on macOS, never
 //  with a process-wide signal handler, so the library leaves the host
 //  program's signals alone.
+//  The server is an untrusted peer: every wait has a timeout, every buffer
+//  a bound (kMaxMessage for a frame or a message, kReadBurst read before
+//  frames are taken out), descriptors are close-on-exec (a child process
+//  must not inherit the connection), and the peer's own words (its HTTP
+//  status line, a close reason) reach error texts only through
+//  peerText(): printable ASCII, cut short.
 // ============================================================================
 #include "WebSocket.h"
 
@@ -46,6 +52,32 @@
 #endif
 
 namespace sdrc {
+
+namespace {
+// The most one frame or one message may carry from the server.  SDRconnect
+// sends IQ in blocks of tens of kB; 16 MB is far above that and keeps a
+// hostile server from making us hold hundreds of MB.
+const std::uint64_t kMaxMessage = 16u * 1024u * 1024u;
+// Bytes read from the socket before the frames in them are taken out (so
+// the decoder's buffer stays bounded however fast the peer sends).
+const std::size_t kReadBurst = 1024u * 1024u;
+
+// The peer's text for an error message: printable ASCII only, at most n.
+std::string peerText(const std::string& s, std::size_t n = 120) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size() && o.size() < n; ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        o += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '?';
+    }
+    return o;
+}
+// RFC 6455 7.4: codes a close frame may carry.
+bool validCloseCode(int c) {
+    return (c >= 1000 && c <= 1003) || (c >= 1007 && c <= 1014) || (c >= 3000 && c <= 4999);
+}
+void setCloseOnExec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
+}  // namespace
+
 namespace ws {
 
 // ---------------------------------------------------------------- SHA-1 ----
@@ -262,14 +294,17 @@ void setNonBlocking(int fd) {
 }  // namespace
 
 WebSocket::WebSocket()
-    : fd_(-1), open_(false), closeSent_(false), rng_(std::random_device()()), closeCode_(0),
-      bytesIn_(0), pings_(0), wakeRead_(-1), wakeWrite_(-1) {
+    : fd_(-1), open_(false), closeSent_(false), rng_(std::random_device()()), decoder_(kMaxMessage),
+      assembler_(static_cast<std::size_t>(kMaxMessage)), closeCode_(0), bytesIn_(0), pings_(0), wakeRead_(-1),
+      wakeWrite_(-1) {
     int p[2];
     if (::pipe(p) == 0) {
         wakeRead_ = p[0];
         wakeWrite_ = p[1];
         setNonBlocking(wakeRead_);
         setNonBlocking(wakeWrite_);
+        setCloseOnExec(wakeRead_);
+        setCloseOnExec(wakeWrite_);
     }
 }
 
@@ -283,6 +318,13 @@ WebSocket::~WebSocket() {
 bool WebSocket::connect(const std::string& host, int port, const std::string& path, int timeoutMs,
                         std::string& error) {
     if (fd_ >= 0) { error = "already used: make a new WebSocket for a new connection"; return false; }
+    // (host and path go into the HTTP request: no line breaks or spaces)
+    if (host.empty() || host.find_first_of("\r\n \t") != std::string::npos ||
+        path.find_first_of("\r\n \t") != std::string::npos || port < 1 || port > 65535) {
+        error = "not a usable address";
+        return false;
+    }
+    if (timeoutMs < 0) timeoutMs = 0;
     Clock::time_point end = Clock::now() + std::chrono::milliseconds(timeoutMs);
     struct addrinfo hints;
     std::memset(&hints, 0, sizeof hints);
@@ -297,6 +339,7 @@ bool WebSocket::connect(const std::string& host, int port, const std::string& pa
     for (struct addrinfo* a = res; a; a = a->ai_next) {
         int fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) { lastErr = std::strerror(errno); continue; }
+        setCloseOnExec(fd);
         setNonBlocking(fd);
 #ifdef SO_NOSIGPIPE
         { int one = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
@@ -366,7 +409,7 @@ bool WebSocket::connect(const std::string& host, int port, const std::string& pa
     std::size_t eol = head.find("\r\n");
     std::string status = head.substr(0, eol);
     if (status.compare(0, 5, "HTTP/") != 0 || status.find(" 101") == std::string::npos) {
-        error = "not a WebSocket server (it answered \"" + status + "\")";
+        error = "not a WebSocket server (it answered \"" + peerText(status) + "\")";
         shutdownSocket();
         return false;
     }
@@ -480,17 +523,25 @@ WebSocket::Result WebSocket::receive(Message& out, int timeoutMs) {
                 close(1002, closeReason_); abort();
                 return Closed;
             }
+            // (a peer sending pings or fragments without end can't keep the
+            //  reader in here past its time: the caller's timers must run)
             if (f.opcode == ws::OpPing) {
                 if (sendFrame(ws::OpPong, f.payload)) ++pings_;
+                if (Clock::now() >= end) return Timeout;
                 continue;
             }
-            if (f.opcode == ws::OpPong) continue;
+            if (f.opcode == ws::OpPong) {
+                if (Clock::now() >= end) return Timeout;
+                continue;
+            }
             if (f.opcode == ws::OpClose) {
                 closeCode_ = f.payload.size() >= 2
                                  ? ((static_cast<unsigned char>(f.payload[0]) << 8) | static_cast<unsigned char>(f.payload[1]))
                                  : 1005;
-                closeReason_ = f.payload.size() > 2 ? f.payload.substr(2) : std::string();
-                close(closeCode_ == 1005 ? 1000 : closeCode_);  // the echo (once)
+                closeReason_ = f.payload.size() > 2 ? peerText(f.payload.substr(2)) : std::string();
+                // the echo (once): the peer's code if it is one a frame may carry, else a protocol error
+                bool bad = f.payload.size() == 1 || (f.payload.size() >= 2 && !validCloseCode(closeCode_));
+                close(bad ? 1002 : closeCode_ == 1005 ? 1000 : closeCode_);
                 abort();
                 return Closed;
             }
@@ -507,6 +558,7 @@ WebSocket::Result WebSocket::receive(Message& out, int timeoutMs) {
                 out.data.swap(data);
                 return GotMessage;
             }
+            if (Clock::now() >= end) return Timeout;
             continue;
         }
         if (!open_) {
@@ -529,12 +581,16 @@ WebSocket::Result WebSocket::receive(Message& out, int timeoutMs) {
             if (rbuf_.empty()) rbuf_.resize(256 * 1024);  // (on the heap: a thread's stack may be only 512 KB)
             char* buf = &rbuf_[0];
             const std::size_t bufSize = rbuf_.size();
+            std::size_t burst = 0;
             for (;;) {
                 ssize_t got = ::recv(fd_, buf, bufSize, 0);
                 if (got > 0) {
                     bytesIn_ += static_cast<std::uint64_t>(got);
                     decoder_.feed(buf, static_cast<std::size_t>(got));
-                    if (static_cast<std::size_t>(got) < bufSize) break;
+                    burst += static_cast<std::size_t>(got);
+                    // (the frames are taken out before reading more: a fast peer
+                    //  can't grow the buffer without bound)
+                    if (static_cast<std::size_t>(got) < bufSize || burst >= kReadBurst) break;
                     continue;
                 }
                 if (got < 0 && errno == EINTR) continue;

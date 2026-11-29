@@ -68,9 +68,13 @@
 //  ------------
 //  Buffers are members, reused window after window.  Keep in step with the
 //  JS and with the generator (DrmEncoders.cpp): the tests run one into the
-//  other.
+//  other.  The FAC and SDC are hostile input: every field read is a table
+//  index only after a range check, every SDC entity stays inside the SDC,
+//  and labels leave through safeText().
 // ============================================================================
 #include "decoders/DrmInternal.h"
+
+#include "decoders/Decoder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -95,7 +99,7 @@ std::string trimLabel(const Bytes& b) {
     std::string out;
     for (std::size_t i = a; i < e; ++i)
         if (static_cast<unsigned char>(s[i]) >= 0x20 || s[i] == '\t') out += s[i];  // (no control characters)
-    return out;
+    return safeText(out);  // (Addition to the JS: nor DEL, C1 or invalid UTF-8)
 }
 
 // lin(): linear interpolation between the marked points of a strided row,

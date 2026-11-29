@@ -79,6 +79,29 @@ enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
 
+// ---- Untrusted data from the air (anyone with a transmitter can send it)
+// Text received over the air, made safe to print to a terminal or a log:
+// invalid UTF-8 (bad sequences, overlong forms, surrogates, past U+10FFFF)
+// becomes U+FFFD; '\t', '\r', '\v', '\f' and (unless keepNewlines) '\n'
+// become a space; every other control character (C0, DEL, C1) is dropped.
+// Valid printable UTF-8 comes back unchanged.
+std::string safeText(const std::string& s, bool keepNewlines = false);
+// A name received over the air (a MOT ContentName, a station logo's file
+// name): safeText() without line breaks, and never usable as a path: '/'
+// and '\\' become '_', leading dots are dropped, at most 128 bytes (cut on
+// a character boundary).
+std::string safeName(const std::string& s);
+// The limits on pictures handed to the program (EncodedImage): at most
+// kMaxImageBytes, and a JPEG / PNG whose header declares at most
+// kMaxImageSide pixels a side and kMaxImagePixels in all.
+const std::size_t kMaxImageBytes = 4u << 20;
+const int kMaxImageSide = 8192;
+const long kMaxImagePixels = 16L << 20;
+// True when `bytes` is a picture within those limits: its size, and for
+// "image/jpeg" and "image/png" the dimensions read from its header (which
+// must be found).  w and h (optional) get the dimensions (0 if unknown).
+bool imageWithinLimits(const std::vector<unsigned char>& bytes, const std::string& mime, int* w = 0, int* h = 0);
+
 // What a decoder reports about the signal it is following.
 struct Status {
     Status()

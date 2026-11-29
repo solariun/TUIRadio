@@ -34,7 +34,10 @@
 //  Contributing
 //  ------------
 //  Keep in step with the JS parseAprs; tests/test_decoders_ax25.cpp checks
-//  each kind of packet.
+//  each kind of packet.  The information field is hostile: every index is
+//  checked against its length, third-party nesting stops at depth 2, and
+//  every text field aprsParse() fills (and aprsDescribe() shows) is
+//  safeText() (tests/test_security_decoders.cpp).
 // ============================================================================
 #include "Ax25.h"
 
@@ -598,6 +601,15 @@ void parseInto(const std::string& src, const std::string& dst, const std::string
 
 void aprsParse(const std::string& source, const std::string& destination, const std::string& info, AprsReport& out) {
     parseInto(source, destination, info, out, 0);
+    // (Addition to the JS: the fields shown are text from the air: valid UTF-8, no control characters)
+    out.timestamp = safeText(out.timestamp);
+    out.to = safeText(out.to);
+    out.text = safeText(out.text);
+    out.msgId = safeText(out.msgId);
+    out.name = safeText(out.name);
+    out.comment = safeText(out.comment);
+    out.thirdParty = safeText(out.thirdParty);
+    out.innerSource = safeText(out.innerSource);
 }
 
 std::string aprsWhat(const AprsReport& r) {
@@ -668,7 +680,7 @@ std::string aprsDescribe(const AprsReport& r) {
         if (aprsHas(r.altitudeM) && r.altitudeM > 50) p.push_back(grouped(r.altitudeM) + " m up");
         if (!r.micE.empty() && r.micE != "Off duty" && r.micE != "custom") p.push_back(lower(r.micE));
         if (!r.comment.empty()) p.push_back(r.comment);
-        if (r.kind == AprsKind::Other || r.kind == AprsKind::Telemetry) p.push_back(r.raw);
+        if (r.kind == AprsKind::Other || r.kind == AprsKind::Telemetry) p.push_back(safeText(r.raw));  // (raw bytes: made safe)
     }
     if (aprsHas(r.distanceKm)) {
         char b[64];

@@ -13,7 +13,8 @@
 //  Contributing
 //  ------------
 //  Add a band with one line in the table; keep `start` inside [low, high]
-//  and the step a sensible channel spacing for the mode.
+//  and the step a sensible channel spacing for the mode.  parseFrequency()
+//  reads user and file text: it must only ever accept a finite frequency.
 // ============================================================================
 #include "Bands.h"
 
@@ -176,6 +177,7 @@ bool parseFrequency(const std::string& text, double& hz) {
     else if (unit == "k") v *= 1e3;
     else if (unit.empty()) v = (dots <= 1 && v < 2000) ? v * 1e6 : v;
     else return false;
+    if (!std::isfinite(v) || v > 1e12) return false;  // "inf", "1e999", "1e300G": not a frequency
     hz = v;
     return true;
 }

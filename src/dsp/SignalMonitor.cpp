@@ -25,6 +25,9 @@
 //  The comments in brackets are the JS's own reasons, kept with the code
 //  they explain.  Keep the hot paths (feedIq, ChannelExtractor::process)
 //  free of allocation; the analysis is a one-off and may allocate.
+//  feedIq() takes untrusted samples: a non-finite one is stored as 0 and a
+//  rate that is not positive and finite is refused, so no NaN reaches the
+//  levels (or their integer roundings).
 // ============================================================================
 #include "SignalMonitor.h"
 
@@ -363,7 +366,7 @@ void SignalMonitor::resumeAfterGap(double gap) {
 // The monitor's own spectrum (the JS's monFeed): about 100 Hz bins whatever the
 // zoom, 10 a second, the noise in one bin from the median over the middle 90 %.
 void SignalMonitor::feedIq(const Complex* iq, std::size_t n, double rate, double centreHz) {
-    if (n == 0 || rate <= 0) return;
+    if (n == 0 || !(rate > 0) || !std::isfinite(rate)) return;
     int N = static_cast<int>(std::min(65536.0, std::max(4096.0, std::pow(2.0, std::ceil(std::log(rate / 100) / std::log(2.0))))));
     if (N != N_ || rate != rate_) {
         N_ = N;
@@ -389,7 +392,11 @@ void SignalMonitor::feedIq(const Complex* iq, std::size_t n, double rate, double
         ringPos_ = ringFill_ = 0;
     }
     for (std::size_t i = 0; i < n; ++i) {
-        ring_[ringPos_] = iq[i];
+        // (a non-finite sample is stored as 0: one NaN would make every level of the frame NaN)
+        ring_[ringPos_] = std::isfinite(iq[i].real()) && std::isfinite(iq[i].imag()) && std::fabs(iq[i].real()) < 1e15f &&
+                                  std::fabs(iq[i].imag()) < 1e15f
+                              ? iq[i]
+                              : Complex(0, 0);
         ringPos_ = ringPos_ + 1 == static_cast<std::size_t>(N) ? 0 : ringPos_ + 1;
     }
     ringFill_ = std::min<std::size_t>(N, ringFill_ + n);

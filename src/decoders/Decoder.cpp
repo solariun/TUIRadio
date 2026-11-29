@@ -9,12 +9,17 @@
 //  What this file does
 //  -------------------
 //  The factory and names of Decoder.h: makeDecoder(kind) returns the
-//  decoder of that kind with its default settings.
+//  decoder of that kind with its default settings.  Also the helpers for
+//  untrusted data: safeText(), safeName(), imageWithinLimits().
 //
 //  Contributing
 //  ------------
 //  A new decoder: a Kind value in Decoder.h, its name in kNames below (same
 //  order), a line in makeDecoder(), and its own header + source file.
+//  Everything a decoder reads from the air is hostile: text it hands out
+//  goes through safeText() (names through safeName()), pictures through
+//  imageWithinLimits(); keep those helpers total (any bytes in, no
+//  out-of-range read, bounded work).
 // ============================================================================
 #include "Decoder.h"
 
@@ -66,6 +71,136 @@ bool parseKind(const std::string& name, Kind& kind) {
         }
     }
     return false;
+}
+
+namespace {
+void putUtf8(std::string& o, unsigned cp) {
+    if (cp < 0x80)
+        o += static_cast<char>(cp);
+    else if (cp < 0x800) {
+        o += static_cast<char>(0xc0 | (cp >> 6));
+        o += static_cast<char>(0x80 | (cp & 63));
+    } else if (cp < 0x10000) {
+        o += static_cast<char>(0xe0 | (cp >> 12));
+        o += static_cast<char>(0x80 | ((cp >> 6) & 63));
+        o += static_cast<char>(0x80 | (cp & 63));
+    } else {
+        o += static_cast<char>(0xf0 | (cp >> 18));
+        o += static_cast<char>(0x80 | ((cp >> 12) & 63));
+        o += static_cast<char>(0x80 | ((cp >> 6) & 63));
+        o += static_cast<char>(0x80 | (cp & 63));
+    }
+}
+}  // namespace
+
+std::string safeText(const std::string& s, bool keepNewlines) {
+    std::string o;
+    o.reserve(s.size());
+    const std::size_t n = s.size();
+    std::size_t i = 0;
+    while (i < n) {
+        const unsigned c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            ++i;
+            if (c == '\n' && keepNewlines)
+                o += '\n';
+            else if (c == '\n' || c == '\t' || c == '\r' || c == '\v' || c == '\f')
+                o += ' ';
+            else if (c >= 0x20 && c != 0x7f)
+                o += static_cast<char>(c);
+            continue;
+        }
+        const int len = (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        unsigned cp = len == 2 ? (c & 31) : len == 3 ? (c & 15) : (c & 7);
+        bool ok = len > 0 && i + static_cast<std::size_t>(len) <= n;
+        for (int k = 1; ok && k < len; ++k) {
+            const unsigned d = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
+            ok = (d >> 6) == 2;
+            cp = (cp << 6) | (d & 63);
+        }
+        if (ok) ok = !((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && (cp < 0x10000 || cp > 0x10ffff)) ||
+                       (cp >= 0xd800 && cp < 0xe000));
+        if (!ok) {
+            putUtf8(o, 0xfffd);
+            ++i;
+            continue;
+        }
+        if (cp >= 0x80 && cp < 0xa0) {   // C1 controls: dropped
+            i += static_cast<std::size_t>(len);
+            continue;
+        }
+        o.append(s, i, static_cast<std::size_t>(len));
+        i += static_cast<std::size_t>(len);
+    }
+    return o;
+}
+
+std::string safeName(const std::string& s) {
+    std::string t = safeText(s, false);
+    for (std::size_t i = 0; i < t.size(); ++i)
+        if (t[i] == '/' || t[i] == '\\') t[i] = '_';
+    std::size_t a = 0;
+    while (a < t.size() && (t[a] == '.' || t[a] == ' ')) ++a;
+    t.erase(0, a);
+    if (t.size() > 128) {
+        std::size_t cut = 128;
+        while (cut > 0 && (static_cast<unsigned char>(t[cut]) & 0xc0) == 0x80) --cut;   // (a whole character)
+        t.resize(cut);
+    }
+    return t;
+}
+
+bool imageWithinLimits(const std::vector<unsigned char>& b, const std::string& mime, int* wOut, int* hOut) {
+    if (wOut) *wOut = 0;
+    if (hOut) *hOut = 0;
+    if (b.size() > kMaxImageBytes) return false;
+    long w = -1, h = -1;
+    const std::size_t n = b.size();
+    if (mime == "image/png") {
+        // signature (8), IHDR length (4), "IHDR" (4), width (4), height (4)
+        static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+        if (n < 24) return false;
+        for (int i = 0; i < 8; ++i)
+            if (b[static_cast<std::size_t>(i)] != sig[i]) return false;
+        if (b[12] != 'I' || b[13] != 'H' || b[14] != 'D' || b[15] != 'R') return false;
+        const unsigned long uw = (static_cast<unsigned long>(b[16]) << 24) | (static_cast<unsigned long>(b[17]) << 16) | (b[18] << 8) | b[19];
+        const unsigned long uh = (static_cast<unsigned long>(b[20]) << 24) | (static_cast<unsigned long>(b[21]) << 16) | (b[22] << 8) | b[23];
+        if (uw > 0x7fffffffUL || uh > 0x7fffffffUL) return false;
+        w = static_cast<long>(uw);
+        h = static_cast<long>(uh);
+    } else if (mime == "image/jpeg") {
+        // the markers up to the frame header (SOF0..SOF15 but DHT, JPG, DAC)
+        if (n < 4 || b[0] != 0xff || b[1] != 0xd8) return false;
+        std::size_t i = 2;
+        while (i + 4 <= n) {
+            if (b[i] != 0xff) return false;
+            const int m = b[i + 1];
+            if (m == 0xff) {   // (fill bytes)
+                ++i;
+                continue;
+            }
+            if (m == 0xd8 || m == 0x01 || (m >= 0xd0 && m <= 0xd7)) {   // (no length)
+                i += 2;
+                continue;
+            }
+            if (m == 0xd9 || m == 0xda) return false;   // (image data before a frame header)
+            const std::size_t len = (static_cast<std::size_t>(b[i + 2]) << 8) | b[i + 3];
+            if (len < 2) return false;
+            if (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc) {
+                if (i + 9 > n) return false;
+                h = (b[i + 5] << 8) | b[i + 6];
+                w = (b[i + 7] << 8) | b[i + 8];
+                break;
+            }
+            i += 2 + len;
+        }
+        if (w < 0) return false;
+    } else
+        return true;
+    if (w <= 0 || h <= 0 || w > kMaxImageSide || h > kMaxImageSide || w * h > kMaxImagePixels) return false;
+    if (wOut) *wOut = static_cast<int>(w);
+    if (hOut) *hOut = static_cast<int>(h);
+    return true;
 }
 
 std::vector<Kind> allKinds() {

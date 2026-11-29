@@ -54,7 +54,9 @@
 //  Contributing
 //  ------------
 //  No allocation per sample (the front end and the history are fixed); the
-//  per-window work reuses the receiver's buffers.
+//  per-window work reuses the receiver's buffers.  What leaves for the
+//  program is bounded and safe: picture names through safeName(), at most
+//  16 pictures waiting (tests/test_security_decoders.cpp).
 // ============================================================================
 #include "decoders/Drm.h"
 
@@ -224,7 +226,9 @@ public:
     }
 
     void processIq(const std::complex<float>* iq, std::size_t cnt, double rate, double centerHz, double dialHz) {
-        if (!(rate > 0) || !std::isfinite(rate) || !iq) return;
+        // (Addition to the JS: DRM needs 48 kS/s or more; a lower rate would be resampled up sample by sample, each
+        //  input sample making thousands of windows' worth of work)
+        if (!(rate >= 48000) || !std::isfinite(rate) || !iq) return;
         // (a new station: everything heard so far forgotten)
         if (haveDial && dialHz != lastDial) {
             const bool keep = keepAus;
@@ -462,9 +466,10 @@ public:
                     slides.group(groups[j], pics);
                     for (std::size_t p = 0; p < pics.size(); ++p) {
                         Decoder::EncodedImage im;
-                        im.name = pics[p].name;
+                        im.name = safeName(pics[p].name);  // (never a path)
                         im.mime = pics[p].mime;
                         im.bytes = pics[p].bytes;
+                        if (images.size() >= 16) images.erase(images.begin());  // (the program not taking them)
                         images.push_back(im);
                         ++pictures;
                     }
@@ -535,6 +540,10 @@ public:
                 if (keepAus) auOut.push_back(u);
             }
         }
+        // (bounded when the program does not take them: at most 120 s of sound, 10000 units)
+        const std::size_t maxPcm = static_cast<std::size_t>(prate > 0 && prate <= 192000 ? prate : 48000) * 2 * 120;
+        if (pcm.size() > maxPcm) pcm.erase(pcm.begin(), pcm.begin() + static_cast<std::ptrdiff_t>((pcm.size() / 2) & ~static_cast<std::size_t>(1)));
+        if (auOut.size() > 10000) auOut.erase(auOut.begin(), auOut.begin() + static_cast<std::ptrdiff_t>(auOut.size() - 10000));
     }
 };
 

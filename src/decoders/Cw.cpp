@@ -26,6 +26,7 @@
 //  Keep the structure parallel to the JavaScript (same function names:
 //  step, keyStep, record, mark, check, space, learnGap, learnSpeed, emit,
 //  newLine, put), so fixes can be carried across in either direction.
+//  process() refuses a rate that is not positive and finite.
 // ============================================================================
 #include "Cw.h"
 #include "Codes.h"
@@ -151,7 +152,7 @@ void CwDecoder::trackTone() {
 }
 
 void CwDecoder::process(const float* x, std::size_t n, double rate) {
-    if (rate <= 0) return;
+    if (!(rate > 0) || !std::isfinite(rate)) return;   // (a NaN or infinite rate refused too: it would size buffers)
     if (rate != rate_) setRate(rate);
     const double dt = stepN_ / rate_ * 1000, a = powA_;
     double pw = pw_;

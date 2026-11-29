@@ -53,8 +53,15 @@ struct Options {
     std::string restore;     // --restore FILE: settings from FILE, then start
 };
 
+// Sample rates any source may be asked for (each source narrows it).
+const double kMinSampleRate = 8000;
+const double kMaxSampleRate = 20e6;
+
 // Parses argv into opts.  Returns "" or an error message.
 std::string parse(int argc, char** argv, Options& opts);
+// Clamps every number (saved settings and command line) into a usable
+// range: finite, rates within kMin/kMaxSampleRate, volume 0..2 ...
+void sanitize(Options& opts);
 std::string usage();
 const char* versionString();
 

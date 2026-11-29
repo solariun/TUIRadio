@@ -203,7 +203,7 @@ public:
     double replayPosition() const;  // seconds into the replay
 
     // Records the demodulated sound (16-bit stereo WAV at the audio rate).
-    bool startRecording(const std::string& path, std::string& error);
+    bool startRecording(const std::string& path, std::string& error, bool numbered = false, std::string* used = 0);
     void stopRecording();
     bool recording() const;
     double recordedSeconds() const;
@@ -217,6 +217,7 @@ public:
 
 private:
     void loop();
+    void loopOnce();  // loop()'s body: runs until running_ is false
     void applyReceiver();  // call with mutex_ held
     double offset() const;
 
@@ -229,7 +230,7 @@ private:
     RadioSettings settings_;
     Snapshot snap_;
     bool receiverDirty_, fftDirty_, flushAudio_;
-    double center_;
+    double center_;  // guarded by mutex_ (the DSP thread copies it per block)
 
     std::atomic<bool> running_;
     std::thread thread_;
@@ -243,6 +244,8 @@ private:
         double audioRate, iqRate, timestamp, clockOffset, dial, center;
     };
     void decoderLoop();
+    void runDecoder(DecoderJob& job, std::string& text, std::vector<std::vector<float> >& columns,
+                    std::vector<dec::PictureLine>& lines);
     std::thread decoderThread_;
     std::mutex jobMutex_;
     std::condition_variable jobReady_;

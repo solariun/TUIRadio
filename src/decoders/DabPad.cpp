@@ -44,8 +44,14 @@
 //  ------------
 //  Keep in step with the JS; mark changes "Addition to the JS".  Run
 //  tests/test_decoders_dab.cpp (it checks the demo's DLS, slide and logos).
+//  Everything here comes from the air: keep every index checked against the
+//  data's length, every buffer bounded (kMaxObject bytes an object, a few
+//  objects at a time), names through safeText(), pictures through
+//  imageWithinLimits() (tests/test_security_decoders.cpp).
 // ============================================================================
 #include "DabInternal.h"
+
+#include "Decoder.h"
 
 namespace dec {
 namespace dab {
@@ -53,6 +59,19 @@ namespace dab {
 namespace {
 
 const int kCiLen[8] = {4, 6, 8, 12, 16, 24, 32, 48};
+
+// (Addition to the JS: the limits on what the air can make us keep)
+const std::size_t kMaxObject = kMaxImageBytes + 65536;   // bytes of one MOT object being joined (header + body)
+const std::size_t kMaxSpiObjects = 64;                     // SPI objects being joined at once
+const std::size_t kMaxSpiWaiting = 32;                     // SPI files waiting for the directory
+const std::size_t kMaxSegments = 8192;                     // segments of one object
+const int kMaxDirEntries = 8192;                           // files a directory lists
+
+std::size_t heldBytes(const std::map<int, std::vector<unsigned char> >& m) {
+    std::size_t t = 0;
+    for (std::map<int, std::vector<unsigned char> >::const_iterator it = m.begin(); it != m.end(); ++it) t += it->second.size();
+    return t;
+}
 
 // A MOT parameter block (from index `r` to `end`): the ContentName (parameter 12) or "".
 std::string motName(const unsigned char* h, std::size_t r, std::size_t end) {
@@ -78,7 +97,7 @@ std::string motName(const unsigned char* h, std::size_t r, std::size_t end) {
         }
         r += static_cast<std::size_t>(len);
     }
-    return name;
+    return safeText(name);   // (Addition to the JS: no control characters; '/' kept, the SPI matches on it)
 }
 
 // An MSC data group's header (EN 300 401 5.3.3): false if too short or its CRC fails.
@@ -158,6 +177,11 @@ void Slides::group(const unsigned char* g, std::size_t n) {
         o->body[gh.seg].swap(data);
         if (gh.last) o->bl = gh.seg;
     }
+    if (o->hdr.size() + o->body.size() > kMaxSegments || heldBytes(o->hdr) + heldBytes(o->body) > kMaxObject) {   // (Addition to the JS: an object too big to be a slide)
+        const int t = o->tid;
+        *o = Obj();
+        o->tid = t;
+    }
     const int tid = o->tid;
     if (objs_.size() > 8) objs_.erase(objs_.begin());   // (a few at a time, at most)
     std::size_t k = 0;
@@ -174,6 +198,7 @@ void Slides::group(const unsigned char* g, std::size_t n) {
         p.name = name;
         p.mime = csub == 3 ? "image/png" : "image/jpeg";
         p.w = p.h = 0;
+        if (!imageWithinLimits(b, p.mime, &p.w, &p.h)) return;   // (Addition to the JS)
         p.bytes.swap(b);
         ready.push_back(p);
     }
@@ -344,7 +369,7 @@ void Spi::cif(const unsigned char* by, std::size_t n) {
                 curOn_ = false;
                 std::vector<unsigned char> g;
                 g.swap(cur_);
-                group(&g[0], g.size());
+                if (!g.empty()) group(&g[0], g.size());
             }
         }
         p += len;
@@ -360,6 +385,7 @@ void Spi::group(const unsigned char* g, std::size_t n) {
     std::map<std::pair<int, int>, Obj>::iterator it = objs_.find(key);
     if (it == objs_.end()) {
         if (gh.type == 4 && haveDir_ && !dir_.count(gh.tid)) return;
+        if (objs_.size() >= kMaxSpiObjects) objs_.erase(objs_.begin());   // (Addition to the JS: a few at a time)
         Obj o;
         o.type = gh.type;
         o.tid = gh.tid;
@@ -367,6 +393,10 @@ void Spi::group(const unsigned char* g, std::size_t n) {
     }
     it->second.segs[gh.seg].assign(g + gh.body, g + gh.bodyEnd);
     if (gh.last) it->second.last = gh.seg;
+    if (it->second.segs.size() > kMaxSegments || heldBytes(it->second.segs) > kMaxObject) {   // (Addition to the JS: too big for a logo or a directory)
+        objs_.erase(it);
+        return;
+    }
     if (it->second.last >= 0 && static_cast<int>(it->second.segs.size()) == it->second.last + 1) complete(it->second);
 }
 
@@ -383,7 +413,7 @@ void Spi::complete(Obj& o) {
     std::map<int, DirEntry>::const_iterator e = dir_.find(tid);
     if (haveDir_ && e != dir_.end())
         file(tid, e->second, all);
-    else
+    else if (waiting_.size() < kMaxSpiWaiting || waiting_.count(tid))
         waiting_[tid].swap(all);   // (the directory still to come)
 }
 
@@ -393,7 +423,7 @@ void Spi::directory(const std::vector<unsigned char>& d) {
     const int num = (d[4] << 8) | d[5], extLen = (d[11] << 8) | d[12];
     std::size_t q = 13 + static_cast<std::size_t>(extLen);
     std::map<int, DirEntry> dir;
-    for (int k = 0; k < num && q + 9 <= n; ++k) {
+    for (int k = 0; k < num && k < kMaxDirEntries && q + 9 <= n; ++k) {
         const int tid = (d[q] << 8) | d[q + 1];
         q += 2;
         const std::size_t hdr = static_cast<std::size_t>(((d[q + 3] & 15) << 9) | (d[q + 4] << 1) | (d[q + 5] >> 7));
@@ -427,22 +457,10 @@ void Spi::file(int tid, const DirEntry& e, const std::vector<unsigned char>& b) 
     if (e.ctype != 2 || (e.csub != 1 && e.csub != 3)) return;   // (images only: JPEG and PNG)
     Picture p;
     p.w = p.h = 0;
-    if (e.csub == 3 && b.size() > 24) {
-        p.w = static_cast<int>((static_cast<unsigned>(b[16]) << 24) | (b[17] << 16) | (b[18] << 8) | b[19]);
-        p.h = static_cast<int>((static_cast<unsigned>(b[20]) << 24) | (b[21] << 16) | (b[22] << 8) | b[23]);
-    } else
-        for (std::size_t i = 2; i + 9 < b.size();) {
-            if (b[i] != 0xff) break;
-            const int m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
-            if (m >= 0xc0 && m <= 0xc3) {
-                p.h = (b[i + 5] << 8) | b[i + 6];
-                p.w = (b[i + 7] << 8) | b[i + 8];
-                break;
-            }
-            i += 2 + static_cast<std::size_t>(len);
-        }
     p.name = e.name;
     p.mime = e.csub == 3 ? "image/png" : "image/jpeg";
+    // (its pixel size from its header; Addition to the JS: a picture too big, or whose header can't be read, is dropped)
+    if (!imageWithinLimits(b, p.mime, &p.w, &p.h)) return;
     p.bytes = b;
     ready.push_back(p);
 }

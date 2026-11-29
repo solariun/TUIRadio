@@ -34,6 +34,10 @@
 //  threshold): keep them with the code.  Mark changes "Addition to the
 //  JS".  No allocation per sample; strict C++11.  Run
 //  tests/test_decoders_dab.cpp, and a live multiplex if you can.
+//  The FIC is hostile input: every FIG field is checked against the FIB,
+//  the tables it fills are bounded (kMaxFigEntries), a sub-channel is used
+//  only if its protection fits it, and names and pictures leave through
+//  safeName() / imageWithinLimits() (tests/test_security_decoders.cpp).
 // ============================================================================
 #include "Dab.h"
 
@@ -197,6 +201,16 @@ bool dabChannelByName(const std::string& name, DabChannel& out) {
 // ============================================================================
 //  The receiver
 // ============================================================================
+// (Addition to the JS) at most this many entries in each table the FIC fills (services, labels, ...): a real
+// ensemble has a few dozen; a hostile FIC could otherwise make them grow for as long as it is received
+namespace {
+const std::size_t kMaxFigEntries = 1024;
+template <class M, class K>
+bool figRoom(const M& m, const K& k) {
+    return m.size() < kMaxFigEntries || m.count(k);
+}
+}  // namespace
+
 struct DabDecoder::Impl {
     Impl() : fft(Tu), codecs(newAudioCodecs()), keepUnits(false), userSid(0), userChose(false) {
         fftBuf.resize(Tu);
@@ -917,7 +931,7 @@ struct DabDecoder::Impl {
                     hasEns = true;
                     ensId = id;
                     ensLabel = txt;
-                } else if (ext == 1)
+                } else if (ext == 1 && figRoom(labels, id))
                     labels[id] = txt;
             }
             if (typ == 0 && dl > 1) fig0(d, dl);
@@ -964,7 +978,7 @@ struct DabDecoder::Impl {
                 const unsigned sid = (static_cast<unsigned>(d[q]) << 8) | d[q + 1];
                 const int Lf = (d[q + 2] >> 5) & 1, CC = (d[q + 2] >> 4) & 1;
                 if (q + 3 + Lf >= len) break;
-                ptys[sid] = d[q + 3 + Lf] & 31;
+                if (figRoom(ptys, sid)) ptys[sid] = d[q + 3 + Lf] & 31;
                 q += 4 + Lf + CC;
             }
         // data services (32-bit IDs), their packet-mode components (FIG 0/3) and applications (FIG 0/13): SPI is
@@ -980,7 +994,7 @@ struct DabDecoder::Impl {
                     DataComp dc = {d[q] >> 6, ((d[q] & 63) << 6) | (d[q + 1] >> 2)};
                     comps.push_back(dc);
                 }
-                dataSvc[sid] = comps;
+                if (figRoom(dataSvc, sid)) dataSvc[sid] = comps;
             }
         if (ext == 3)
             while (q + 4 < len) {
@@ -1003,7 +1017,7 @@ struct DabDecoder::Impl {
                     apps.push_back((d[q] << 3) | (d[q + 1] >> 5));
                     q += 2 + (d[q + 1] & 31);
                 }
-                userApps[sid] = apps;
+                if (figRoom(userApps, sid)) userApps[sid] = apps;
             }
         }
         if (ext == 2 && !pd)
@@ -1016,7 +1030,7 @@ struct DabDecoder::Impl {
                     Component cp = {d[q] >> 6, d[q] & 63, d[q + 1] >> 2, (d[q + 1] >> 1) & 1};
                     comps.push_back(cp);
                 }
-                services[sid] = comps;
+                if (figRoom(services, sid)) services[sid] = comps;
             }
     }
 
@@ -1103,6 +1117,10 @@ struct DabDecoder::Impl {
     std::unique_ptr<Channel> makeChannel(const SubChannel& sc) {
         Protection p;
         if (!protectionOf(sc, p)) return std::unique_ptr<Channel>();
+        // (Addition to the JS: the depuncturer reads this many soft bits from the sub-channel: they must be there)
+        if (sc.size <= 0 || puncturedLength(p.sections, p.nSections) > sc.size * 64) return std::unique_ptr<Channel>();
+        // A sub-channel lies inside the CIF's 864 capacity units (the FIC's values are not trusted).
+        if (sc.start < 0 || sc.start > 864 || sc.size > 864 - sc.start) return std::unique_ptr<Channel>();
         std::unique_ptr<Channel> c(new Channel);
         c->sc = sc;
         c->prot = p;
@@ -1150,12 +1168,14 @@ struct DabDecoder::Impl {
         const int len = ch.sc.size * 64;
         temp.resize(static_cast<std::size_t>(len));
         for (int c = -pre; c < 4; ++c) {
+            // (Addition to the JS: a sub-channel past the CIF's end is ignored; checked before
+            // the pointer is formed)
+            if (c >= 0 && static_cast<std::size_t>(3) * kSymBits + static_cast<std::size_t>(c) * kCifBits +
+                                  static_cast<std::size_t>(ch.sc.start + ch.sc.size) * 64 > soft.size())
+                return;
             const float* cif = c >= 0 ? &soft[static_cast<std::size_t>(3) * kSymBits + static_cast<std::size_t>(c) * kCifBits +
                                               static_cast<std::size_t>(ch.sc.start) * 64]
                                       : 0;
-            if (c >= 0 && static_cast<std::size_t>(3) * kSymBits + static_cast<std::size_t>(c) * kCifBits +
-                                  static_cast<std::size_t>(ch.sc.start + ch.sc.size) * 64 > soft.size())
-                return;   // (Addition to the JS: a sub-channel past the CIF's end is ignored)
             for (int i = 0; i < len; ++i) {
                 const int k = (ch.ilk + kImap[i & 15]) & 15;
                 temp[static_cast<std::size_t>(i)] = ch.ilValid[k] ? ch.il[k][static_cast<std::size_t>(i)] : 0.f;
@@ -1234,6 +1254,7 @@ struct DabDecoder::Impl {
             u.sbr = u.ps = false;
             u.stereo = md != 3;
             u.bytes = fr;
+            if (units.size() >= 10000) units.erase(units.begin());   // (the program not taking them)
             units.push_back(u);
         }
         decodeMp2(fr);
@@ -1343,6 +1364,7 @@ struct DabDecoder::Impl {
                     u.ps = fmt.ps;
                     u.stereo = fmt.stereo;
                     u.bytes.assign(a, a + aulen);
+                    if (units.size() >= 10000) units.erase(units.begin());   // (the program not taking them)
                     units.push_back(u);
                 }
                 decodeAac(a, aulen);
@@ -1373,12 +1395,22 @@ struct DabDecoder::Impl {
         std::vector<Picture>& r = ch.pad.slides.ready;
         for (std::size_t i = 0; i < r.size(); ++i) {
             Decoder::EncodedImage im;
-            im.name = "slide " + hex4(ch.sid) + (r[i].name.empty() ? "" : " " + r[i].name);
+            const std::string nm = safeName(r[i].name);   // (Addition to the JS: never a path)
+            im.name = "slide " + hex4(ch.sid) + (nm.empty() ? "" : " " + nm);
             im.mime = r[i].mime;
             im.bytes.swap(r[i].bytes);
-            images.push_back(im);
+            pushImage(im);
         }
         r.clear();
+    }
+
+    // (Addition to the JS: at most 16 pictures wait for takeImages(), the oldest dropped first)
+    void pushImage(Decoder::EncodedImage& im) {
+        if (images.size() >= 16) images.erase(images.begin());
+        images.push_back(Decoder::EncodedImage());
+        images.back().name.swap(im.name);
+        images.back().mime.swap(im.mime);
+        images.back().bytes.swap(im.bytes);
     }
 
     // logos completed by the SPI decoder, matched to their stations: the BBC names each "si" + the station's ID (4 hex
@@ -1397,10 +1429,10 @@ struct DabDecoder::Impl {
                 Decoder::EncodedImage im;
                 char dims[32];
                 std::snprintf(dims, sizeof dims, " %dx%d", p.w, p.h);
-                im.name = "logo " + hex4(stl[k].sid) + " " + stl[k].label + dims;
+                im.name = safeName("logo " + hex4(stl[k].sid) + " " + stl[k].label + dims);
                 im.mime = p.mime;
                 im.bytes.swap(p.bytes);
-                images.push_back(im);
+                pushImage(im);
                 break;
             }
         }

@@ -31,7 +31,9 @@
 //  ------------
 //  Keep the decoder state valid whatever comes in: every failure path leaves
 //  h_ either a working decoder or 0.  Strict C++11, no warnings with -Wall
-//  -Wextra -pedantic-errors.
+//  -Wextra -pedantic-errors.  The AUs come from the air: the samples handed
+//  out are finite and within +-8 (a crafted AU can make FAAD2's float
+//  output reach millions; real audio is within +-1).
 // ============================================================================
 #include "Aac.h"
 
@@ -311,6 +313,10 @@ bool AacDecoder::decode(const std::uint8_t *au, std::size_t len, std::vector<flo
     if (out && info.samples && info.channels) {
         const float *f = static_cast<const float *>(out);
         pcm.assign(f, f + info.samples);
+        for (std::size_t i = 0; i < pcm.size(); i++) {   // (crafted AUs: no NaN, no deafening values)
+            const float v = pcm[i];
+            if (!(v >= -8.0f && v <= 8.0f)) pcm[i] = v > 8.0f ? 8.0f : v < -8.0f ? -8.0f : 0.0f;
+        }
         frame_ = (unsigned)(info.samples / info.channels);
     }
     return true;

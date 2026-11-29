@@ -51,7 +51,7 @@ AUDIO_SRCS    := $(wildcard src/audio/*.cpp)
 SDRC_SRCS     := $(wildcard src/sdrconnect/*.cpp)
 CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
 APP_SRCS      := $(wildcard src/app/*.cpp)
-GFX_SRCS      := $(addprefix $(GRAPHICX)/src/,graphicx.cpp terminal.cpp color.cpp canvas.cpp ui.cpp widgets.cpp png.cpp image_io.cpp)
+GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 
 LIB_RTLSDR   := build/lib/libtuiradio-rtlsdr.a
 LIB_DSP      := build/lib/libtuiradio-dsp.a
@@ -65,7 +65,7 @@ LIBS         := $(LIB_RTLSDR) $(LIB_DSP) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_AUD
 TESTS    := $(patsubst tests/%.cpp,bin/%,$(wildcard tests/test_*.cpp))
 EXAMPLES := $(patsubst examples/%.cpp,bin/example-%,$(wildcard examples/*.cpp))
 
-.PHONY: all libs examples tools test install clean check-static
+.PHONY: all libs examples tools test install clean check-static check-no-render
 
 all: bin/tuiradio
 
@@ -101,12 +101,32 @@ bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# The interface test runs the whole program's screen offscreen (Graphicx
+# TestScreen): it links the app (without main.o) and every library.
+bin/test_ui_layout: build/tests/test_ui_layout.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+# The security test feeds hostile files, peers and text to the app's own
+# code (Store, Source, SafeText, Options): it links the app too.
+bin/test_security_app: build/tests/test_security_app.o $(filter-out build/src/app/main.o,$(call obj,$(APP_SRCS))) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-test: $(TESTS)
+test: $(TESTS) check-no-render
 	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t | tail -3; done
+
+# TUIRadio draws nothing itself: every pixel and cell comes from Graphicx
+# widgets.  This fails if src/app paints (Painter, Canvas, Surface,
+# DotCanvas), defines its own widget, or places things by hand.
+check-no-render:
+	@if grep -nE '\b(Painter|Canvas|Surface|DotCanvas)\b|: *public +(gfx::ui::)?Widget\b|[^a-zA-Z_.]rect\(|onDrawBackground|onDrawOverlay|onLayout' src/app/*.cpp src/app/*.h; then \
+	  echo "check-no-render: drawing or layout code in src/app (use Graphicx widgets and layouts)"; exit 1; \
+	else echo "check-no-render: src/app has no drawing code"; fi
 
 build/gfx/%.o: $(GRAPHICX)/%.cpp
 	@mkdir -p $(dir $@)

@@ -18,7 +18,8 @@
 //
 //  Contributing
 //  ------------
-//  Keep push() cheap: it runs on the sound-writing threads.
+//  Keep push() cheap: it runs on the sound-writing threads.  It refuses a
+//  rate that is not positive and finite (the ring is sized from it).
 // ============================================================================
 #include "AudioAnalyzer.h"
 
@@ -45,7 +46,7 @@ void AudioAnalyzer::clear() {
 }
 
 void AudioAnalyzer::push(const float* stereo, std::size_t frames, double rate) {
-    if (!(rate > 0) || frames == 0) return;
+    if (!(rate > 0) || !std::isfinite(rate) || frames == 0) return;   // (an infinite rate would size the ring from inf)
     if (rate != rate_ || ring_.empty()) {
         rate_ = rate;
         capacity_ = static_cast<std::size_t>(seconds_ * rate) + 1;

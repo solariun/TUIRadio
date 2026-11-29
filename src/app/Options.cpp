@@ -10,9 +10,18 @@
 //  -------------------
 //  Command-line parsing and the --help text.  Every option is documented in
 //  usage(); keep the two in step (and the README's option table).
+//
+//  Contributing
+//  ------------
+//  Numbers are parsed strictly (the whole text, finite: no atof/atoi, which
+//  turn "abc" into 0 and "1e999" into inf) and sanitize() clamps every
+//  setting, from the command line or settings.ini, to a range the radio
+//  can use: nothing downstream should ever see NaN, inf or a rate of 0.
 // ============================================================================
 #include "Options.h"
 
+#include <climits>
+#include <cmath>
 #include <cstdlib>
 
 #include "Bands.h"
@@ -35,6 +44,54 @@ Options::Options()
       fresh(false),
       upconverter(0) {}
 
+namespace {
+
+// The whole text as a finite number.
+bool number(const std::string& text, double& out) {
+    if (text.empty()) return false;
+    char* end = 0;
+    double v = std::strtod(text.c_str(), &end);
+    if (!end || end == text.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+bool integer(const std::string& text, int& out) {
+    double v;
+    if (!number(text, v) || v != std::floor(v) || v < INT_MIN || v > INT_MAX) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+double clampTo(double v, double lo, double hi, double fallback) {
+    if (!std::isfinite(v)) return fallback;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+int clampTo(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+}  // namespace
+
+void sanitize(Options& o) {
+    RadioSettings d;  // the defaults, for what is not even a number
+    RadioSettings& r = o.radio;
+    r.frequency = clampTo(r.frequency, 1e3, 6e9, d.frequency);
+    r.bandwidth = clampTo(r.bandwidth, 0, 10e6, 0);
+    r.volume = clampTo(r.volume, 0, 2, d.volume);
+    r.squelchDb = clampTo(r.squelchDb, -200, 0, d.squelchDb);
+    r.gainDb = clampTo(r.gainDb, -1, 100, d.gainDb);
+    r.ppm = clampTo(r.ppm, -1000, 1000, 0);
+    r.deemphasisUs = clampTo(r.deemphasisUs, 0, 1000, d.deemphasisUs);
+    r.directSampling = clampTo(r.directSampling, 0, 2);
+    r.noiseReduction = clampTo(r.noiseReduction, 0, 3);
+    r.voiceCleaner = clampTo(r.voiceCleaner, 0, 4);
+    r.humFilterHz = r.humFilterHz == 50 || r.humFilterHz == 60 ? r.humFilterHz : 0;
+    r.decoderShift = clampTo(r.decoderShift, -1e6, 1e6, 0);
+    if (r.fftSize < 256 || r.fftSize > 65536 || (r.fftSize & (r.fftSize - 1))) r.fftSize = d.fftSize;
+    o.sampleRate = clampTo(o.sampleRate, kMinSampleRate, kMaxSampleRate, 2048000);
+    o.fileCenter = clampTo(o.fileCenter, 0, 6e9, 100e6);
+    o.upconverter = clampTo(o.upconverter, 0, 6e9, 0);
+    o.headlessSeconds = clampTo(o.headlessSeconds, 0, 1e9, 0);
+    if (o.device < 0) o.device = 0;
+}
+
 const char* versionString() { return "tuiradio 0.6.0 (C++11 terminal radio, based on OFFgrid-SDR 2.5)"; }
 
 std::string parse(int argc, char** argv, Options& o) {
@@ -49,7 +106,7 @@ std::string parse(int argc, char** argv, Options& o) {
         else if (a == "--demo") o.source = SourceKind::Demo;
         else if (a == "--device" && hasValue) {
             o.source = SourceKind::Rtl;
-            o.device = std::atoi(v.c_str());
+            if (!integer(v, o.device) || o.device < 0) return "--device: a stick number from --list: " + v;
             ++i;
         } else if (a == "--tcp" && hasValue) {
             o.source = SourceKind::Tcp;
@@ -75,30 +132,34 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if ((a == "-r" || a == "--rate") && hasValue) {
             if (!parseFrequency(v, o.sampleRate)) return "--rate: not a rate: " + v;  // "2.4" = 2.4 MS/s
+            if (o.sampleRate < kMinSampleRate || o.sampleRate > kMaxSampleRate) return "--rate: from 8 kS/s to 20 MS/s: " + v;
             ++i;
         } else if ((a == "-g" || a == "--gain") && hasValue) {
-            o.radio.gainDb = (v == "auto") ? -1 : std::atof(v.c_str());
+            if (v == "auto") o.radio.gainDb = -1;
+            else if (!number(v, o.radio.gainDb) || o.radio.gainDb < 0 || o.radio.gainDb > 100) return "--gain: dB from 0 to 100, or auto: " + v;
             ++i;
         } else if (a == "--ppm" && hasValue) {
-            o.radio.ppm = std::atof(v.c_str());
+            if (!number(v, o.radio.ppm) || std::fabs(o.radio.ppm) > 1000) return "--ppm: from -1000 to 1000: " + v;
             ++i;
         } else if (a == "--bias-tee") o.radio.biasTee = true;
         else if (a == "--direct" && hasValue) {
-            o.radio.directSampling = std::atoi(v.c_str());
+            if (!integer(v, o.radio.directSampling) || o.radio.directSampling < 0 || o.radio.directSampling > 2) return "--direct: 0, 1 or 2";
             ++i;
         } else if (a == "--squelch" && hasValue) {
-            o.radio.squelchDb = std::atof(v.c_str());
+            if (!number(v, o.radio.squelchDb)) return "--squelch: dBFS, e.g. -60: " + v;
             ++i;
         } else if (a == "--volume" && hasValue) {
-            o.radio.volume = std::atof(v.c_str()) / 100.0;
+            double pct;
+            if (!number(v, pct) || pct < 0 || pct > 200) return "--volume: from 0 to 200: " + v;
+            o.radio.volume = pct / 100.0;
             ++i;
         } else if (a == "--deemph" && hasValue) {
-            o.radio.deemphasisUs = std::atof(v.c_str());
+            if (!number(v, o.radio.deemphasisUs) || o.radio.deemphasisUs < 0 || o.radio.deemphasisUs > 1000) return "--deemph: 50 or 75";
             ++i;
         } else if (a == "--mono") o.radio.stereo = false;
         else if (a == "--fft" && hasValue) {
-            int n = std::atoi(v.c_str());
-            if (n < 256 || n > 65536 || (n & (n - 1))) return "--fft: a power of two from 256 to 65536";
+            int n = 0;
+            if (!integer(v, n) || n < 256 || n > 65536 || (n & (n - 1))) return "--fft: a power of two from 256 to 65536";
             o.radio.fftSize = n;
             ++i;
         } else if (a == "--theme" && hasValue) {
@@ -115,7 +176,7 @@ std::string parse(int argc, char** argv, Options& o) {
             o.audioDevice = v;
             ++i;
         } else if (a == "--headless" && hasValue) {
-            o.headlessSeconds = std::atof(v.c_str());
+            if (!number(v, o.headlessSeconds) || o.headlessSeconds <= 0) return "--headless: seconds, more than 0: " + v;
             ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;

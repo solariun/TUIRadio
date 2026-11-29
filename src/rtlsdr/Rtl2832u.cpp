@@ -34,6 +34,8 @@
 //  ------------
 //  Keep this file chip-only; tuner logic goes to R82xx.cpp, policy (when to
 //  enter direct sampling, what to re-apply after a ppm change) to RtlSdr.cpp.
+//  Register helpers check their lengths (1..4 bytes) and throw IoError
+//  rather than write past a local buffer.
 // ============================================================================
 #include "Rtl2832u.h"
 
@@ -110,6 +112,7 @@ void Rtl2832u::readControl(std::uint16_t value, std::uint16_t index, std::uint8_
 // ---------------------------------------------------------------------------
 
 void Rtl2832u::setUsbReg(std::uint16_t address, std::uint32_t value, int length) {
+    if (length < 1 || length > 4) throw IoError("setUsbReg: bad length");
     std::uint8_t data[4];
     for (int i = 0; i < length; ++i) data[i] = static_cast<std::uint8_t>(value >> (8 * i));  // little-endian
     writeControl(address, kBlockUsb | kWriteFlag, data, static_cast<std::uint16_t>(length));
@@ -126,6 +129,7 @@ std::uint8_t Rtl2832u::getSysReg(std::uint16_t address) {
 }
 
 void Rtl2832u::setDemodReg(std::uint8_t page, std::uint16_t address, std::uint32_t value, int length) {
+    if (length < 1 || length > 4) throw IoError("setDemodReg: bad length");
     std::uint8_t data[4];
     for (int i = 0; i < length; ++i) {
         data[i] = static_cast<std::uint8_t>(value >> (8 * (length - 1 - i)));  // big-endian
@@ -152,6 +156,7 @@ void Rtl2832u::setI2CReg(std::uint8_t i2cAddress, std::uint8_t reg, std::uint8_t
 
 std::vector<std::uint8_t> Rtl2832u::getI2CRegBuffer(std::uint8_t i2cAddress, std::uint8_t reg, std::size_t length) {
     writeControl(i2cAddress, kBlockI2C | kWriteFlag, &reg, 1);
+    if (length > 0xFFFF) throw IoError("getI2CRegBuffer: bad length");
     std::vector<std::uint8_t> data(length);
     if (length) readControl(i2cAddress, kBlockI2C, &data[0], static_cast<std::uint16_t>(length));
     return data;

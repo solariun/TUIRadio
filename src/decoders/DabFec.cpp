@@ -37,8 +37,14 @@
 //  ------------
 //  Changing a table here changes both the receiver and the demo multiplex:
 //  run tests/test_decoders_dab.cpp.  Mark changes "Addition to the JS".
+//  Every protection profile must fit its sub-channel: puncturedLength() <=
+//  CUs x 64 (the depuncturer reads that many soft bits; checked for every
+//  table entry by tests/test_security_decoders.cpp).  text() is the one way
+//  labels and the DLS leave this layer: its output is safeText().
 // ============================================================================
 #include "DabInternal.h"
+
+#include "Decoder.h"
 
 #include <cmath>
 #include <cstdio>
@@ -203,7 +209,9 @@ const Tables& tables() {
 
 const int kImap[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
 
-// the UEP table (EN 300 401 table 8): index -> [CUs, protection level, kbit/s] (JS DAB_UEP)
+// the UEP table (EN 300 401 table 8): index -> [CUs, protection level, kbit/s] (JS DAB_UEP; Addition to the JS:
+// index 45, 192 kbit/s level 3, is 140 CUs as the standard says (the JS had 128, smaller than its own puncturing
+// profile needs: the depuncturer read past the sub-channel))
 const UepRow kUep[64] = {
     {16, 5, 32},   {21, 4, 32},   {24, 3, 32},   {29, 2, 32},   {35, 1, 32},   {24, 5, 48},   {29, 4, 48},
     {35, 3, 48},   {42, 2, 48},   {52, 1, 48},   {29, 5, 56},   {35, 4, 56},   {42, 3, 56},   {52, 2, 56},
@@ -211,7 +219,7 @@ const UepRow kUep[64] = {
     {58, 3, 80},   {70, 2, 80},   {84, 1, 80},   {48, 5, 96},   {58, 4, 96},   {70, 3, 96},   {84, 2, 96},
     {104, 1, 96},  {58, 5, 112},  {70, 4, 112},  {84, 3, 112},  {104, 2, 112}, {64, 5, 128},  {84, 4, 128},
     {96, 3, 128},  {116, 2, 128}, {140, 1, 128}, {80, 5, 160},  {104, 4, 160}, {116, 3, 160}, {140, 2, 160},
-    {168, 1, 160}, {96, 5, 192},  {116, 4, 192}, {128, 3, 192}, {168, 2, 192}, {208, 1, 192}, {116, 5, 224},
+    {168, 1, 160}, {96, 5, 192},  {116, 4, 192}, {140, 3, 192}, {168, 2, 192}, {208, 1, 192}, {116, 5, 224},
     {140, 4, 224}, {168, 3, 224}, {208, 2, 224}, {232, 1, 224}, {128, 5, 256}, {168, 4, 256}, {192, 3, 256},
     {232, 2, 256}, {280, 1, 256}, {160, 5, 320}, {208, 4, 320}, {280, 2, 320}, {192, 5, 384}, {280, 3, 384},
     {416, 1, 384}};
@@ -565,17 +573,20 @@ std::string text(const unsigned char* b, std::size_t n, int cs) {
             s.append(reinterpret_cast<const char*>(b + i), static_cast<std::size_t>(len));
             i += static_cast<std::size_t>(len);
         }
-        return trim(s);
+        return trim(safeText(s));
     }
     if (cs == 6) {
-        for (std::size_t i = 0; i + 1 < n; i += 2) appendUtf8(s, (static_cast<unsigned>(b[i]) << 8) | b[i + 1]);
-        return trim(s);
+        for (std::size_t i = 0; i + 1 < n; i += 2) {
+            const unsigned cp = (static_cast<unsigned>(b[i]) << 8) | b[i + 1];
+            appendUtf8(s, cp >= 0xd800 && cp < 0xe000 ? 0xfffd : cp);   // (Addition to the JS: a surrogate is U+FFFD)
+        }
+        return trim(safeText(s));   // (Addition to the JS: UCS-2 surrogates -> U+FFFD, no control characters)
     }
     for (std::size_t i = 0; i < n; ++i) {
         const unsigned cp = kEbuLatin[b[i]];
         if (cp) appendUtf8(s, cp);   // (Addition to the JS: a 0 byte leaves nothing, not a NUL)
     }
-    return trim(s);
+    return trim(safeText(s));
 }
 
 std::vector<unsigned char> plusAsc(const AacFormat& f) {

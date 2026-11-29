@@ -127,11 +127,13 @@ rate); `make test` runs every test (DSP and decoders).
 
 ```bash
 echo 'blacklist dvb_usb_rtl28xxu' | sudo tee /etc/modprobe.d/rtl-sdr-blacklist.conf
-echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"' | sudo tee /etc/udev/rules.d/20-rtlsdr.rules
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-rtlsdr.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-Then unplug and replug the stick. (`tuiradio` also detaches the TV driver by itself
+Then unplug and replug the stick. `TAG+="uaccess"` gives the stick to the user
+logged in at the machine; on a headless system use `GROUP="plugdev", MODE="0660"`
+and add yourself to that group instead. TUIRadio never needs root. (`tuiradio` also detaches the TV driver by itself
 when it can.) Sound: `tuiradio` opens the ALSA device directly; when PipeWire or
 PulseAudio already owns it (the usual desktop), it plays through `pw-cat`,
 `pacat` or `aplay` instead. `--audio hw:1,0` or `--audio pipe:COMMAND` chooses.
@@ -230,15 +232,40 @@ src/decoders/ decoders: Cw, Rtty, Psk, Navtex (+DSC), Hell, Fax, Sstv, Time (+Cl
 src/codecs/   AAC (FAAD2 port) and MP2 (pl_mpeg port)
 src/sdrconnect/  WebSocket and the SDRconnect client
 src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe)
-src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui, Store (settings, memories,
+src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
+              Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
               labels, log), Bands, Options, main
 tools/        rtl-probe
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
-tests/        test_dsp, test_filters, test_analysis, test_codecs, test_sdrconnect,
-              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,ftx,wspr,dab,drm}
-external/Graphicx   the terminal graphics and widget library (git submodule)
+tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
+              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,ftx,wspr,dab,drm},
+              test_ui_layout (the whole screen, offscreen)
+external/Graphicx   the terminal graphics and widget library (git submodule): every widget, layout,
+              menu, dialog and picture export TUIRadio shows
 spec.md       the specification: requirements, design, decisions, evidence, open problems
+CONTRIBUTING.md     how to change TUIRadio
 ```
+
+## Security
+
+Anyone with a transmitter can send TUIRadio crafted signals, so everything it
+receives is treated as hostile (spec D31):
+
+- Every decoder and codec bounds what it reads and allocates; they were fuzzed
+  with ~195 million hostile inputs under the address and undefined-behaviour
+  sanitizers.
+- Text from the air (station names, radio text, messages) never reaches the
+  terminal, a file name, a CSV field or a log with control characters.
+  Slideshow pictures are size-checked and decoded with strict limits.
+- Files are written atomically or as new files, never through symlinks:
+  settings at 0600 in a 0700 directory, and saved pictures, CSV and IQ never
+  overwrite. `--restore` only restores `settings.ini` and `clock.txt`.
+- rtl_tcp and SDRconnect peers are timed out and cannot exhaust memory.
+- No shell ever sees received data.
+
+Options are range-checked: `--rate` must be 8 kS/s to 20 MS/s, and bad
+numbers are errors. Report security problems privately to the maintainer
+through GitHub.
 
 ## Credits and license
 

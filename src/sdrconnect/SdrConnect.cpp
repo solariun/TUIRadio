@@ -49,6 +49,13 @@
 //  When changing behaviour, check the matching JS function first: most odd
 //  details here (5 kHz tolerance, 0.8 s, 250 ms, the antenna letters) are
 //  fixes from the field, explained in the JS's comments and repeated here.
+//  SDRconnect is a network peer, so treat what it says as untrusted:
+//  toNum() gives only finite numbers (NaN otherwise) and every number is
+//  range-checked before it becomes an int, a size or a resampling step;
+//  property names and values are cleaned (cleanPeerText: no control
+//  characters, valid UTF-8, length-capped) and their count capped
+//  (kMaxProperties) before they are kept, since they reach status texts
+//  and the application's screen.
 // ============================================================================
 #include "SdrConnect.h"
 
@@ -220,18 +227,69 @@ std::string trimStr(const std::string& s) {
     std::size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
     return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
 }
+// A finite number, or NaN (never inf: "1e999" from a peer is not a number).
 double toNum(const std::string& s) {
     std::string t = trimStr(s);
-    if (t.empty()) return NAN;
+    if (t.empty() || t.size() > 64) return NAN;
     char* end = 0;
     double v = std::strtod(t.c_str(), &end);
-    return end && *end == '\0' ? v : NAN;
+    return end && *end == '\0' && std::isfinite(v) ? v : NAN;
+}
+// A number from the peer as an int within [lo, hi] (NaN -> fallback).
+int toInt(double v, int lo, int hi, int fallback) {
+    if (std::isnan(v)) return fallback;
+    return v < lo ? lo : v > hi ? hi : static_cast<int>(v);
 }
 bool isTrue(const std::string& s) { return lowerStr(trimStr(s)) == "true"; }
 std::string intStr(double v) {
     char b[32];
-    std::snprintf(b, sizeof b, "%lld", static_cast<long long>(std::floor(v + 0.5)));  // Math.round
+    if (!std::isfinite(v)) v = 0;
+    v = std::max(-9.0e15, std::min(9.0e15, std::floor(v + 0.5)));  // Math.round (and never UB in the cast)
+    std::snprintf(b, sizeof b, "%lld", static_cast<long long>(v));
     return b;
+}
+
+// The properties the client itself asks for and acts on.
+bool isKnownProperty(const std::string& n) {
+    static const char* const known[] = {"active_antenna", "active_device", "api_version", "audio_mute",
+                                        "audio_volume_percent", "can_control", "device_center_frequency",
+                                        "device_sample_rate", "device_vfo_frequency", "lna_state", "lna_state_max",
+                                        "lna_state_min", "overload", "spectrum_base", "spectrum_ref_level", "started",
+                                        "valid_antennas", "valid_devices", "demodulator", "filter_bandwidth"};
+    for (std::size_t i = 0; i < sizeof known / sizeof known[0]; ++i)
+        if (n == known[i]) return true;
+    return false;
+}
+
+// The peer's text, kept: control characters dropped, invalid UTF-8 as '?',
+// at most maxBytes (properties reach status texts and the screen).
+const std::size_t kMaxProperties = 512;
+const std::size_t kMaxPropertyBytes = 16384;
+std::string cleanPeerText(const std::string& s, std::size_t maxBytes) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size() && o.size() < maxBytes;) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (c >= 0x20 && c != 0x7F) o += static_cast<char>(c);
+            else if (c == '\t' || c == '\n' || c == '\r') o += ' ';
+            ++i;
+            continue;
+        }
+        std::size_t n = c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        unsigned cp = n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
+        bool ok = n > 0 && i + n <= s.size();
+        for (std::size_t k = 1; ok && k < n; ++k) {
+            unsigned char d = static_cast<unsigned char>(s[i + k]);
+            ok = (d & 0xC0) == 0x80;
+            cp = (cp << 6) | (d & 0x3Fu);
+        }
+        const unsigned minCp = n == 2 ? 0x80 : n == 3 ? 0x800 : 0x10000;
+        ok = ok && cp >= minCp && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+        if (!ok) { o += '?'; ++i; continue; }
+        if (!(cp >= 0x80 && cp <= 0x9F) && o.size() + n <= maxBytes) o.append(s, i, n);  // (C1 controls dropped)
+        i += n;
+    }
+    return o;
 }
 std::vector<std::string> splitList(const std::string& s) {
     std::vector<std::string> out;
@@ -465,16 +523,15 @@ struct Client::Impl {
     // the RSP's samples for 250 ms after it are dropped (settling)
     void applyGain(Outbox& ob) {
         if (gainMode == GainLeave || !connectedLocked() || !startedLocked()) return;
-        double lo = toNum(prop("lna_state_min")), hi = toNum(prop("lna_state_max"));
-        if (std::isnan(lo)) lo = 0;
-        if (std::isnan(hi)) hi = 0;
+        // (LNA states are small numbers: anything else from the peer is clamped)
+        double lo = toInt(toNum(prop("lna_state_min")), -1000, 1000, 0), hi = toInt(toNum(prop("lna_state_max")), -1000, 1000, 0);
         if (!(hi > lo)) return;
         int ilo = static_cast<int>(lo), ihi = static_cast<int>(hi), lna;
         if (gainMode == GainAuto) lna = static_cast<int>(std::floor(lo + (hi - lo) / 2 + 0.5));
         else if (gainMode == GainFraction) lna = Client::lnaForFraction(gainFraction, ilo, ihi);
         else lna = std::max(ilo, std::min(ihi, gainState));
         double cur = toNum(prop("lna_state"));
-        if ((!std::isnan(cur) && static_cast<int>(cur) == lna) || lna == lnaSent) return;
+        if ((!std::isnan(cur) && toInt(cur, -1000, 1000, 0) == lna) || lna == lnaSent) return;
         lnaSent = lna;
         settleUntil = Clock::now() + std::chrono::milliseconds(250);
         q(ob, "set_property", "lna_state", lnaStr(lna));
@@ -774,8 +831,15 @@ struct Client::Impl {
                 WebSocket::Message msg;
                 WebSocket::Result r = w->receive(msg, 20);
                 if (r == WebSocket::GotMessage) {
-                    if (msg.binary) handleBinary(msg.data);
-                    else handleText(msg.data);
+                    // A failure (out of memory on a hostile message) drops the message,
+                    // never the program.
+                    try {
+                        if (msg.binary) handleBinary(msg.data);
+                        else handleText(msg.data);
+                    } catch (const std::exception&) {
+                        std::lock_guard<std::mutex> lk(m);
+                        ++dropped;
+                    }
                 } else if (r == WebSocket::Closed) {
                     onClosed(w);
                 }
@@ -936,16 +1000,19 @@ struct Client::Impl {
         std::map<std::string, std::string> msg;
         if (!json::parseFlat(text, msg)) return;
         const std::string& type = msg["event_type"];
-        const std::string& name = msg["property"];
+        const std::string name = cleanPeerText(msg["property"], 128);
         std::map<std::string, std::string>::iterator dv = msg.find("device");
         if ((type != "get_property_response" && type != "property_changed") || name.empty()) return;
         if (dv != msg.end() && !dv->second.empty() && dv->second != "primary") return;
-        const std::string value = msg["value"];
+        const std::string value = cleanPeerText(msg["value"], kMaxPropertyBytes);
         Outbox ob;
         PropertyCallback pcb;
         bool launchRestart = false;
         {
             std::lock_guard<std::mutex> lk(m);
+            // (a peer inventing names without end can't grow the table without end;
+            //  the properties this client relies on always get in)
+            if (!props.count(name) && props.size() >= kMaxProperties && !isKnownProperty(name)) return;
             props[name] = value;
             pcb = propCb;
             if (name == "device_center_frequency" && wantCenter > 0) {
@@ -987,6 +1054,8 @@ struct Client::Impl {
         }
     }
 
+    static const std::size_t kMaxBlock = 1u << 20;  // samples a message may become (~0.5 s at 2 MS/s)
+
     void handleBinary(const std::string& d) {
         if (d.size() < 6) return;
         const unsigned char* p = reinterpret_cast<const unsigned char*>(d.data());
@@ -1013,8 +1082,14 @@ struct Client::Impl {
                 if (!deliver) ++dropped;
                 icb = iqCb;
                 double dr = toNum(prop("device_sample_rate"));
-                devRate = std::isnan(dr) ? 0 : dr;
+                devRate = std::isnan(dr) || dr < 1e3 || dr > 1e8 ? 0 : dr;  // (a rate an RSP could run at, else unknown)
                 outRate = wantRate > 0 ? wantRate : devRate;
+                // Resampled at most 64:1 either way: a peer claiming a rate absurdly far
+                // from ours must not make a block into gigabytes (it is dropped instead).
+                if (deliver && devRate > 0 && outRate > 0 && (devRate / outRate > 64 || outRate / devRate > 64)) {
+                    deliver = false;
+                    ++dropped;
+                }
                 lo = loErr;
                 reset = dspReset;
                 dspReset = false;
@@ -1068,6 +1143,18 @@ struct Client::Impl {
             rsPos = 1.0;
         }
         if (!deliver) return;
+        // One message never makes more than kMaxBlock samples after
+        // resampling (a peer's rates and message sizes are not trusted:
+        // 64:1 on a 16 MB message would still be gigabytes).
+        {
+            const double inSamples = static_cast<double>((d.size() - 2) / 4);
+            const double ratio = devRate > 0 && outRate > 0 ? outRate / devRate : 1.0;
+            if (inSamples > static_cast<double>(kMaxBlock) || inSamples * ratio > static_cast<double>(kMaxBlock)) {
+                std::lock_guard<std::mutex> lk(m);
+                ++dropped;
+                return;
+            }
+        }
         in.resize((d.size() - 2) / 4);
         std::size_t n = Client::s16ToComplex(p + 2, d.size() - 2, in.data());
         const std::complex<float>* res = in.data();
@@ -1512,13 +1599,12 @@ bool Client::lnaRange(int& minState, int& maxState) const {
     std::lock_guard<std::mutex> lk(d_->m);
     double lo = toNum(d_->prop("lna_state_min")), hi = toNum(d_->prop("lna_state_max"));
     if (std::isnan(lo) || std::isnan(hi) || !(hi > lo)) return false;
-    minState = static_cast<int>(lo);
-    maxState = static_cast<int>(hi);
-    return true;
+    minState = toInt(lo, -1000, 1000, 0);
+    maxState = toInt(hi, -1000, 1000, 0);
+    return maxState > minState;
 }
 int Client::lnaState() const {
-    double v = toNum(property("lna_state"));
-    return std::isnan(v) ? -1 : static_cast<int>(v);
+    return toInt(toNum(property("lna_state")), -1000, 1000, -1);
 }
 // sdrcLnaFor: the slider's first 90% over the safe 70% of the range (from the
 // least gain), the last 10% over the rest, to full gain (state lo)

@@ -24,15 +24,32 @@
 //        src/rtlsdr/*.cpp src/usb/UsbLinux.cpp
 //
 //  Exit status: 0 = streamed fine, 1 = no stick / error, 2 = data shortfall.
+//
+//  Contributing
+//  ------------
+//  The stick's USB strings come from the hardware: they are printed only
+//  through shown() (printable ASCII; anything else as '?').  Never needs
+//  root: see the udev rule in src/usb/UsbLinux.cpp.
 // ============================================================================
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <string>
 #include <thread>
 
 #include "../src/rtlsdr/RtlSdr.h"
 
 namespace {
+
+// Text from the device, safe for the terminal.
+std::string shown(const std::string& s) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        o += ((c >= 0x20 && c < 0x7F) || c == '\n') ? static_cast<char>(c) : '?';
+    }
+    return o;
+}
 
 std::atomic<unsigned long long> gBytes(0);
 std::atomic<unsigned long long> gTransfers(0);
@@ -53,12 +70,12 @@ int main() {
     for (std::size_t i = 0; i < sticks.size(); ++i) {
         const usb::DeviceInfo& s = sticks[i];
         std::printf("[%zu] %04x:%04x  %s / %s  serial %s  at %s\n", i, s.vendorId, s.productId,
-                    s.manufacturer.c_str(), s.product.c_str(), s.serial.c_str(), s.path.c_str());
+                    shown(s.manufacturer).c_str(), shown(s.product).c_str(), shown(s.serial).c_str(), shown(s.path).c_str());
     }
 
     rtlsdr::RtlSdr sdr;
     if (!sdr.open(sticks[0])) {
-        std::printf("Open failed: %s\n", sdr.error().c_str());
+        std::printf("Open failed: %s\n", shown(sdr.error()).c_str());
         return 1;
     }
     std::printf("Tuner: %s%s\n", sdr.tunerName().c_str(), sdr.isBlogV4() ? " (Blog V4)" : "");

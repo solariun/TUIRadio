@@ -29,7 +29,9 @@
 //
 //  Contributing
 //  ------------
-//  Keep the function names parallel to the JavaScript.
+//  Keep the function names parallel to the JavaScript.  process() refuses
+//  a rate that is not positive and finite; DscDecoder::parse() takes any
+//  symbol list, even empty (tests/test_security_decoders.cpp).
 // ============================================================================
 #include "Navtex.h"
 #include "Codes.h"
@@ -181,7 +183,7 @@ void NavtexDecoder::tuneUp() {
 }
 
 void NavtexDecoder::process(const float* x, std::size_t n, double rate) {
-    if (rate <= 0) return;
+    if (!(rate > 0) || !std::isfinite(rate)) return;   // (a NaN or infinite rate refused too: it would size buffers)
     if (rate != rate_) setRate(rate);
     const double R = rate_, SPB = spb_, a = 1 - std::exp(-2 * kPi * 75 / R);
     if (rotMark_ != mark_) { const double w = 2 * kPi * mark_ / R; rmRe_ = std::cos(w); rmIm_ = std::sin(w); rotMark_ = mark_; }
@@ -447,6 +449,7 @@ void DscDecoder::flush() {   // the signal ended mid-call
 }
 
 void DscDecoder::parse(const std::vector<int>& s) {
+    if (s.empty()) return;   // (added in this port: s[0] below)
     // the fields start after the format symbols (normally two; one if the other copy was damaged)
     const int fmt = s[0];
     std::size_t at = 0;

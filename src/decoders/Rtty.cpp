@@ -26,7 +26,8 @@
 //
 //  Contributing
 //  ------------
-//  Keep the function names parallel to the JavaScript.
+//  Keep the function names parallel to the JavaScript.  process() refuses
+//  a rate that is not positive and finite (it sizes buffers from it).
 // ============================================================================
 #include "Rtty.h"
 #include "Codes.h"
@@ -195,7 +196,7 @@ void RttyCore::emit(int code) {
 }
 
 void RttyCore::process(const float* x, std::size_t n, double rate) {
-    if (rate <= 0) return;
+    if (!(rate > 0) || !std::isfinite(rate)) return;   // (a NaN or infinite rate refused too: it would size buffers)
     if (rate != rate_) setRate(rate);
     const double R = rate_;
     if (rotMark_ != mark) { const double w = 2 * kPi * mark / R; rmRe_ = std::cos(w); rmIm_ = std::sin(w); rotMark_ = mark; }
@@ -321,7 +322,7 @@ void RttyDecoder::reset() {
 }
 
 void RttyDecoder::process(const float* audio, std::size_t n, double rate) {
-    if (rate <= 0) return;
+    if (!(rate > 0) || !std::isfinite(rate)) return;   // (a NaN or infinite rate refused too: it would size buffers)
     const std::size_t step = std::max<std::size_t>(1, static_cast<std::size_t>(rate * 0.05));
     for (std::size_t i = 0; i < n; i += step) chunk(audio + i, std::min(step, n - i), rate);
 }

@@ -41,6 +41,10 @@
 //  * The pipe is aborted from the stream thread itself (AbortPipe), then the
 //    loop keeps running until every aborted request has called back; only
 //    then may the buffers be freed.
+//  * The device is untrusted hardware: its strings lose their control
+//    characters (cleanUsbString) before anyone prints them, the byte count
+//    of a completion is checked against the buffer, and transfer sizes are
+//    bounded (kMaxTransfer) before they become UInt32.  Never needs root.
 // ============================================================================
 #ifdef __APPLE__
 
@@ -80,6 +84,20 @@ std::string ioText(IOReturn code) {
     char buffer[96];
     std::snprintf(buffer, sizeof buffer, "%s (0x%08x)", name, static_cast<unsigned>(code));
     return buffer;
+}
+
+// The largest single bulk transfer we ask IOKit for.
+const std::size_t kMaxTransfer = 16u * 1024u * 1024u;
+
+// A USB string as text: ASCII control characters become '?' (programs
+// printing it still use their own printable()).
+std::string cleanUsbString(const std::string& s) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size() && o.size() < 126; ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        o += (c < 0x20 || c == 0x7F) ? '?' : static_cast<char>(c);
+    }
+    return o;
 }
 
 // Reads a CFString registry property of `service` as UTF-8 ("" if absent).
@@ -208,7 +226,7 @@ public:
             setError("USB bulk read: no such IN endpoint");
             return -1;
         }
-        UInt32 size = static_cast<UInt32>(length);
+        UInt32 size = static_cast<UInt32>(length > kMaxTransfer ? kMaxTransfer : length);
         IOReturn rc = (*intf_)->ReadPipeTO(intf_, pipe, data, &size, timeoutMs, timeoutMs);
         if (rc == kIOUSBTransactionTimeout || rc == kIOUSBPipeStalled) {
             // After a timeout or stall IOKit wants the data toggle reset on
@@ -224,7 +242,7 @@ public:
 
     bool startStream(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) {
         stopStream();
-        if (transfers < 1 || transferSize == 0) {
+        if (transfers < 1 || transfers > 256 || transferSize == 0 || transferSize > kMaxTransfer) {
             setError("startStream: bad transfer count or size");
             return false;
         }
@@ -321,6 +339,7 @@ private:
         bool keep = running_.load();
         if (result == kIOReturnSuccess) {
             consecutiveErrors_ = 0;
+            if (bytes > buffers_[i].size()) bytes = buffers_[i].size();  // (never past the buffer)
             if (keep && bytes > 0 && callback_) callback_(&buffers_[i][0], bytes);
         } else if (result == kIOReturnAborted) {
             keep = false;  // we are stopping
@@ -416,9 +435,9 @@ std::vector<DeviceInfo> Device::find(const std::vector<std::pair<std::uint16_t, 
             DeviceInfo info;
             info.vendorId = ids[k].first;
             info.productId = ids[k].second;
-            info.manufacturer = stringProperty(services[i], kUSBVendorString);
-            info.product = stringProperty(services[i], kUSBProductString);
-            info.serial = stringProperty(services[i], kUSBSerialNumberString);
+            info.manufacturer = cleanUsbString(stringProperty(services[i], kUSBVendorString));
+            info.product = cleanUsbString(stringProperty(services[i], kUSBProductString));
+            info.serial = cleanUsbString(stringProperty(services[i], kUSBSerialNumberString));
             info.path = locationText(services[i]);
             found.push_back(info);
             IOObjectRelease(services[i]);

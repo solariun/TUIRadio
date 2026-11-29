@@ -12,11 +12,20 @@
 //  by every implementation, and the null output (no sound card, --no-audio),
 //  which consumes samples at the right speed on a clock so the rest of the
 //  program behaves the same.
+//
+//  Contributing
+//  ------------
+//  An output is used from several threads at once (the DSP thread writes,
+//  the decoder and replay threads write, the interface asks queuedSeconds):
+//  every member they share is behind a mutex or atomic, the null output's
+//  clock included.  Samples may be NaN or huge: converters clamp, and treat
+//  NaN as silence.
 // ============================================================================
 #include "AudioOutput.h"
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 
 namespace audio {
 
@@ -85,23 +94,29 @@ public:
     int rate() const { return rate_; }
     std::string name() const { return "none"; }
     void write(const float*, std::size_t frames) {
+        std::lock_guard<std::mutex> lock(mutex_);
         drain();
         queued_ = std::min(queued_ + static_cast<double>(frames) / rate_, 0.5);
     }
     double queuedSeconds() const {
+        std::lock_guard<std::mutex> lock(mutex_);
         const_cast<NullOutput*>(this)->drain();
         return queued_;
     }
     unsigned underruns() const { return 0; }
-    void flush() { queued_ = 0; }
+    void flush() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queued_ = 0;
+    }
 
 private:
-    void drain() {
+    void drain() {  // (mutex_ held)
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
         queued_ = std::max(0.0, queued_ - std::chrono::duration<double>(now - last_).count());
         last_ = now;
     }
     int rate_;
+    mutable std::mutex mutex_;  // write (DSP, decoder, replay threads) vs queuedSeconds (all of them)
     double queued_;
     std::chrono::steady_clock::time_point last_;
 };

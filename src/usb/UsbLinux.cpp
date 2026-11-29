@@ -35,8 +35,15 @@
 //  Contributing
 //  ------------
 //  * Permissions: /dev/bus/usb nodes are root-only by default.  Users need a
-//    udev rule (see the error text in openNode()).  Do not "fix" this by
-//    asking people to run as root.
+//    udev rule (see the error text in Device::open()): TAG+="uaccess" gives
+//    the logged-in user the stick, nobody else; prefer it to MODE="0666".
+//    Do not "fix" this by asking people to run as root: nothing here needs
+//    privileges beyond opening that one node.
+//  * The device is untrusted hardware: its strings (manufacturer, product,
+//    serial) are cleaned of control characters before anyone prints them
+//    (cleanUsbString), the kernel's actual_length is checked against the
+//    buffer, and transfer sizes are bounded (kMaxTransfer) before they are
+//    cast to the ioctl structs' int/unsigned fields.
 //  * usbfs semantics worth knowing: a completed URB makes the fd *writable*
 //    (POLLOUT), not readable; DISCARDURB on an URB that already completed
 //    fails with EINVAL, which is fine; every submitted URB must be reaped
@@ -46,6 +53,7 @@
 
 #include "UsbDevice.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -85,6 +93,22 @@ std::string readSysfsLine(const std::string& path) {
     }
     return line;
 }
+
+// A USB string descriptor as text: ASCII control characters (an ESC in a
+// product name would reach the terminal) become '?', at most 126 bytes (a
+// descriptor's limit).  (Programs printing it still use their own
+// printable(): this layer can't judge UTF-8.)
+std::string cleanUsbString(const std::string& s) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size() && o.size() < 126; ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        o += (c < 0x20 || c == 0x7F) ? '?' : static_cast<char>(c);
+    }
+    return o;
+}
+
+// The largest single bulk transfer we ask the kernel for.
+const std::size_t kMaxTransfer = 16u * 1024u * 1024u;
 
 // Parses a sysfs number ("0bda" in hex for ids, "3" in decimal for bus/dev).
 bool parseNumber(const std::string& text, int base, unsigned long& out) {
@@ -150,6 +174,7 @@ public:
     }
 
     int bulkRead(std::uint8_t endpoint, std::uint8_t* data, std::size_t length, unsigned timeoutMs) {
+        if (length > kMaxTransfer) length = kMaxTransfer;
         struct usbdevfs_bulktransfer transfer;
         std::memset(&transfer, 0, sizeof transfer);
         transfer.ep = endpoint | 0x80u;  // IN endpoint
@@ -169,7 +194,7 @@ public:
 
     bool startStream(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) {
         stopStream();
-        if (transfers < 1 || transferSize == 0) {
+        if (transfers < 1 || transfers > 256 || transferSize == 0 || transferSize > kMaxTransfer) {
             setError("startStream: bad transfer count or size");
             return false;
         }
@@ -250,7 +275,8 @@ private:
             inFlight_[i] = false;
             bool keep = running_.load();
             if (done->status == 0 && done->actual_length > 0 && keep && callback_) {
-                callback_(&buffers_[i][0], static_cast<std::size_t>(done->actual_length));
+                std::size_t n = std::min(static_cast<std::size_t>(done->actual_length), buffers_[i].size());
+                callback_(&buffers_[i][0], n);
             } else if (done->status == -EPIPE && keep) {
                 // Endpoint stalled: clear the halt and carry on.
                 unsigned int ep = endpoint_;
@@ -348,9 +374,9 @@ std::vector<DeviceInfo> Device::find(const std::vector<std::pair<std::uint16_t, 
         DeviceInfo info;
         info.vendorId = static_cast<std::uint16_t>(vid);
         info.productId = static_cast<std::uint16_t>(pid);
-        info.manufacturer = readSysfsLine(base + "manufacturer");
-        info.product = readSysfsLine(base + "product");
-        info.serial = readSysfsLine(base + "serial");
+        info.manufacturer = cleanUsbString(readSysfsLine(base + "manufacturer"));
+        info.product = cleanUsbString(readSysfsLine(base + "product"));
+        info.serial = cleanUsbString(readSysfsLine(base + "serial"));
         char path[64];
         std::snprintf(path, sizeof path, "/dev/bus/usb/%03lu/%03lu", bus, dev);
         info.path = path;
@@ -370,10 +396,11 @@ std::unique_ptr<Device> Device::open(const DeviceInfo& info, int interfaceNumber
         error = "Cannot open " + info.path + ": " + errnoText(err);
         if (err == EACCES || err == EPERM) {
             error +=
-                ".\nYour user may not access this USB device.  Install a udev rule, e.g. "
-                "/etc/udev/rules.d/20-rtlsdr.rules containing\n"
+                ".\nYour user may not access this USB device (tuiradio never needs root).  Install a udev "
+                "rule, e.g. /etc/udev/rules.d/70-rtlsdr.rules containing\n"
                 "  SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"0bda\", ATTRS{idProduct}==\"2838\", "
-                "MODE=\"0666\"\n"
+                "TAG+=\"uaccess\"\n"
+                "(the logged-in user only; or GROUP=\"plugdev\", MODE=\"0660\" for a group)\n"
                 "then run 'sudo udevadm control --reload-rules && sudo udevadm trigger' and "
                 "replug the stick.  Also blacklist the DVB-T driver: echo 'blacklist "
                 "dvb_usb_rtl28xxu' | sudo tee /etc/modprobe.d/blacklist-rtlsdr.conf";

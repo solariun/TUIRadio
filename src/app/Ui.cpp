@@ -39,6 +39,11 @@
 //  ------------
 //  New controls: create the widget in Impl, add() it in build(), place it in
 //  layout(), and keep a key for it in bindKeys() and the help text.
+//  Files: names are built only from the clock and fileNamePart(); saved
+//  pictures and CSV are new files (writeNewFile: never over an existing
+//  file or through a link); clock.txt goes through Store.  Text from the
+//  air reaches here already printable (Radio does it); text typed by the
+//  user goes through Store::clean() before it is kept.
 // ============================================================================
 #include "Ui.h"
 
@@ -47,9 +52,13 @@
 #include <cstdio>
 #include <ctime>
 
-#include <graphicx/canvas.h>
+#include <graphicx/actions.h>
+#include <graphicx/dialogs.h>
+#include <graphicx/export.h>
 #include <graphicx/image_io.h>
+#include <graphicx/layout.h>
 #include <graphicx/png.h>
+#include <graphicx/views.h>
 #include <graphicx/terminal.h>
 #include <graphicx/widgets.h>
 
@@ -66,6 +75,7 @@
 #include "../dsp/SpectrumTools.h"
 #include "Bands.h"
 #include "DecoderPlan.h"
+#include "SafeText.h"
 
 namespace app {
 
@@ -74,10 +84,6 @@ using namespace gfx::ui;
 using terminal::Event;
 
 namespace {
-
-// Actions with no key of their own (menu items), and Shift+arrows.
-const int kActShiftRight = 0x200001, kActShiftLeft = 0x200002, kActPeakHold = 0x200003, kActAveraging = 0x200004,
-          kActAlerts = 0x200005, kActShowMemories = 0x200006, kActDeleteMemory = 0x200007;
 
 const double kSteps[] = {1, 10, 50, 100, 500, 1000, 2500, 5000, 8333.333333, 9000, 10000, 12500, 25000, 50000, 100000, 200000, 1000000};
 const int kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
@@ -114,230 +120,6 @@ void bandwidthRange(dsp::Mode m, double& lo, double& hi, double& step) {
     }
 }
 
-// A one-line text prompt in a framed popup (frequency, memory name, label,
-// log notes).  The caller sets title / label / onSubmit, then opens it.
-class Prompt : public Widget {
-public:
-    Prompt() : okX(0), cancelX(0) {
-        input.maxLength = 60;
-    }
-    std::string title, hint, error;
-    TextInput input;
-    int okX, cancelX;  // where the buttons were drawn (local columns, row 4)
-    bool focusable() const { return true; }
-    void draw(Painter& p, const Theme& t, bool) {
-        p.panel(p.bounds(), t.focus, t.panel, Border::Double, " " + title + " ");
-        Painter in = p.sub(rect(2, 2, p.width() - 4, 1));
-        input.draw(in, t, true);
-        if (!error.empty()) p.text(rect(2, 3, p.width() - 4, 1), error, t.bad, Align::Left);
-        else p.text(rect(2, 3, p.width() - 4, 1), hint.empty() ? std::string("Enter accepts, Esc cancels") : hint, t.dim, Align::Left);
-        // Clickable buttons (mouse users).
-        cancelX = p.width() - 2 - 10;
-        okX = cancelX - 1 - 6;
-        p.text(okX, 4, "[ OK ]", t.accentText, t.accent, Bold);
-        p.text(cancelX, 4, "[ Cancel ]", t.text, lerp(t.panel, t.text, 0.12));
-    }
-    bool handle(const Event& e) {
-        if (e.type == terminal::EventType::Mouse) {
-            if (e.button == terminal::MouseButton::Left && e.action == terminal::MouseAction::Release && e.y == 4) {
-                if (e.x >= okX && e.x < okX + 6 && input.onSubmit) input.onSubmit(input.text);
-                else if (e.x >= cancelX && e.x < cancelX + 10 && input.onCancel) input.onCancel();
-            } else if (e.y == 2) {
-                Event local = e;
-                local.x -= 2;
-                local.y = 0;
-                input.handle(local);  // place the cursor
-            }
-            return true;
-        }
-        return input.handle(e);
-    }
-};
-
-// The decoder's output: scrolling text, or the Hellschreiber picture.
-class DecoderView : public Widget {
-public:
-    DecoderView() : picture(false), lineMode(false), pictureId(~0u), pictureWidth(0), serviceMode(false) {}
-    std::string title;
-    std::string text;                              // everything decoded (last 16 kB)
-    std::vector<std::vector<float> > columns;      // Hell columns (last 2000)
-    bool picture;                                  // Hell strip
-    bool lineMode;                                 // FAX / SSTV picture
-    // FAX / SSTV: the picture being received, row by row (RGB bytes).
-    unsigned pictureId;
-    int pictureWidth;
-    std::vector<std::vector<unsigned char> > rows;
-    std::function<void()> onTitleClick;
-    // Multi-service decoders (DAB, DRM): the station list on the left, the
-    // text in the middle, the latest slideshow picture on the right.
-    bool serviceMode;
-    std::vector<dec::Service> services;
-    std::function<void(unsigned)> onSelectService;
-    Image slide;
-    // Called with the finished picture before a new one starts.
-    std::function<void(const Image&)> onPictureDone;
-
-    Image pictureImage() const {
-        Image img(pictureWidth, static_cast<int>(rows.size()), rgb(0, 0, 0));
-        for (size_t y = 0; y < rows.size(); ++y)
-            for (int x = 0; x < pictureWidth && static_cast<size_t>(x) * 3 + 2 < rows[y].size(); ++x)
-                img.set(x, static_cast<int>(y), rgb(rows[y][x * 3], rows[y][x * 3 + 1], rows[y][x * 3 + 2]));
-        return img;
-    }
-    void addLines(const std::vector<dec::PictureLine>& lines) {
-        for (size_t i = 0; i < lines.size(); ++i) {
-            const dec::PictureLine& l = lines[i];
-            if (l.picture != pictureId) {
-                if (!rows.empty() && onPictureDone) onPictureDone(pictureImage());
-                rows.clear();
-                pictureId = l.picture;
-                pictureWidth = static_cast<int>(l.rgb.size() / 3);
-            }
-            if (l.row < 0 || pictureWidth <= 0) continue;
-            if (static_cast<size_t>(l.row) >= rows.size()) rows.resize(static_cast<size_t>(l.row) + 1, std::vector<unsigned char>(static_cast<size_t>(pictureWidth) * 3, 0));
-            rows[static_cast<size_t>(l.row)] = l.rgb;
-            rows[static_cast<size_t>(l.row)].resize(static_cast<size_t>(pictureWidth) * 3, 0);
-        }
-    }
-    int listWidth() const { return std::min(34, std::max(18, bounds.width / 4)); }
-    bool handle(const Event& e) {
-        if (e.type == terminal::EventType::Mouse && e.y == 0 && e.button == terminal::MouseButton::Left &&
-            e.action == terminal::MouseAction::Press && onTitleClick) {
-            onTitleClick();
-            return true;
-        }
-        // A click on a station in the list chooses it.
-        if (serviceMode && e.type == terminal::EventType::Mouse && e.button == terminal::MouseButton::Left &&
-            e.action == terminal::MouseAction::Press && e.x >= 1 && e.x < 1 + listWidth() && e.y >= 1) {
-            size_t i = static_cast<size_t>(e.y - 1);
-            if (i < services.size() && onSelectService) onSelectService(services[i].id);
-            return true;
-        }
-        return false;
-    }
-    void addText(const std::string& s) {
-        text += s;
-        if (text.size() > 16384) text.erase(0, text.size() - 16384);
-    }
-    void addColumns(const std::vector<std::vector<float> >& c) {
-        columns.insert(columns.end(), c.begin(), c.end());
-        if (columns.size() > 2000) columns.erase(columns.begin(), columns.end() - 2000);
-    }
-    void clear() {
-        text.clear();
-        columns.clear();
-        rows.clear();
-        pictureId = ~0u;
-        pictureWidth = 0;
-    }
-    void draw(Painter& p, const Theme& t, bool focused) {
-        p.panel(p.bounds(), focused ? t.focus : t.border, t.panel, Border::Rounded, std::string());
-        if (p.width() > 4) p.text(rect(2, 0, p.width() - 4, 1), " " + title + " ", t.accent, Align::Left, Bold);
-        Rect in = inset(p.bounds(), 1);
-        in.x += 1;
-        in.width -= 2;
-        if (in.empty()) return;
-        if (serviceMode) {
-            // Left: the stations; right: the slide; middle: the text.
-            int lw = std::min(listWidth(), in.width / 2);
-            for (size_t i = 0; i < services.size() && static_cast<int>(i) < in.height; ++i) {
-                const dec::Service& sv = services[i];
-                Rgb fg = sv.selected ? t.accentText : (sv.audio ? t.text : t.dim);
-                Rgb bg = sv.selected ? t.accent : t.panel;
-                p.fill(rect(in.x, in.y + static_cast<int>(i), lw, 1), bg);
-                p.text(rect(in.x, in.y + static_cast<int>(i), lw, 1), (sv.selected ? "\xE2\x96\xB6 " : "  ") + sv.label, fg, Align::Left,
-                       sv.selected ? Bold : Plain);
-            }
-            if (services.empty()) p.text(in.x, in.y, "looking for stations...", t.dim);
-            int sx = in.x + lw + 1, sw = in.right() - sx;
-            if (!slide.empty() && sw > 20) {
-                int iw = std::min(sw / 2, in.height * 2 * slide.width() / std::max(1, slide.height()));
-                int ih = std::max(1, std::min(in.height, iw * slide.height() / std::max(1, slide.width()) / 2));
-                Painter img = p.sub(rect(in.right() - iw, in.y, iw, ih));
-                img.image(img.bounds(), slide, PixelMode::HalfBlocks, Filter::Box);
-                sw -= iw + 1;
-            }
-            Rect textArea = rect(sx, in.y, std::max(1, sw), in.height);
-            // Selected service's detail, then the newest text lines.
-            for (size_t i = 0; i < services.size(); ++i)
-                if (services[i].selected) p.text(rect(textArea.x, textArea.y, textArea.width, 1), services[i].detail, t.dim, Align::Left);
-            std::vector<std::string> lines;
-            size_t start = 0;
-            while (start < text.size()) {
-                size_t nl = text.find('\n', start);
-                std::vector<std::string> w = wrap(text.substr(start, nl == std::string::npos ? std::string::npos : nl - start), textArea.width);
-                lines.insert(lines.end(), w.begin(), w.end());
-                if (nl == std::string::npos) break;
-                start = nl + 1;
-            }
-            int rows = textArea.height - 1;
-            int first = std::max(0, static_cast<int>(lines.size()) - rows);
-            for (int i = first; i < static_cast<int>(lines.size()); ++i)
-                p.text(textArea.x, textArea.y + 1 + i - first, lines[static_cast<size_t>(i)], t.text);
-            return;
-        }
-        if (lineMode) {
-            // FAX / SSTV: the newest part of the picture that fits, at the
-            // picture's own aspect ratio (half blocks: 1x2 pixels a cell).
-            if (rows.empty() || pictureWidth <= 0) {
-                p.text(in.x, in.y, "waiting for a picture...", t.dim);
-                return;
-            }
-            int cols = in.width, pixRows = in.height * 2;
-            double scale = static_cast<double>(cols) / pictureWidth;  // cells per pixel
-            int show = std::min(static_cast<int>(rows.size()), std::max(1, static_cast<int>(pixRows / scale)));
-            int w = cols;
-            int h = std::max(1, std::min(in.height, static_cast<int>(show * scale / 2 + 0.5)));
-            if (h * 2 > pixRows) h = in.height;
-            Image img(pictureWidth, show, rgb(0, 0, 0));
-            for (int y = 0; y < show; ++y) {
-                const std::vector<unsigned char>& r = rows[rows.size() - show + y];
-                for (int x = 0; x < pictureWidth; ++x) img.set(x, y, rgb(r[x * 3], r[x * 3 + 1], r[x * 3 + 2]));
-            }
-            // Narrow pictures (SSTV) keep their shape, centred.
-            if (show * scale / 2 < in.height) {
-                double fit = std::min(static_cast<double>(in.width) / pictureWidth, in.height * 2.0 / show);
-                w = std::max(1, static_cast<int>(pictureWidth * fit));
-                h = std::max(1, static_cast<int>(show * fit / 2));
-            }
-            Painter area = p.sub(rect(in.x + (in.width - w) / 2, in.y, w, h));
-            area.image(area.bounds(), img, PixelMode::HalfBlocks, Filter::Box);
-            return;
-        }
-        if (picture) {
-            // Hell: 14 dots a column, newest at the right; one pixel per dot,
-            // half blocks (2 dots a cell row), stretched to the panel height.
-            int w = std::min(static_cast<int>(columns.size()), in.width);
-            if (w <= 0) return;
-            Image img(w, 14, t.panel);
-            for (int x = 0; x < w; ++x) {
-                const std::vector<float>& col = columns[columns.size() - w + x];
-                for (int y = 0; y < 14 && y < static_cast<int>(col.size()); ++y)
-                    img.set(x, y, lerp(t.panel, t.text, std::max(0.0f, std::min(1.0f, col[static_cast<size_t>(y)]))));
-            }
-            int rows = std::min(in.height, 14);
-            Painter area = p.sub(rect(in.right() - w, in.y, w, rows));
-            area.image(area.bounds(), img, PixelMode::HalfBlocks, Filter::Box);
-            return;
-        }
-        // Text: wrap every line, show the last ones that fit.
-        std::vector<std::string> lines;
-        size_t start = 0;
-        while (start <= text.size()) {
-            size_t nl = text.find('\n', start);
-            std::string line = text.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
-            std::vector<std::string> w = wrap(line, in.width);
-            if (w.empty()) w.push_back(std::string());
-            lines.insert(lines.end(), w.begin(), w.end());
-            if (nl == std::string::npos) break;
-            start = nl + 1;
-        }
-        int first = std::max(0, static_cast<int>(lines.size()) - in.height);
-        for (int i = first; i < static_cast<int>(lines.size()); ++i)
-            p.text(in.x, in.y + i - first, lines[static_cast<size_t>(i)], t.text);
-    }
-};
-
 }  // namespace
 
 // ==================================================================== Impl ==
@@ -362,8 +144,22 @@ struct Ui::Impl {
     Waterfall waterfall;
     // the audio panel: the played sound's spectrum, waveform and levels
     Plot audioSpectrum, audioScope;
-    Meter audioL, audioR;
-    DecoderView decoderView;
+    LevelMeter audioLevels;  // L / R, dBFS
+    // The decoder panel: one page per kind of output (Graphicx views).
+    enum DecoderPage { PageText, PageStrip, PagePicture, PageServices };
+    bool decoderShown;
+    DecoderPage decoderPage;
+    TextView decText;            // text decoders
+    StripView decStrip;          // Hellschreiber
+    RasterView decPicture;       // weather fax, SSTV
+    unsigned pictureId;          // the picture being received (a new id = a new picture)
+    Panel decServicesPanel;      // DAB / DRM: stations | text | slide
+    ListBox decServices;
+    TextView decServiceText;
+    ImageView decSlide;
+    std::vector<dec::Service> services;
+    void setDecoderTitle(const std::string& title);
+    void savePictureIfAny();
     gfx::ui::Label rdsLabel;
     // side
     Panel listPanel, controlsPanel;
@@ -372,12 +168,11 @@ struct Ui::Impl {
     Slider volume, squelch, gain, bandwidth, zoom, wfFloor, wfRange;
     Toggle autoGain, stereo, biasTee;
     StatusBar status;
-    // popups
-    Prompt prompt;
-    std::function<void(const std::string&)> promptAction;
-    Dialog help, message, confirm;
-    std::function<void(int)> confirmAction;
-    Menu decoderMenu, filterMenu, monitorMenu, viewMenu;
+    // popups (message, ask and confirm are the App's own: app.message() ...)
+    Dialog help;
+    // the toolbar (every action, by mouse) and the header's background
+    Toolbar toolbar;
+    Panel headerBack;
 
     // state
     int stepIndex;
@@ -395,9 +190,6 @@ struct Ui::Impl {
     unsigned wfPhase;
     std::vector<LogEntry> logCache;
     std::unique_ptr<dec::Decoder> probe;  // asked for the decoder's audio centre (tuning marker)
-    std::deque<std::vector<float> > wfRows;   // the waterfall's rows (dB), newest first: Snapshot
-    // toolbar (mouse access to everything the keys do)
-    std::vector<std::unique_ptr<Button> > toolbar;
     // scan
     enum ScanKind { ScanOff, ScanBand, ScanMemories } scanKind;
     double scanLow, scanHigh, scanStep;
@@ -405,14 +197,12 @@ struct Ui::Impl {
     int scanDwell;             // frames left on this channel before judging
     int scanHold;              // frames of silence left before moving on
     bool scanStopped;          // a signal holds the scan here
-    std::string notice;        // last action's result, shown in the status bar for a while
-    int noticeFrames;
     bool showMessageLater;     // first run: the welcome message once the screen exists
     dec::ClockCorrection clock;  // the corrected time (time signals), kept in clock.txt
 
     void build();
-    void layout(const Rect& screen);
-    void bindKeys();
+    void buildLayout();      // where everything goes (Graphicx layout tree)
+    void registerActions();  // every command: keys, menus and toolbar (Graphicx actions)
     void update();
     void tune(double hz, bool snap = true);
     void setMode(dsp::Mode m);
@@ -449,31 +239,9 @@ struct Ui::Impl {
     void surveyStep();
     void snapshotPicture();
     // Clean-up filters, AUTO, the Signal Monitor, peak hold and alerts.
-    void openMenu(Menu& m, int x);
-    // Every key's action, by key (and actions with no key, by an id above
-    // 0x200000): the keys and the toolbar menus run the same code, so each
-    // key has something to click (Gustavo: "all keys must have at least a
-    // mouse button of clickable object to interact with").
-    std::map<int, std::function<void()> > actions;
-    void bindAction(int key, std::function<void()> fn);
-    void act(int key);
-    struct MenuEntry {
-        std::string text, shortcut;
-        int action;     // 0: a separator
-        bool checked;
-    };
-    static MenuEntry entry(const std::string& text, const std::string& key, int action, bool checked = false);
-    static MenuEntry separator();
-    std::map<const Menu*, std::vector<int> > menuActions;
-    void setMenu(Menu& m, const std::vector<MenuEntry>& entries);
-    Menu tuneMenu, radioMenu, memoryMenu;
-    void fillTuneMenu();
-    void fillRadioMenu();
-    void fillMemoryMenu();
-    Rect menuAnchor;           // the toolbar button that opened a menu
-    bool menuAnchored;
-    void fillFilterMenu();
-    void fillViewMenu();
+    void setFilter(int which);  // 0 blanker, 1 NR, 2 hum, 3 notch, 4 voice, 5 limiter, 6 all off
+    void stepService(int dir);  // DAB / DRM: next / previous station
+    void deleteSelected();      // Del: the selected memory or watched signal
     void startAuto();
     void autoStep();
     bool autoWaiting;          // AUTO is listening
@@ -488,18 +256,14 @@ struct Ui::Impl {
     std::vector<double> audioAvg;  // the audio spectrum, smoothed (dB)
     void updateAudio();
     double audioSpan() const;  // Hz shown by the audio spectrum
-    double scopeScale;         // the waveform's ± range (follows the sound)
     void setup();
     static double pcNow() {
         timeval tv;
         gettimeofday(&tv, 0);
         return tv.tv_sec + tv.tv_usec * 1e-6;
     }
-    void say(const std::string& text) {
-        notice = text;
-        noticeFrames = 150;
-    }
-    Rect screen() { return rect(0, 0, app.surface().width(), app.surface().height()); }
+    // A short notice in the status bar (Graphicx notices).
+    void say(const std::string& text) { app.notify(text, 5); }
 };
 
 Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
@@ -544,19 +308,19 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
       scanDwell(0),
       scanHold(0),
       scanStopped(false),
-      noticeFrames(0),
       showMessageLater(false),
       surveyIndex(0),
       surveyNext(0),
-      menuAnchored(false),
       autoWaiting(false),
       autoDabUntil(0),
       monitorStart(0),
       peakHold(false),
       averaging(false),
       alerts(false),
-      showAudio(true),
-      scopeScale(0.1) {
+      showAudio(true) {
+    decoderShown = false;
+    decoderPage = PageText;
+    pictureId = ~0u;
     themes = themeNames();
     for (size_t i = 0; i < themes.size(); ++i)
         if (themes[i] == o.theme) themeIndex = i;
@@ -573,9 +337,9 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
     if (b)
         for (int i = 0; i < kStepCount; ++i)
             if (std::fabs(kSteps[i] - b->step) < 1) stepIndex = i;
-    if (store.has("step")) stepIndex = std::max(0, std::min(kStepCount - 1, static_cast<int>(store.getNumber("step", stepIndex))));
-    if (store.has("zoom")) zoom.value = store.getNumber("zoom", 0);
-    if (store.has("wf_range")) wfRange.value = store.getNumber("wf_range", 50);
+    if (store.has("step")) stepIndex = store.getInt("step", 0, kStepCount - 1, stepIndex);
+    if (store.has("zoom")) zoom.set(store.getNumber("zoom", 0));            // (set() clamps to the slider's range)
+    if (store.has("wf_range")) wfRange.set(store.getNumber("wf_range", 50));
     showAudio = store.get("audio_panel", "1") == "1";
 }
 
@@ -634,25 +398,11 @@ void Ui::Impl::syncControls() {
     biasTee.checked = s.biasTee;
 }
 
-void Ui::Impl::showMessage(const std::string& title, const std::string& text) {
-    message.title = title;
-    message.message = text;
-    message.buttons.assign(1, "OK");
-    message.place(screen(), 64);
-    app.openPopup(message, true);
-}
+void Ui::Impl::showMessage(const std::string& title, const std::string& text) { app.message(title, text); }
 
 void Ui::Impl::ask(const std::string& title, const std::string& label, const std::string& initial,
                    std::function<void(const std::string&)> action, const std::string& hint) {
-    prompt.title = title;
-    prompt.hint = hint;
-    prompt.error.clear();
-    prompt.input.label = label;
-    prompt.input.accept = std::function<bool(std::uint32_t)>();
-    prompt.input.setText(initial);
-    promptAction = action;
-    prompt.bounds = centered(screen(), std::min(64, app.surface().width() - 2), 6);
-    app.openPopup(prompt, true);
+    app.ask(title, label, initial, action, hint);
 }
 
 void Ui::Impl::toggleRecording() {
@@ -661,10 +411,12 @@ void Ui::Impl::toggleRecording() {
         return;
     }
     std::time_t now = std::time(0);
-    char name[64];
-    std::strftime(name, sizeof(name), "tuiradio-%Y%m%d-%H%M%S.wav", std::localtime(&now));
-    std::string error;
-    if (!radio.startRecording(name, error)) showMessage("Recording", error);
+    char name[64] = "tuiradio-recording";
+    std::tm local;
+    if (localtime_r(&now, &local)) std::strftime(name, sizeof(name), "tuiradio-%Y%m%d-%H%M%S", &local);
+    std::string error, path;
+    if (!radio.startRecording(name, error, true, &path)) showMessage("Recording", error);
+    else say("recording to " + path);
 }
 
 // ------------------------------------------------------- decoders, scan, cal --
@@ -680,30 +432,33 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     radio.setCenterOnDial(plan.centerOnDial);
     syncControls();
     radio.setDecoder(true, kind, plan.setup);
-    if (decoderView.lineMode && !decoderView.rows.empty()) savePicture(decoderView.pictureImage(), dec::kindName(snap.decoderKind));
-    decoderView.clear();
-    decoderView.picture = kind == dec::Kind::Hell;
-    decoderView.lineMode = kind == dec::Kind::Fax || kind == dec::Kind::Sstv;
-    decoderView.serviceMode = kind == dec::Kind::Dab || kind == dec::Kind::Drm;
-    decoderView.services.clear();
-    decoderView.slide = Image();
+    savePictureIfAny();
+    decText.clear();
+    decStrip.clear();
+    decPicture.clear();
+    pictureId = ~0u;
+    decServiceText.clear();
+    decSlide.image = Image();
+    services.clear();
+    decoderPage = kind == dec::Kind::Hell ? PageStrip
+                  : kind == dec::Kind::Fax || kind == dec::Kind::Sstv ? PagePicture
+                  : kind == dec::Kind::Dab || kind == dec::Kind::Drm ? PageServices
+                                                                     : PageText;
     if (kind == dec::Kind::Dab && !dabChannelAt(radio.settings().frequency)) {
         // As the browser version: DAB opens on a channel (the nearest one).
         tune(dabNearest(radio.settings().frequency).hz, false);
     }
-    decoderView.visible = true;
+    decoderShown = true;
     store.set("decoder", dec::kindName(kind));
     app.relayout();
 }
 
 void Ui::Impl::stopDecoder() {
     radio.setCenterOnDial(false);
-    if (decoderView.lineMode && !decoderView.rows.empty()) savePicture(decoderView.pictureImage(), dec::kindName(snap.decoderKind));
-    decoderView.lineMode = false;
-    decoderView.serviceMode = false;
+    savePictureIfAny();
     radio.setDecoder(false);
     radio.setDecoderShift(0);
-    decoderView.visible = false;
+    decoderShown = false;
     store.set("decoder", "");
     app.relayout();
 }
@@ -765,49 +520,38 @@ void Ui::Impl::calibrate() {
     }
     double errorPpm = -snap.carrierHz / s.frequency * 1e6;
     double proposed = s.ppm + errorPpm;
-    confirm.title = "Calibrate";
-    confirm.message = "The carrier is " + fmt("%+.1f Hz", snap.carrierHz) + " from " + formatShort(s.frequency) +
-                      ": the stick is off by " + fmt("%+.2f ppm", errorPpm) + ".\nCorrection now " + fmt("%+.2f ppm", s.ppm) +
-                      ", new " + fmt("%+.2f ppm", proposed) + " (kept for next time).";
-    confirm.buttons.clear();
-    confirm.buttons.push_back("Apply");
-    confirm.buttons.push_back("Cancel");
-    confirm.selected = 0;
-    confirmAction = [this, proposed](int button) {
-        if (button != 0) return;
-        radio.setPpm(proposed);
-        store.setNumber("ppm", proposed);
-        radio.resetDecoder();
-    };
-    confirm.place(screen(), 64);
-    app.openPopup(confirm, true);
+    app.confirm("Calibrate",
+                "The carrier is " + fmt("%+.1f Hz", snap.carrierHz) + " from " + formatShort(s.frequency) + ": the stick is off by " +
+                    fmt("%+.2f ppm", errorPpm) + ".\nCorrection now " + fmt("%+.2f ppm", s.ppm) + ", new " +
+                    fmt("%+.2f ppm", proposed) + " (kept for next time).",
+                [this, proposed]() {
+                    radio.setPpm(proposed);
+                    store.setNumber("ppm", proposed);
+                    radio.resetDecoder();
+                },
+                "Apply", "Cancel");
 }
 
 // ----------------------------------------------------------------- actions --
 
 void Ui::Impl::askFrequency() {
-    ask("Frequency", "MHz / kHz / Hz:", std::string(), [this](const std::string& text) {
+    app.ask("Frequency", "MHz / kHz / Hz:", std::string(), [this](const std::string& text) {
         double hz;
-        if (!parseFrequency(text, hz)) {
-            prompt.error = "not a frequency: " + text;
-            return;
-        }
+        if (!parseFrequency(text, hz)) return;
         stopScan();
         const Band* band = bandAt(hz);
         if (band && band->mode != radio.settings().mode && (band->name == "FM broadcast" || band->name == "Airband"))
             setMode(band->mode);
         tune(hz, false);
-    }, "e.g. 100.3  7074k  145.8M   Enter tunes, Esc cancels");
-    prompt.input.accept = [](std::uint32_t c) {
-        return (c >= '0' && c <= '9') || c == '.' || c == 'k' || c == 'K' || c == 'm' || c == 'M' || c == 'g' || c == 'G' ||
-               c == 'h' || c == 'H' || c == 'z' || c == 'Z' || c == ' ';
-    };
+    }, "e.g. 100.3  7074k  145.8M   Enter tunes, Esc cancels", [](const std::string& text) {
+        double hz;
+        return parseFrequency(text, hz) ? std::string() : "not a frequency: " + text;
+    });
 }
 
-void Ui::Impl::openDecoderMenu() {
-    decoderMenu.place(2, 4, screen());
-    app.openPopup(decoderMenu);
-}
+// The decoder menu opens under its toolbar button (also from d and the
+// decoder panel's title).
+void Ui::Impl::openDecoderMenu() { toolbar.activate(0); }
 
 void Ui::Impl::saveMemory() {
     RadioSettings s = radio.settings();
@@ -849,7 +593,7 @@ void Ui::Impl::logHere() {
         e.station = station;
         e.notes = text;
         std::string error;
-        if (!Store::appendLog(e, error)) prompt.error = error;
+        if (!Store::appendLog(e, error)) app.message("Log", error);
         else {
             if (listTabs.selected == 2) fillList();
             say("logged " + formatShort(s.frequency));
@@ -864,10 +608,6 @@ void Ui::Impl::snapshotPicture() {
         say("nothing to picture yet");
         return;
     }
-    const int w = 1024, strip = 14, specH = 200, wfH = std::min(300, static_cast<int>(wfRows.size()));
-    Image img(w, strip + specH + wfH, theme(themes[themeIndex]).background);
-    Canvas c(img);
-    const Theme t = app.theme();
     RadioSettings s = radio.settings();
     std::time_t now = static_cast<std::time_t>(clock.now(pcNow()));
     char when[40];
@@ -875,29 +615,10 @@ void Ui::Impl::snapshotPicture() {
     std::string head = formatFrequency(s.frequency) + " " + dsp::modeName(s.mode) +
                        (snap.decoderOn ? std::string(" ") + dec::kindName(snap.decoderKind) : std::string()) +
                        fmt("  %.1f dBFS  ", snap.channelDbfs) + when;
-    c.fillRect(rect(0, 0, w, strip), t.panel);
-    c.text(4, 4, head, t.accent);
-    const std::vector<double>& y = spectrum.series[0].y;
-    const double lo = spectrum.yMin, hi = spectrum.yMax;
-    int prev = -1;
-    for (int x = 0; x < w; ++x) {
-        double v = y[static_cast<size_t>(static_cast<double>(x) / w * y.size())];
-        int py = strip + specH - 1 - static_cast<int>((v - lo) / (hi - lo) * (specH - 1));
-        py = std::max(strip, std::min(strip + specH - 1, py));
-        c.vline(x, py, strip + specH - 1, lerp(t.background, t.accent, 0.3));
-        if (prev >= 0) c.line(x - 1, prev, x, py, t.accent);
-        prev = py;
-    }
-    std::vector<Rgb> map = colormapTable(mapIndex < 0 ? t.colormap : maps[static_cast<size_t>(mapIndex)]);
-    for (int r = 0; r < wfH; ++r) {
-        const std::vector<float>& row = wfRows[static_cast<size_t>(r)];
-        for (int x = 0; x < w; ++x) {
-            float v = row[static_cast<size_t>(static_cast<double>(x) / w * row.size())];
-            double f = (v - waterfall.low) / std::max(1.0, waterfall.high - waterfall.low);
-            img.set(x, strip + specH + r, map[static_cast<size_t>(std::max(0.0, std::min(1.0, f)) * 255)]);
-        }
-    }
-    savePicture(img, "snapshot");
+    // Graphicx's picture composer: a caption, the spectrum, the waterfall.
+    ImageComposer picture(1024, app.theme());
+    picture.caption(head, 14).plot(spectrum, 200).waterfall(waterfall, std::min(300, waterfallRows(waterfall)));
+    savePicture(picture.result(), "snapshot");
 }
 
 void Ui::Impl::toggleSurvey() {
@@ -931,21 +652,23 @@ void Ui::Impl::surveyStep() {
 // Setup: where you are (locator or a city), for distances and bearings;
 // the clock and the stick's correction follow from T and K.
 void Ui::Impl::setup() {
-    ask("Setup: your location", "Locator or city:", store.get("locator"), [this](const std::string& text) {
+    app.ask("Setup: your location", "Locator or city:", store.get("locator"), [this](const std::string& text) {
         std::string grid = text;
         double lat, lon;
         if (!dec::Locator::toLatLon(grid, lat, lon)) {
             const dec::City* city = dec::findCity(text);
-            if (!city) {
-                prompt.error = "not a locator (e.g. JO21) and not a city I know: " + text;
-                return;
-            }
+            if (!city) return;
             grid = dec::Locator::fromLatLon(city->lat, city->lon);
         }
         store.set("locator", grid);
         radio.setLocator(grid);
         say("location " + grid + "; next: K calibrates the stick on a known station, T sets the clock from a time signal");
-    }, "a Maidenhead locator (JO21ek) or a city (Amsterdam, London, Sao Paulo)");
+    }, "a Maidenhead locator (JO21ek) or a city (Amsterdam, London, Sao Paulo)", [](const std::string& text) {
+        double lat, lon;
+        return dec::Locator::toLatLon(text, lat, lon) || dec::findCity(text)
+                   ? std::string()
+                   : "not a locator (e.g. JO21) and not a city I know: " + text;
+    });
 }
 
 // T / "Set clock": the decoded time code becomes the clock's correction.
@@ -965,159 +688,104 @@ void Ui::Impl::setClock() {
     say("clock set from " + d.station + fmt(": the computer was %+.3f s off", -d.clockOffset));
 }
 
+// The keys, from the action table (so it is always complete).
 void Ui::Impl::showHelp() {
-    help.place(screen(), std::min(90, app.surface().width() - 2));
-    help.bounds.height = std::min(app.surface().height() - 2, 21);
+    help.title = "Keys";
+    help.buttons.assign(1, "Close");
+    help.message = app.actions().helpText(16) +
+                   "\nMouse: click or drag on the spectrum or waterfall to tune, the wheel steps. Every key is also in a "
+                   "toolbar menu or button, each item showing its key.";
+    help.place(app.screen(), std::min(96, app.screen().width - 2));
+    help.bounds.y = 1;
+    help.bounds.height = app.screen().height - 2;
     app.openPopup(help, true);
+}
+
+void Ui::Impl::setDecoderTitle(const std::string& title) {
+    decText.title = title;
+    decStrip.title = title;
+    decPicture.title = title;
+    decServicesPanel.title = title;
+}
+
+// A fax or SSTV picture on screen is kept as a PNG when the next one starts,
+// the decoder changes or the program ends.
+void Ui::Impl::savePictureIfAny() {
+    if (decoderPage != PagePicture || decPicture.empty()) return;
+    savePicture(decPicture.picture(), snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string("picture"));
+    decPicture.clear();
 }
 
 // Pictures are saved where the program was started, like WAV recordings.
 void Ui::Impl::savePicture(const Image& img, const std::string& kind) {
     if (img.empty()) return;
     std::time_t now = std::time(0);
-    char name[96];
-    std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S.png", std::localtime(&now));
-    std::string path = "tuiradio-" + kind + "-" + name;
-    std::string error;
-    if (savePng(path, img, error)) say("picture saved: " + path);
+    char name[96] = "00000000-000000";
+    std::tm local;
+    if (localtime_r(&now, &local)) std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", &local);
+    std::string path, error;
+    if (writeNewFile("tuiradio-" + fileNamePart(kind) + "-" + name, ".png", encodePng(img), path, error))
+        say("picture saved: " + path);
     else say(error);
 }
 
 // ------------------------------------------- filters, AUTO, monitor, view --
 
-void Ui::Impl::openMenu(Menu& m, int x) {
-    if (menuAnchored) m.place(menuAnchor.x, menuAnchor.y + 1, screen());  // under its button
-    else m.place(x, 4, screen());
-    app.openPopup(m);
-}
-
-void Ui::Impl::fillFilterMenu() {
+// The clean-up filters, one at a time (Filters menu, F).
+void Ui::Impl::setFilter(int which) {
+    RadioSettings f = radio.settings();
+    std::string what;
     static const char* nr[] = {"off", "low", "medium", "high"};
     static const char* vc[] = {"off", "light", "medium", "strong", "full"};
-    RadioSettings f = radio.settings();
-    filterMenu.items.clear();
-    filterMenu.addItem("Noise blanker (clicks, ignition)", std::string(), f.noiseBlanker);
-    filterMenu.addItem(std::string("Noise reduction: ") + nr[std::max(0, std::min(3, f.noiseReduction))], std::string(),
-                       f.noiseReduction > 0);
-    filterMenu.addItem(f.humFilterHz ? fmt("Hum filter: %d Hz", f.humFilterHz) : std::string("Hum filter: off"), std::string(),
-                       f.humFilterHz > 0);
-    filterMenu.addItem("Auto notch (whistles)", std::string(), f.autoNotch);
-    filterMenu.addItem(std::string("AI voice cleaner: ") + vc[std::max(0, std::min(4, f.voiceCleaner))], std::string(),
-                       f.voiceCleaner > 0);
-    filterMenu.addItem("Limiter", std::string(), f.limiter);
-    filterMenu.addSeparator();
-    filterMenu.addItem("All off");
-}
-
-void Ui::Impl::bindAction(int key, std::function<void()> fn) {
-    actions[key] = fn;
-    app.bindKey(key, fn);
-}
-
-void Ui::Impl::act(int key) {
-    std::map<int, std::function<void()> >::iterator it = actions.find(key);
-    if (it == actions.end()) return;
-    app.clearFocus();  // as a key with nothing focused (the arrows tune)
-    it->second();
-}
-
-void Ui::Impl::setMenu(Menu& m, const std::vector<MenuEntry>& entries) {
-    m.items.clear();
-    std::vector<int>& ids = menuActions[&m];
-    ids.clear();
-    for (size_t i = 0; i < entries.size(); ++i) {
-        if (!entries[i].action) m.addSeparator();
-        else m.addItem(entries[i].text, entries[i].shortcut, entries[i].checked);
-        ids.push_back(entries[i].action);
+    switch (which) {
+        case 0: f.noiseBlanker = !f.noiseBlanker; what = std::string("noise blanker ") + (f.noiseBlanker ? "on" : "off"); break;
+        case 1: f.noiseReduction = (f.noiseReduction + 1) % 4; what = std::string("noise reduction ") + nr[f.noiseReduction]; break;
+        case 2: f.humFilterHz = f.humFilterHz == 0 ? 50 : (f.humFilterHz == 50 ? 60 : 0);
+                what = f.humFilterHz ? fmt("hum filter %d Hz", f.humFilterHz) : std::string("hum filter off"); break;
+        case 3: f.autoNotch = !f.autoNotch; what = std::string("auto notch ") + (f.autoNotch ? "on" : "off"); break;
+        case 4: f.voiceCleaner = (f.voiceCleaner + 1) % 5; what = std::string("AI voice cleaner ") + vc[f.voiceCleaner]; break;
+        case 5: f.limiter = !f.limiter; what = std::string("limiter ") + (f.limiter ? "on" : "off"); break;
+        default:
+            f.noiseBlanker = f.autoNotch = false;
+            f.noiseReduction = f.humFilterHz = f.voiceCleaner = 0;
+            what = "filters off (limiter kept)";
+            break;
     }
-    Menu* mp = &m;
-    m.onPick = [this, mp](int i) {
-        const std::vector<int>& k = menuActions[mp];
-        if (i >= 0 && i < static_cast<int>(k.size()) && k[static_cast<size_t>(i)]) act(k[static_cast<size_t>(i)]);
-    };
+    radio.setFilters(f);
+    dsp::Mode m = f.mode;
+    bool voice = m == dsp::Mode::AM || m == dsp::Mode::SAM || m == dsp::Mode::USB || m == dsp::Mode::LSB;
+    if (!voice && which != 5 && !((which == 0 || which == 2) && m == dsp::Mode::CW)) what += " (works in AM, SAM, USB, LSB)";
+    say(what);
 }
 
-Ui::Impl::MenuEntry Ui::Impl::entry(const std::string& text, const std::string& key, int action, bool checked) {
-    MenuEntry e;
-    e.text = text;
-    e.shortcut = key;
-    e.action = action;
-    e.checked = checked;
-    return e;
-}
-Ui::Impl::MenuEntry Ui::Impl::separator() { return entry(std::string(), std::string(), 0); }
-
-void Ui::Impl::fillViewMenu() {
-    using namespace terminal;
-    std::vector<MenuEntry> e;
-    e.push_back(entry("Peak hold", "", kActPeakHold, peakHold));
-    e.push_back(entry("Averaging", "", kActAveraging, averaging));
-    e.push_back(entry("New-signal alerts", "", kActAlerts, alerts));
-    e.push_back(entry("Audio panel (spectrum, waveform, levels)", "v", 'v', showAudio));
-    e.push_back(separator());
-    e.push_back(entry(fmt("Zoom in (now x%.0f)", std::pow(2.0, std::floor(zoom.value + 0.5))), "z", 'z'));
-    e.push_back(entry("Zoom out", "Z", 'Z'));
-    e.push_back(entry("Waterfall floor up", "]", ']'));
-    e.push_back(entry("Waterfall floor down", "[", '['));
-    e.push_back(entry("Waterfall range wider", "}", '}'));
-    e.push_back(entry("Waterfall range narrower", "{", '{'));
-    e.push_back(entry("Next waterfall colors", "c", 'c'));
-    e.push_back(entry("Next theme", "t", 't'));
-    e.push_back(separator());
-    e.push_back(entry("The side list (bands, memories ...)", "b", 'b'));
-    e.push_back(entry("Keys and help", "F1", KeyF1));
-    setMenu(viewMenu, e);
+void Ui::Impl::stepService(int dir) {
+    const std::vector<dec::Service>& sv = services;
+    if (sv.empty()) return;
+    int cur = 0;
+    for (size_t i = 0; i < sv.size(); ++i)
+        if (sv[i].selected) cur = static_cast<int>(i);
+    int next = (cur + dir + static_cast<int>(sv.size())) % static_cast<int>(sv.size());
+    unsigned id = sv[static_cast<size_t>(next)].id;
+    radio.decoderCommand([id](dec::Decoder& d) { d.selectService(id); });
 }
 
-void Ui::Impl::fillTuneMenu() {
-    using namespace terminal;
-    const bool dab = snap.decoderOn && snap.decoderKind == dec::Kind::Dab;
-    const bool services = decoderView.serviceMode && !decoderView.services.empty();
-    std::vector<MenuEntry> e;
-    e.push_back(entry(dab ? "Next DAB channel" : "Up one step (" + formatShort(step()) + ")", "\xE2\x86\x92", KeyRight));
-    e.push_back(entry(dab ? "Previous DAB channel" : "Down one step", "\xE2\x86\x90", KeyLeft));
-    e.push_back(entry("Up ten steps", "Shift+\xE2\x86\x92", kActShiftRight));
-    e.push_back(entry("Down ten steps", "Shift+\xE2\x86\x90", kActShiftLeft));
-    e.push_back(entry("Up 1 MHz", "PgUp", KeyPageUp));
-    e.push_back(entry("Down 1 MHz", "PgDn", KeyPageDown));
-    e.push_back(separator());
-    e.push_back(entry("Larger step", "\xE2\x86\x91", KeyUp));
-    e.push_back(entry("Smaller step", "\xE2\x86\x93", KeyDown));
-    e.push_back(separator());
-    e.push_back(entry("Type a frequency...", "Enter", 'f'));
-    e.push_back(entry("Next mode", "m", 'm'));
-    if (services) {
-        e.push_back(entry("Next station (DAB / DRM)", "j", 'j'));
-        e.push_back(entry("Previous station (DAB / DRM)", "k", 'k'));
+void Ui::Impl::deleteSelected() {
+    if (listTabs.selected == 4 && list.selected >= 0 && list.selected / 2 < radio.monitorCount()) {
+        radio.monitorRemove(list.selected / 2);
+        fillList();
+        say("stopped watching");
+        return;
     }
-    setMenu(tuneMenu, e);
-}
-
-void Ui::Impl::fillRadioMenu() {
-    RadioSettings s = radio.settings();
-    std::vector<MenuEntry> e;
-    e.push_back(entry("Mute", "space", ' ', s.muted));
-    e.push_back(entry(fmt("Volume up (now %.0f%%)", volume.value), "+", '+'));
-    e.push_back(entry("Volume down", "-", '-'));
-    e.push_back(separator());
-    e.push_back(entry("Squelch up (" + squelch.format(squelch.value) + ")", "S", 'S'));
-    e.push_back(entry("Squelch down", "s", 's'));
-    e.push_back(entry("Filter wider (" + formatShort(bandwidth.value) + ")", "W", 'W'));
-    e.push_back(entry("Filter narrower", "w", 'w'));
-    e.push_back(separator());
-    e.push_back(entry("RF gain up", "G", 'G'));
-    e.push_back(entry("RF gain down", "g", 'g'));
-    e.push_back(entry("Automatic gain", "a", 'a', s.gainDb < 0));
-    setMenu(radioMenu, e);
-}
-
-void Ui::Impl::fillMemoryMenu() {
-    std::vector<MenuEntry> e;
-    e.push_back(entry("Save a memory here", "M", 'M'));
-    e.push_back(entry("Delete the selected memory", "Del", kActDeleteMemory));
-    e.push_back(entry("Show the memories", "", kActShowMemories));
-    e.push_back(entry(scanKind == ScanMemories ? "Stop scanning the memories" : "Scan the memories", "N", 'N'));
-    setMenu(memoryMenu, e);
+    if (listTabs.selected != 1 || list.selected < 0 || list.selected >= static_cast<int>(store.memories.size())) {
+        listTabs.selected = 1;
+        fillList();
+        say("choose the memory in the Memories list, then Delete again");
+        return;
+    }
+    const std::string name = store.memories[static_cast<size_t>(list.selected)].name;
+    store.memories.erase(store.memories.begin() + list.selected);
+    fillList();
+    say("memory deleted: " + name);
 }
 
 void Ui::Impl::startAuto() {
@@ -1196,12 +864,12 @@ void Ui::Impl::saveMonitorCsv() {
         return;
     }
     std::time_t now = std::time(0);
-    char name[64];
-    std::strftime(name, sizeof(name), "tuiradio-monitor-%Y%m%d-%H%M%S.csv", std::localtime(&now));
-    std::ofstream f(name);
-    f << radio.monitorCsv(monitorStart);
-    if (f) say(std::string("saved ") + name);
-    else say(std::string("cannot write ") + name);
+    char name[64] = "tuiradio-monitor";
+    std::tm local;
+    if (localtime_r(&now, &local)) std::strftime(name, sizeof(name), "tuiradio-monitor-%Y%m%d-%H%M%S", &local);
+    std::string path, error;
+    if (writeNewFile(name, ".csv", radio.monitorCsv(monitorStart), path, error)) say("saved " + path);
+    else say(error);
 }
 
 // ------------------------------------------------------------- audio panel --
@@ -1255,15 +923,6 @@ void Ui::Impl::updateAudio() {
         }
         audioSpectrum.series[0].y = audioAvg;
         audioScope.series[0].y.assign(audioNow.scope.begin(), audioNow.scope.end());
-        // The scope follows the sound's size (quiet audio still shows its
-        // shape): up at once, down slowly; the meters give the level.
-        double pk = 0;
-        for (size_t i = 0; i < audioNow.scope.size(); ++i) pk = std::max(pk, std::fabs(static_cast<double>(audioNow.scope[i])));
-        const double want = std::max(0.005, pk * 1.15);
-        scopeScale = want > scopeScale ? want : scopeScale + 0.05 * (want - scopeScale);
-        audioScope.yMin = -scopeScale;
-        audioScope.yMax = scopeScale;
-        audioScope.tooltip = fmt("waveform, 20 ms; full height = %.2f of full scale", scopeScale);
         audioScope.xMin = 0;
         audioScope.xMax = static_cast<double>(audioNow.scope.size());
     } else {
@@ -1273,12 +932,10 @@ void Ui::Impl::updateAudio() {
     audioScope.series[0].useColor = true;
     audioScope.series[0].color = audioNow.levels.clipped ? t.bad : t.good;
     const dsp::AudioLevels& l = audioNow.levels;
-    audioL.update(std::max(-60.0, l.rmsL), 0.5);
-    audioR.update(std::max(-60.0, l.rmsR), 0.5);
-    audioL.valueText = l.rmsL <= -119 ? std::string("   -- dB") : fmt("%5.1f dB", l.rmsL);
-    audioR.valueText = l.rmsR <= -119 ? std::string("   -- dB") : fmt("%5.1f dB", l.rmsR);
-    audioL.tooltip = fmt("left: RMS %.1f dBFS", l.rmsL) + fmt(", peak %.1f dBFS", l.peakL);
-    audioR.tooltip = fmt("right: RMS %.1f dBFS", l.rmsR) + fmt(", peak %.1f dBFS", l.peakR);
+    audioLevels.set(0, std::max(-60.0, l.rmsL), l.rmsL <= -119 ? std::string("-- dB") : fmt("%5.1f dB", l.rmsL));
+    audioLevels.set(1, std::max(-60.0, l.rmsR), l.rmsR <= -119 ? std::string("-- dB") : fmt("%5.1f dB", l.rmsR));
+    audioLevels.tooltip = fmt("RMS L %.1f", l.rmsL) + fmt(" / R %.1f dBFS", l.rmsR) + fmt(", peaks L %.1f", l.peakL) +
+                          fmt(" / R %.1f dBFS", l.peakR);
 }
 
 // ------------------------------------------------------------------- lists --
@@ -1331,7 +988,8 @@ void Ui::Impl::fillList() {
             bool fromLocator = dsp::locatorToLatLon(store.get("locator"), &lat, &lon);
             if (!fromLocator) {
                 std::time_t t = std::time(0);
-                std::tm local = *std::localtime(&t), utc = *std::gmtime(&t);
+                std::tm local, utc;
+                if (!localtime_r(&t, &local) || !gmtime_r(&t, &utc)) local = utc = std::tm();
                 local.tm_isdst = 0;
                 int east = static_cast<int>(std::difftime(std::mktime(&local), std::mktime(&utc)) / 60);
                 dsp::placeFromUtcOffset(east, &lat, &lon);
@@ -1474,19 +1132,12 @@ void Ui::Impl::build() {
     audioScope.showGrid = true;
     audioScope.xTicks = 4;
     audioScope.yTicks = 2;
-    audioScope.yMin = -1;
-    audioScope.yMax = 1;
-    Meter* audioMeters[] = {&audioL, &audioR};
-    for (int i = 0; i < 2; ++i) {
-        Meter& m = *audioMeters[i];
-        m.label = i == 0 ? "L" : "R";
-        m.min = -60;
-        m.max = 0;
-        m.warnAt = -12;
-        m.badAt = -1;
-        m.segmented = true;
-    }
+    // The scope follows the sound's size (quiet audio still shows its
+    // shape): up at once, down slowly; the meters give the level.
+    audioScope.setAutoRange(true, 0.05, 0.01);
+    audioLevels.setChannels({"L", "R"}).setRange(-60, 0).setZones(-12, -1);
 
+    waterfall.keepRows = 300;  // the last 300 rows, for Snapshot
     spectrum.showGrid = true;
     spectrum.maxDecimation = true;
     spectrum.xTicks = 6;
@@ -1528,104 +1179,22 @@ void Ui::Impl::build() {
             tune(winLow + f * (winHigh - winLow));
         }
     };
-    decoderView.visible = false;
-    decoderView.onTitleClick = [this]() { openDecoderMenu(); };
-    decoderView.onSelectService = [this](unsigned id) {
+    // The decoder panel's pages; a click on any title opens the decoder menu.
+    decText.setMarkup(false);  // decoded text is shown as it is
+    decServiceText.setMarkup(false);
+    decServiceText.setBorder(Border::None);
+    decText.setOnTitleClick([this]() { openDecoderMenu(); });
+    decStrip.setOnTitleClick([this]() { openDecoderMenu(); });
+    decPicture.setOnTitleClick([this]() { openDecoderMenu(); });
+    decServicesPanel.onTitleClick = [this]() { openDecoderMenu(); };
+    decStrip.setRows(-1);
+    decServices.border = false;
+    decServices.onSelect = [this](int i) {  // a click (or the arrows) chooses the station
+        if (i < 0 || i >= static_cast<int>(services.size()) || services[static_cast<size_t>(i)].selected) return;
+        unsigned id = services[static_cast<size_t>(i)].id;
         radio.decoderCommand([id](dec::Decoder& d) { d.selectService(id); });
         say("station chosen");
     };
-    decoderView.onPictureDone = [this](const Image& img) {
-        savePicture(img, snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string("picture"));
-    };
-    // The toolbar: one click for each action that has a key.
-    struct Tool {
-        const char* label;
-        std::function<void()> action;
-    };
-    Tool tools[] = {
-        {"Decoder \xE2\x96\xBE", [this]() { openDecoderMenu(); }},
-        {"AUTO", [this]() { startAuto(); }},
-        {"Tune \xE2\x96\xBE", [this]() {
-             fillTuneMenu();
-             openMenu(tuneMenu, 12);
-         }},
-        {"Radio \xE2\x96\xBE", [this]() {
-             fillRadioMenu();
-             openMenu(radioMenu, 20);
-         }},
-        {"Filters \xE2\x96\xBE", [this]() {
-             fillFilterMenu();
-             openMenu(filterMenu, 12);
-         }},
-        {"Monitor \xE2\x96\xBE", [this]() { openMenu(monitorMenu, 22); }},
-        {"View \xE2\x96\xBE", [this]() {
-             fillViewMenu();
-             openMenu(viewMenu, 32);
-         }},
-        {"Memory \xE2\x96\xBE", [this]() {
-             fillMemoryMenu();
-             openMenu(memoryMenu, 40);
-         }},
-        {"Label", [this]() { labelHere(); }},
-        {"Log", [this]() { logHere(); }},
-        {"Scan", [this]() {
-             if (scanKind != ScanOff) stopScan();
-             else startScan(ScanBand);
-         }},
-        {"Calibrate", [this]() { calibrate(); }},
-        {"Record", [this]() { toggleRecording(); }},
-        {"Save picture", [this]() {
-             if (decoderView.lineMode) savePicture(decoderView.pictureImage(), dec::kindName(snap.decoderKind));
-             else if (decoderView.serviceMode && !decoderView.slide.empty()) savePicture(decoderView.slide, dec::kindName(snap.decoderKind));
-             else say("no picture: start the FAX or SSTV decoder (d)");
-         }},
-        {"Set clock", [this]() { setClock(); }},
-        {"Replay", [this]() {
-             if (radio.replaying()) {
-                 radio.stopReplay();
-                 say("live again");
-                 return;
-             }
-             std::string error;
-             if (radio.startReplay(error)) say("replaying the last seconds (tune around; Replay again: live)");
-             else say(error);
-         }},
-        {"Save IQ", [this]() {
-             std::time_t now = std::time(0);
-             char name[96];
-             RadioSettings s = radio.settings();
-             std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", std::localtime(&now));
-             std::string path = std::string("tuiradio-") + name + fmt("-%.0fHz", snap.centerHz) + fmt("-%.0fsps.cu8", snap.sampleRate);
-             std::string error;
-             if (radio.saveIq(path, error)) say("saved " + path + " (play: --file it --center " + fmt("%.0f", snap.centerHz) + ")");
-             else say(error);
-             (void)s;
-         }},
-        {"Snapshot", [this]() { snapshotPicture(); }},
-        {"Setup", [this]() { setup(); }},
-        {"Survey", [this]() { toggleSurvey(); }},
-        {"Theme", [this]() {
-             themeIndex = (themeIndex + 1) % themes.size();
-             app.setTheme(theme(themes[themeIndex]));
-             waterfall.clear();
-         }},
-        {"Help", [this]() { showHelp(); }},
-        {"Quit", [this]() { app.quit(); }},
-    };
-    for (size_t i = 0; i < sizeof(tools) / sizeof(tools[0]); ++i) {
-        std::unique_ptr<Button> b(new Button(tools[i].label));
-        b->brackets = false;
-        Button* raw = b.get();
-        std::function<void()> action = tools[i].action;
-        b->onPress = [this, raw, action]() {  // menus open under their button
-            menuAnchor = raw->bounds;
-            menuAnchored = true;
-            action();
-            menuAnchored = false;
-        };
-        toolbar.push_back(std::move(b));
-    }
-
     listTabs.tabs.push_back("Bands");
     listTabs.tabs.push_back("Memories");
     listTabs.tabs.push_back("Log");
@@ -1697,18 +1266,245 @@ void Ui::Impl::build() {
     stereo.onChange = [this](bool on) { radio.setStereo(on); };
     biasTee.onChange = [this](bool on) { radio.setBiasTee(on); };
 
-    prompt.input.onSubmit = [this](const std::string& text) {
-        std::function<void(const std::string&)> action = promptAction;
-        prompt.error.clear();
-        if (action) action(text);
-        if (prompt.error.empty()) app.closePopup(prompt);
-    };
-    prompt.input.onCancel = [this]() { app.closePopup(prompt); };
-    confirm.onClose = [this](int button) {
-        if (confirmAction) confirmAction(button);
-    };
+    headerBack.border = Border::None;
+    Slider* sliders[] = {&volume, &squelch, &gain, &bandwidth, &zoom, &wfFloor, &wfRange};
+    for (size_t i = 0; i < 7; ++i) sliders[i]->labelWidth = 9;
+    registerActions();
+    buildLayout();
+    syncControls();
+    fillList();
+    if (store.values.empty() && options.decoder.empty())
+        showMessageLater = true;
+    dec::Kind k;
+    std::string want = !options.decoder.empty() ? options.decoder : store.get("decoder");
+    if (!want.empty() && dec::parseKind(want, k)) startDecoder(k);
+}
 
-    decoderMenu.title = "Decoder";
+// ------------------------------------------------------------------ layout --
+
+// Where everything goes, said once; Graphicx recomputes it every frame
+// (window size, hidden panels, a toolbar that wraps).  Narrow windows
+// (< 90 columns) have no side panel: its actions are in the menus.
+void Ui::Impl::buildLayout() {
+    Layout leds = row().gap(1);
+    Led* all[] = {&ledStereo, &ledRds, &ledSquelch, &ledOverload, &ledRecord, &ledMute, &ledScan, &ledDecoder};
+    for (size_t i = 0; i < 8; ++i) leds.add(*all[i], all[i] == &ledDecoder ? fixed(9) : fit());  // its label changes
+    Layout header = row()
+                        .add(spacer(), fixed(1))
+                        .add(freqText, fit())
+                        .add(spacer(), fixed(1))
+                        .add(column().add(spacer(), fixed(2)).add(unitLabel, fixed(1)), fixed(5))
+                        // The modes, info and lights come first; the S-meter takes what is left (up to 45).
+                        .add(column().add(modes, fixed(1)).add(infoLabel, fixed(1)).add(leds, fixed(1)), flex().atLeast(54))
+                        .add(column().add(meter, fixed(2)).add(row().add(spacer(), fixed(2)).add(levelHistory, flex()).add(clockLabel, fixed(13)), fixed(1)),
+                             flex().atMost(45))
+                        .add(spacer(), fixed(1));
+    Layout top = overlay().add(headerBack).add(column().add(header, fixed(3)).add(Layout(toolbar).padding(0, 0, 0, 1), fit()));
+    // The audio panel: 6 rows when the spectrum and waterfall keep 12.
+    Layout audio = row()
+                       .add(audioSpectrum, flex())
+                       .add(spacer(), fixed(1))
+                       .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44))
+                       .showIf([this]() {
+                           const Rect sc = app.screen();
+                           const int mainH = sc.height - 5 - toolbar.preferredSize(sc.width, 0).height;
+                           const int decH = decoderShown ? std::max(5, mainH / 3) : 0;
+                           return showAudio && mainH - decH >= 18;
+                       });
+    // The decoder panel: the page for the decoder's kind of output.
+    Layout decoderArea = stack()
+                             .add(decText)
+                             .add(decStrip)
+                             .add(decPicture)
+                             .add(framed(decServicesPanel, row()
+                                                               .add(decServices, percent(25).atLeast(18).atMost(34))
+                                                               .add(spacer(), fixed(1))
+                                                               .add(decServiceText, flex())
+                                                               .add(decSlide, percent(35))))
+                             .page([this]() { return static_cast<int>(decoderPage); })
+                             .showIf([this]() { return decoderShown; });
+    Layout mainArea = column()
+                          .add(spectrum, flex(2))
+                          .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3))  // under the plot area
+                          .add(audio, fixed(6))
+                          .add(decoderArea, percent(33.4).atLeast(5));
+    Layout controls = column()
+                          .padding(0, 1, 0, 1)
+                          .add(volume, fixed(1))
+                          .add(squelch, fixed(1))
+                          .add(gain, fixed(1))
+                          .add(autoGain, fixed(1))
+                          .add(bandwidth, fixed(1))
+                          .add(zoom, fixed(1))
+                          .add(wfFloor, fixed(1))
+                          .add(wfRange, fixed(1))
+                          .add(row().add(stereo).add(biasTee), fixed(1));
+    Layout side = column()
+                      .add(framed(listPanel, column().add(listTabs, fixed(1)).add(list, flex())), flex().atLeast(8))
+                      .add(framed(controlsPanel, controls), fixed(15));
+    Layout body = responsive()
+                      .when(110, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(34)))
+                      .when(90, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(28)))
+                      .otherwise(mainArea);
+    app.setLayout(column()
+                      .add(top, fit())
+                      .add(body, flex())
+                      .add(Layout(rdsLabel).padding(0, 1, 0, 1), fixed(1))
+                      .add(status, fixed(1)));
+}
+
+// ----------------------------------------------------------------- actions --
+
+// Every command once, with its key(s), its label for menus and buttons, and
+// its group for the help screen; the toolbar and its menus are built from
+// the same table, so every key has something to click.
+void Ui::Impl::registerActions() {
+    using namespace terminal;
+    Actions& a = app.actions();
+    // ---- tuning
+    a.add("tune.up", "Up one step", [this]() {
+         if (app.focused() == &list) {  // the side list: Left/Right change its tab
+             listTabs.selected = (listTabs.selected + 1) % 5;
+             listTabs.onChange(listTabs.selected);
+             return;
+         }
+         stopScan();
+         if (snap.decoderOn && snap.decoderKind == dec::Kind::Dab) {  // DAB: the next channel
+             const std::vector<DabChannel>& c = dabChannels();
+             size_t i = static_cast<size_t>(&dabNearest(radio.settings().frequency) - &c[0]);
+             tune(c[std::min(c.size() - 1, i + 1)].hz, false);
+             return;
+         }
+         tune(radio.settings().frequency + step());
+     })
+        .key(KeyRight)
+        .group("Tuning")
+        .label([this]() {
+            return snap.decoderOn && snap.decoderKind == dec::Kind::Dab ? std::string("Next DAB channel")
+                                                                         : "Up one step (" + formatShort(step()) + ")";
+        })
+        .help("tune one step up (DAB: the next channel)");
+    a.add("tune.down", "Down one step", [this]() {
+         if (app.focused() == &list) {
+             listTabs.selected = (listTabs.selected + 4) % 5;
+             listTabs.onChange(listTabs.selected);
+             return;
+         }
+         stopScan();
+         if (snap.decoderOn && snap.decoderKind == dec::Kind::Dab) {  // DAB: the previous channel
+             const std::vector<DabChannel>& c = dabChannels();
+             size_t i = static_cast<size_t>(&dabNearest(radio.settings().frequency) - &c[0]);
+             tune(c[i > 0 ? i - 1 : 0].hz, false);
+             return;
+         }
+         tune(radio.settings().frequency - step());
+     })
+        .key(KeyLeft)
+        .group("Tuning")
+        .label([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Dab ? std::string("Previous DAB channel") : std::string("Down one step"); })
+        .help("tune one step down (DAB: the previous channel)");
+    a.add("tune.up10", "Up ten steps", [this]() {
+         stopScan();
+         tune(radio.settings().frequency + 10 * step());
+     }).shiftKey(KeyRight).group("Tuning");
+    a.add("tune.down10", "Down ten steps", [this]() {
+         stopScan();
+         tune(radio.settings().frequency - 10 * step());
+     }).shiftKey(KeyLeft).group("Tuning");
+    a.add("tune.mhzUp", "Up 1 MHz", [this]() {
+         stopScan();
+         tune(radio.settings().frequency + 1e6, false);
+     }).key(KeyPageUp).group("Tuning");
+    a.add("tune.mhzDown", "Down 1 MHz", [this]() {
+         stopScan();
+         tune(radio.settings().frequency - 1e6, false);
+     }).key(KeyPageDown).group("Tuning");
+    a.add("tune.stepUp", "Larger step", [this]() { stepIndex = std::min(kStepCount - 1, stepIndex + 1); }).key(KeyUp).group("Tuning");
+    a.add("tune.stepDown", "Smaller step", [this]() { stepIndex = std::max(0, stepIndex - 1); }).key(KeyDown).group("Tuning");
+    a.add("tune.type", "Type a frequency...", [this]() { askFrequency(); }).key(KeyEnter).key('f').keyText("Enter, f").group("Tuning");
+    a.add("mode.next", "Next mode", [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); })
+        .key('m')
+        .group("Tuning");
+    for (int i = 0; i < kModeCount; ++i) {
+        dsp::Mode m = kModes[i];
+        a.add(std::string("mode.") + dsp::modeName(m), dsp::modeName(m), [this, m]() { setMode(m); })
+            .key('1' + i)
+            .group("Modes")
+            .checked([this, m]() { return radio.settings().mode == m; });
+    }
+    a.add("station.next", "Next station (DAB / DRM)", [this]() { stepService(1); })
+        .key('j')
+        .group("Tuning")
+        .enabled([this]() { return decoderPage == PageServices && !services.empty(); });
+    a.add("station.prev", "Previous station (DAB / DRM)", [this]() { stepService(-1); })
+        .key('k')
+        .group("Tuning")
+        .enabled([this]() { return decoderPage == PageServices && !services.empty(); });
+    // ---- the radio
+    a.add("radio.mute", "Mute", [this]() { radio.setMuted(!radio.settings().muted); })
+        .key(' ', "Space")
+        .group("Radio")
+        .checked([this]() { return radio.settings().muted; });
+    a.add("radio.volUp", "Volume up", [this]() { volume.set(volume.value + 5); })
+        .key('+')
+        .key('=')
+        .keyText("+")
+        .group("Radio")
+        .label([this]() { return fmt("Volume up (now %.0f%%)", volume.value); });
+    a.add("radio.volDown", "Volume down", [this]() { volume.set(volume.value - 5); }).key('-').group("Radio");
+    a.add("radio.sqlUp", "Squelch up", [this]() { squelch.set(squelch.value + 2); })
+        .key('S')
+        .group("Radio")
+        .label([this]() { return "Squelch up (" + squelch.format(squelch.value) + ")"; });
+    a.add("radio.sqlDown", "Squelch down", [this]() { squelch.set(squelch.value - 2); }).key('s').group("Radio");
+    a.add("radio.wider", "Filter wider", [this]() { bandwidth.set(bandwidth.value + bandwidth.step); })
+        .key('W')
+        .group("Radio")
+        .label([this]() { return "Filter wider (" + formatShort(bandwidth.value) + ")"; });
+    a.add("radio.narrower", "Filter narrower", [this]() { bandwidth.set(bandwidth.value - bandwidth.step); }).key('w').group("Radio");
+    a.add("radio.gainUp", "RF gain up", [this]() { gain.set(gain.value + 1); }).key('G').group("Radio");
+    a.add("radio.gainDown", "RF gain down", [this]() { gain.set(gain.value - 1); }).key('g').group("Radio");
+    a.add("radio.autoGain", "Automatic gain", [this]() {
+         autoGain.checked = true;
+         radio.setGain(-1);
+     })
+        .key('a')
+        .group("Radio")
+        .checked([this]() { return radio.settings().gainDb < 0; });
+    a.add("radio.record", "Record", [this]() { toggleRecording(); })
+        .key('R')
+        .group("Radio")
+        .checked([this]() { return radio.recording(); })
+        .help("record the sound to a WAV file");
+    // ---- clean-up filters
+    static const char* nr[] = {"off", "low", "medium", "high"};
+    static const char* vc[] = {"off", "light", "medium", "strong", "full"};
+    a.add("filter.blanker", "Noise blanker (clicks, ignition)", [this]() { setFilter(0); })
+        .group("Filters")
+        .checked([this]() { return radio.settings().noiseBlanker; });
+    a.add("filter.nr", "Noise reduction", [this]() { setFilter(1); })
+        .group("Filters")
+        .label([this]() { return std::string("Noise reduction: ") + nr[std::max(0, std::min(3, radio.settings().noiseReduction))]; })
+        .checked([this]() { return radio.settings().noiseReduction > 0; });
+    a.add("filter.hum", "Hum filter", [this]() { setFilter(2); })
+        .group("Filters")
+        .label([this]() {
+            const int hz = radio.settings().humFilterHz;
+            return hz ? fmt("Hum filter: %d Hz", hz) : std::string("Hum filter: off");
+        })
+        .checked([this]() { return radio.settings().humFilterHz > 0; });
+    a.add("filter.notch", "Auto notch (whistles)", [this]() { setFilter(3); })
+        .group("Filters")
+        .checked([this]() { return radio.settings().autoNotch; });
+    a.add("filter.voice", "AI voice cleaner", [this]() { setFilter(4); })
+        .group("Filters")
+        .label([this]() { return std::string("AI voice cleaner: ") + vc[std::max(0, std::min(4, radio.settings().voiceCleaner))]; })
+        .checked([this]() { return radio.settings().voiceCleaner > 0; });
+    a.add("filter.limiter", "Limiter", [this]() { setFilter(5); }).group("Filters").checked([this]() { return radio.settings().limiter; });
+    a.add("filter.off", "All off", [this]() { setFilter(6); }).group("Filters");
+    a.add("filter.menu", "Filters", [this]() { toolbar.activate(4); }).key('F').group("Filters").help("the clean-up filters menu");
+    // ---- decoders
+    std::vector<std::string> decoderIds;
     std::vector<dec::Kind> kinds = dec::allKinds();
     for (size_t i = 0; i < kinds.size(); ++i) {
         std::string name = dec::kindName(kinds[i]);
@@ -1724,405 +1520,177 @@ void Ui::Impl::build() {
             case dec::Kind::Drm: name = "DRM (digital shortwave)"; break;
             default: break;
         }
-        decoderMenu.addItem(name);
+        dec::Kind k = kinds[i];
+        std::string id = std::string("decoder.") + dec::kindName(k);
+        a.add(id, name, [this, k]() { startDecoder(k); })
+            .group("Decoders")
+            .checked([this, k]() { return snap.decoderOn && snap.decoderKind == k; });
+        decoderIds.push_back(id);
     }
-    decoderMenu.addSeparator();
-    decoderMenu.addItem("Off", "D");
-    decoderMenu.onPick = [this](int i) {
-        std::vector<dec::Kind> k = dec::allKinds();
-        if (i >= 0 && i < static_cast<int>(k.size())) startDecoder(k[static_cast<size_t>(i)]);
-        else stopDecoder();
-    };
-
-    filterMenu.title = "Clean-up filters";
-    filterMenu.onPick = [this](int i) {
-        RadioSettings f = radio.settings();
-        std::string what;
-        static const char* nr[] = {"off", "low", "medium", "high"};
-        static const char* vc[] = {"off", "light", "medium", "strong", "full"};
-        switch (i) {
-            case 0: f.noiseBlanker = !f.noiseBlanker; what = std::string("noise blanker ") + (f.noiseBlanker ? "on" : "off"); break;
-            case 1: f.noiseReduction = (f.noiseReduction + 1) % 4; what = std::string("noise reduction ") + nr[f.noiseReduction]; break;
-            case 2: f.humFilterHz = f.humFilterHz == 0 ? 50 : (f.humFilterHz == 50 ? 60 : 0);
-                    what = f.humFilterHz ? fmt("hum filter %d Hz", f.humFilterHz) : std::string("hum filter off"); break;
-            case 3: f.autoNotch = !f.autoNotch; what = std::string("auto notch ") + (f.autoNotch ? "on" : "off"); break;
-            case 4: f.voiceCleaner = (f.voiceCleaner + 1) % 5; what = std::string("AI voice cleaner ") + vc[f.voiceCleaner]; break;
-            case 5: f.limiter = !f.limiter; what = std::string("limiter ") + (f.limiter ? "on" : "off"); break;
-            case 7:
-                f.noiseBlanker = f.autoNotch = false;
-                f.noiseReduction = f.humFilterHz = f.voiceCleaner = 0;
-                what = "filters off (limiter kept)";
-                break;
-            default: return;
-        }
-        radio.setFilters(f);
-        dsp::Mode m = f.mode;
-        bool voice = m == dsp::Mode::AM || m == dsp::Mode::SAM || m == dsp::Mode::USB || m == dsp::Mode::LSB;
-        if (!voice && i != 5 && !((i == 0 || i == 2) && m == dsp::Mode::CW)) what += " (works in AM, SAM, USB, LSB)";
-        say(what);
-    };
-    monitorMenu.title = "Signal Monitor";
-    monitorMenu.addItem("Watch this signal", "O");
-    monitorMenu.addItem("Show the list");
-    monitorMenu.addItem("Follow the selected signal on/off");
-    monitorMenu.addItem("Stop watching the selected signal", "Del");
-    monitorMenu.addItem("Save the log (CSV)");
-    monitorMenu.onPick = [this](int i) {
-        int sel = listTabs.selected == 4 && list.selected >= 0 ? list.selected / 2 : -1;
-        if (i == 0) monitorHere();
-        else if (i == 1) {
-            listTabs.selected = 4;
-            fillList();
-        } else if (i == 2 || i == 3) {
-            if (sel < 0 || sel >= radio.monitorCount()) {
-                say("choose a signal in the Monitor list first");
-                return;
-            }
-            if (i == 3) {
-                radio.monitorRemove(sel);
-                say("stopped watching");
-            } else {
-                bool on = !radio.monitorFollowing(sel);
-                radio.monitorFollow(sel, on);
-                say(on ? "following its drift" : "fixed in place");
-            }
-            fillList();
-        } else if (i == 4) saveMonitorCsv();
-    };
-    viewMenu.title = "Spectrum";
-
-    help.title = "Keys";
-    help.buttons.assign(1, "Close");
-    help.message =
-        "Left/Right  tune one step (Shift: 10 steps)      Up/Down  change the step\n"
-        "PgUp/PgDn   tune 1 MHz                           Enter, f type a frequency\n"
-        "1-7         WFM NFM AM SAM USB LSB CW            m  next mode\n"
-        "b           the side list (Bands/Memories/Log)   Tab / Esc  side controls / back\n"
-        "d / D       decoder menu / decoder off           R  record the sound to a WAV file\n"
-        "M           save a memory here                   Del  delete the selected memory\n"
-        "l           label this frequency (empty: remove) L  log what you hear\n"
-        "n / N       scan this band / the memories        K  calibrate on a known station\n"
-        "T           set the clock from a time signal (time decoder)\n"
-        "A           AUTO: work out what the signal is      F  clean-up filters (blanker, NR, AI voice)\n"
-        "O           watch this signal (Signal Monitor)    Del  stop watching (Monitor list)\n"
-        "v           the audio panel: the sound's spectrum, waveform and L/R levels\n"
-        "j / k       DAB / DRM: next / previous station (or click it); DAB: Left/Right step channels\n"
-        "+ / -, space  volume, mute                       g / G, a  RF gain down / up, auto\n"
-        "s / S       squelch down / up                    w / W  filter narrower / wider\n"
-        "z / Z       zoom in / out                        [ ] { }  waterfall floor / range\n"
-        "t / c       theme / waterfall colors             F1, h, ?  this help    q  quit\n"
-        "\n"
-        "Mouse: click or drag on the spectrum or waterfall to tune, the wheel steps. Every key is also\n"
-        "in a toolbar menu (Tune, Radio, View, Memory, ...), each item showing its key.";
-
-    Widget* all[] = {&freqText, &unitLabel, &infoLabel, &clockLabel, &modes, &ledStereo, &ledRds, &ledSquelch, &ledOverload,
-                     &ledRecord, &ledMute, &ledScan, &ledDecoder, &meter, &levelHistory, &spectrum, &waterfall,
-                     &audioSpectrum, &audioScope, &audioL, &audioR, &decoderView,
-                     &rdsLabel, &listPanel, &listTabs, &list, &controlsPanel, &volume, &squelch, &gain, &autoGain,
-                     &bandwidth, &zoom, &wfFloor, &wfRange, &stereo, &biasTee, &status};
-    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i) app.add(*all[i]);
-    for (size_t i = 0; i < toolbar.size(); ++i) app.add(*toolbar[i]);
-    app.onLayout = [this](const Rect& r) { layout(r); };
-    app.onDrawBackground = [this](Painter& p) { p.fill(rect(0, 0, p.width(), 5), lerp(app.theme().background, app.theme().panel, 0.8)); };
-    syncControls();
-    fillList();
-    bindKeys();
-    if (store.values.empty() && options.decoder.empty())
-        showMessageLater = true;
-    dec::Kind k;
-    std::string want = !options.decoder.empty() ? options.decoder : store.get("decoder");
-    if (!want.empty() && dec::parseKind(want, k)) startDecoder(k);
-}
-
-// ------------------------------------------------------------------ layout --
-
-void Ui::Impl::layout(const Rect& r) {
-    int w = r.width, h = r.height;
-    int side = w >= 110 ? 34 : (w >= 90 ? 28 : 0);
-    int fw, fh;
-    freqText.text = formatFrequency(radio.settings().frequency);
-    freqText.measure(fw, fh);
-    freqText.bounds = rect(1, 0, fw, 3);
-    unitLabel.bounds = rect(fw + 2, 2, 4, 1);
-    modes.bounds = rect(fw + 7, 0, 46, 1);
-    infoLabel.bounds = rect(fw + 7, 1, std::max(10, w - fw - 7 - 46), 1);
-    int lx = fw + 7;
-    Led* leds[] = {&ledStereo, &ledRds, &ledSquelch, &ledOverload, &ledRecord, &ledMute, &ledScan, &ledDecoder};
-    for (size_t i = 0; i < 8; ++i) {
-        int lw = leds[i] == &ledDecoder ? 9 : static_cast<int>(leds[i]->label.size()) + 3;  // its label changes
-        leds[i]->bounds = rect(lx, 2, lw, 1);
-        lx += lw + 1;
-    }
-    int meterX = std::max(lx + 1, w - 46);
-    meter.bounds = rect(meterX, 0, w - meterX - 1, 2);
-    levelHistory.bounds = rect(meterX + 2, 2, std::max(0, w - meterX - 16), 1);
-    clockLabel.bounds = rect(w - 13, 2, 12, 1);
-    int tx = 1, ty = 3;  // toolbar on row 3, wrapping onto row 4
-    for (size_t i = 0; i < toolbar.size(); ++i) {
-        int bw = columns(toolbar[i]->label) + 2;
-        if (tx + bw > w && ty == 3) {
-            tx = 1;
-            ty = 4;
-        }
-        toolbar[i]->visible = tx + bw <= w;
-        toolbar[i]->bounds = rect(tx, ty, bw, 1);
-        tx += bw + 1;
-    }
-    status.bounds = rect(0, h - 1, w, 1);
-    rdsLabel.bounds = rect(1, h - 2, w - 2, 1);
-    Rect main = rect(0, 5, w - side - (side ? 1 : 0), h - 5 - 2);
-    int decH = decoderView.visible ? std::max(5, main.height / 3) : 0;
-    // The audio panel: 6 rows when there is room for it (and the
-    // spectrum and waterfall keep at least 12).
-    int audioH = showAudio && main.height - decH >= 18 ? 6 : 0;
-    int rest = main.height - decH - audioH;
-    int specH = std::max(4, rest * 2 / 5);
-    spectrum.bounds = rect(main.x, main.y, main.width, specH);
-    Rect pa = spectrum.plotArea();
-    waterfall.bounds = rect(main.x + pa.x, main.y + specH, std::max(1, main.width - pa.x), rest - specH);
-    {
-        Widget* aw[] = {&audioSpectrum, &audioScope, &audioL, &audioR};
-        for (size_t i = 0; i < 4; ++i) aw[i]->visible = audioH > 0;
-        int ay = main.y + rest, rw = std::min(44, main.width / 3);
-        audioSpectrum.bounds = rect(main.x, ay, main.width - rw - 1, audioH);
-        int rx = main.x + main.width - rw;
-        audioL.bounds = rect(rx, ay, rw, 1);
-        audioR.bounds = rect(rx, ay + 1, rw, 1);
-        audioScope.bounds = rect(rx, ay + 2, rw, std::max(1, audioH - 2));
-    }
-    decoderView.bounds = rect(main.x, main.y + rest + audioH, main.width, decH);
-    bool showSide = side > 0;
-    Widget* sideWidgets[] = {&listPanel, &listTabs, &list, &controlsPanel, &volume, &squelch, &gain, &autoGain, &bandwidth,
-                             &zoom, &wfFloor, &wfRange, &stereo, &biasTee};
-    for (size_t i = 0; i < sizeof(sideWidgets) / sizeof(sideWidgets[0]); ++i) sideWidgets[i]->visible = showSide;
-    if (showSide) {
-        int sx = w - side;
-        int controlsH = std::min(15, main.height - 8);
-        int listH = main.height - controlsH;
-        listPanel.bounds = rect(sx, main.y, side, listH);
-        listTabs.bounds = rect(sx + 1, main.y + 1, side - 2, 1);
-        list.bounds = rect(sx + 1, main.y + 2, side - 2, listH - 3);
-        controlsPanel.bounds = rect(sx, main.y + listH, side, controlsH);
-        Rect in = inset(controlsPanel.bounds, 1);
-        in.x += 1;
-        in.width -= 2;
-        Widget* rows[] = {&volume, &squelch, &gain, &autoGain, &bandwidth, &zoom, &wfFloor, &wfRange};
-        Slider* sliders[] = {&volume, &squelch, &gain, &bandwidth, &zoom, &wfFloor, &wfRange};
-        for (size_t i = 0; i < 7; ++i) sliders[i]->labelWidth = 9;
-        int y = in.y;
-        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i, ++y)
-            rows[i]->bounds = y < in.bottom() ? rect(in.x, y, in.width, 1) : rect(0, 0, 0, 0);
-        stereo.bounds = y < in.bottom() ? rect(in.x, y, in.width / 2, 1) : rect(0, 0, 0, 0);
-        biasTee.bounds = y < in.bottom() ? rect(in.x + in.width / 2, y, in.width - in.width / 2, 1) : rect(0, 0, 0, 0);
-    }
-    waterfall.clear();
-}
-
-// -------------------------------------------------------------------- keys --
-
-void Ui::Impl::bindKeys() {
-    using namespace terminal;
-    // Tuning keys also stop a scan.
-    // (With the side list focused, Left/Right change its tab instead.)
-    bindAction(KeyRight, [this]() {
-        if (app.focused() == &list) {
-            listTabs.selected = (listTabs.selected + 1) % 5;
-            listTabs.onChange(listTabs.selected);
-            return;
-        }
-        stopScan();
-        if (snap.decoderOn && snap.decoderKind == dec::Kind::Dab) {  // DAB: the next channel
-            const std::vector<DabChannel>& c = dabChannels();
-            const DabChannel& cur = dabNearest(radio.settings().frequency);
-            size_t i = static_cast<size_t>(&cur - &c[0]);
-            tune(c[std::min(c.size() - 1, i + 1)].hz, false);
-            return;
-        }
-        tune(radio.settings().frequency + step());
-    });
-    bindAction(KeyLeft, [this]() {
-        if (app.focused() == &list) {
-            listTabs.selected = (listTabs.selected + 4) % 5;
-            listTabs.onChange(listTabs.selected);
-            return;
-        }
-        stopScan();
-        if (snap.decoderOn && snap.decoderKind == dec::Kind::Dab) {  // DAB: the previous channel
-            const std::vector<DabChannel>& c = dabChannels();
-            const DabChannel& cur = dabNearest(radio.settings().frequency);
-            size_t i = static_cast<size_t>(&cur - &c[0]);
-            tune(c[i > 0 ? i - 1 : 0].hz, false);
-            return;
-        }
-        tune(radio.settings().frequency - step());
-    });
-    bindAction(KeyUp, [this]() { stepIndex = std::min(kStepCount - 1, stepIndex + 1); });
-    bindAction(KeyDown, [this]() { stepIndex = std::max(0, stepIndex - 1); });
-    bindAction(KeyPageUp, [this]() {
-        stopScan();
-        tune(radio.settings().frequency + 1e6, false);
-    });
-    bindAction(KeyPageDown, [this]() {
-        stopScan();
-        tune(radio.settings().frequency - 1e6, false);
-    });
-    std::function<void()> askFrequency = [this]() { this->askFrequency(); };
-    bindAction(KeyEnter, askFrequency);
-    bindAction('f', askFrequency);
-    for (int i = 0; i < kModeCount; ++i) {
-        dsp::Mode m = kModes[i];
-        bindAction('1' + i, [this, m]() { setMode(m); });
-    }
-    bindAction('m', [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); });
-    bindAction('b', [this]() {
-        if (list.visible) app.focus(list);
-    });
-    bindAction(KeyTab, [this]() { app.focusNext(false); });
-    bindAction(KeyEscape, [this]() {
+    decoderIds.push_back("-");
+    decoderIds.push_back("decoder.off");
+    a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
+    a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
+    a.add("auto", "AUTO", [this]() { startAuto(); }).key('A').group("Decoders").help("AUTO: work out what the signal is and set everything for it");
+    // ---- view
+    a.add("view.peak", "Peak hold", [this]() {
+         peakHold = !peakHold;
+         extras.setPeakHold(peakHold);
+         if (spectrum.series.size() > 1 && !peakHold) spectrum.series[1].y.clear();
+     }).group("View").checked([this]() { return peakHold; });
+    a.add("view.avg", "Averaging", [this]() {
+         averaging = !averaging;
+         extras.setAveraging(averaging);
+     }).group("View").checked([this]() { return averaging; });
+    a.add("view.alerts", "New-signal alerts", [this]() {
+         alerts = !alerts;
+         if (alerts) extras.restart();
+         extras.setAlerts(alerts);
+         say(alerts ? "alerts on: learning the band for 10 s, then new signals are announced" : "alerts off");
+     }).group("View").checked([this]() { return alerts; });
+    a.add("view.audio", "Audio panel (spectrum, waveform, levels)", [this]() { showAudio = !showAudio; })
+        .key('v')
+        .group("View")
+        .checked([this]() { return showAudio; });
+    a.add("view.zoomIn", "Zoom in", [this]() { zoom.set(zoom.value + 1); })
+        .key('z')
+        .group("View")
+        .label([this]() { return fmt("Zoom in (now x%.0f)", std::pow(2.0, std::floor(zoom.value + 0.5))); });
+    a.add("view.zoomOut", "Zoom out", [this]() { zoom.set(zoom.value - 1); }).key('Z').group("View");
+    a.add("view.floorUp", "Waterfall floor up", [this]() {
+         autoFloor = false;
+         wfFloor.set(wfFloor.value + 2);
+     }).key(']').group("View");
+    a.add("view.floorDown", "Waterfall floor down", [this]() {
+         autoFloor = false;
+         wfFloor.set(wfFloor.value - 2);
+     }).key('[').group("View");
+    a.add("view.rangeUp", "Waterfall range wider", [this]() { wfRange.set(wfRange.value + 5); }).key('}').group("View");
+    a.add("view.rangeDown", "Waterfall range narrower", [this]() { wfRange.set(wfRange.value - 5); }).key('{').group("View");
+    a.add("view.colors", "Next waterfall colors", [this]() {
+         mapIndex = mapIndex + 1 >= static_cast<int>(maps.size()) ? -1 : mapIndex + 1;
+         waterfall.clear();
+     }).key('c').group("View");
+    a.add("view.theme", "Next theme", [this]() {
+         themeIndex = (themeIndex + 1) % themes.size();
+         app.setTheme(theme(themes[themeIndex]));
+         waterfall.clear();
+     }).key('t').group("View");
+    a.add("view.lists", "The side list (bands, memories ...)", [this]() {
+         if (!list.bounds.empty()) app.focus(list);
+     }).key('b').group("View");
+    a.add("app.help", "Keys and help", [this]() { showHelp(); }).key(KeyF1).key('h').key('?').keyText("F1, h, ?").group("View");
+    // ---- memories, labels, log, scan
+    a.add("mem.save", "Save a memory here", [this]() { saveMemory(); }).key('M').group("Memories");
+    a.add("mem.delete", "Delete the selected memory / watched signal", [this]() { deleteSelected(); }).key(KeyDelete).group("Memories");
+    a.add("mem.show", "Show the memories", [this]() {
+         listTabs.selected = 1;
+         fillList();
+     }).group("Memories");
+    a.add("mem.scan", "Scan the memories", [this]() {
+         if (scanKind == ScanMemories) stopScan();
+         else startScan(ScanMemories);
+     })
+        .key('N')
+        .group("Memories")
+        .label([this]() { return scanKind == ScanMemories ? std::string("Stop scanning the memories") : std::string("Scan the memories"); });
+    a.add("scan.band", "Scan", [this]() {
+         if (scanKind != ScanOff) stopScan();
+         else startScan(ScanBand);
+     }).key('n').group("Memories").help("scan this band (again: stop)");
+    a.add("label", "Label", [this]() { labelHere(); }).key('l').group("Memories").help("label this frequency on the spectrum");
+    a.add("log", "Log", [this]() { logHere(); }).key('L').group("Memories").help("log what you hear");
+    // ---- signal monitor
+    a.add("monitor.watch", "Watch this signal", [this]() { monitorHere(); }).key('O').group("Signal Monitor");
+    a.add("monitor.list", "Show the list", [this]() {
+         listTabs.selected = 4;
+         fillList();
+     }).group("Signal Monitor");
+    a.add("monitor.follow", "Follow the selected signal on/off", [this]() {
+         int sel = listTabs.selected == 4 && list.selected >= 0 ? list.selected / 2 : -1;
+         if (sel < 0 || sel >= radio.monitorCount()) {
+             say("choose a signal in the Monitor list first");
+             return;
+         }
+         bool on = !radio.monitorFollowing(sel);
+         radio.monitorFollow(sel, on);
+         say(on ? "following its drift" : "fixed in place");
+         fillList();
+     }).group("Signal Monitor");
+    a.add("monitor.csv", "Save the log (CSV)", [this]() { saveMonitorCsv(); }).group("Signal Monitor");
+    // ---- tools
+    a.add("calibrate", "Calibrate", [this]() { calibrate(); }).key('K').group("Tools").help("calibrate on a station of known frequency");
+    a.add("clock.set", "Set clock", [this]() { setClock(); }).key('T').group("Tools").help("set the clock from a time signal");
+    a.add("picture.save", "Save picture", [this]() {
+         if (decoderPage == PagePicture && !decPicture.empty()) savePicture(decPicture.picture(), dec::kindName(snap.decoderKind));
+         else if (decoderPage == PageServices && !decSlide.image.empty()) savePicture(decSlide.image, dec::kindName(snap.decoderKind));
+         else say("no picture: start the FAX or SSTV decoder (d)");
+     }).group("Tools");
+    a.add("replay", "Replay", [this]() {
+         if (radio.replaying()) {
+             radio.stopReplay();
+             say("live again");
+             return;
+         }
+         std::string error;
+         if (radio.startReplay(error)) say("replaying the last seconds (tune around; Replay again: live)");
+         else say(error);
+     }).group("Tools").checked([this]() { return radio.replaying(); });
+    a.add("iq.save", "Save IQ", [this]() {
+         std::time_t now = std::time(0);
+         char name[96] = "00000000-000000";
+         std::tm local;
+         if (localtime_r(&now, &local)) std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", &local);
+         std::string path = std::string("tuiradio-") + name + fmt("-%.0fHz", snap.centerHz) + fmt("-%.0fsps.cu8", snap.sampleRate);
+         std::string error;
+         if (radio.saveIq(path, error)) say("saved " + path + " (play: --file it --center " + fmt("%.0f", snap.centerHz) + ")");
+         else say(error);
+     }).group("Tools");
+    a.add("snapshot", "Snapshot", [this]() { snapshotPicture(); }).group("Tools");
+    a.add("setup", "Setup", [this]() { setup(); }).group("Tools");
+    a.add("survey", "Survey", [this]() { toggleSurvey(); }).group("Tools").checked([this]() { return surveyNext > 0; });
+    a.add("app.quit", "Quit", [this]() { app.quit(); }).key('q').key('Q').keyText("q").group("Tools");
+    // Focus keys (keyboard only: the mouse clicks what it wants).
+    app.bindKey(KeyTab, [this]() { app.focusNext(false); });
+    app.bindKey(KeyEscape, [this]() {
         if (scanKind != ScanOff) stopScan();
         else app.clearFocus();
     });
-    bindAction('+', [this]() { volume.set(volume.value + 5); });
-    bindAction('=', [this]() { volume.set(volume.value + 5); });
-    bindAction('-', [this]() { volume.set(volume.value - 5); });
-    bindAction(' ', [this]() { radio.setMuted(!radio.settings().muted); });
-    bindAction('g', [this]() { gain.set(gain.value - 1); });
-    bindAction('G', [this]() { gain.set(gain.value + 1); });
-    bindAction('a', [this]() {
-        autoGain.checked = true;
-        radio.setGain(-1);
-    });
-    bindAction('s', [this]() { squelch.set(squelch.value - 2); });
-    bindAction('S', [this]() { squelch.set(squelch.value + 2); });
-    bindAction('w', [this]() { bandwidth.set(bandwidth.value - bandwidth.step); });
-    bindAction('W', [this]() { bandwidth.set(bandwidth.value + bandwidth.step); });
-    bindAction('z', [this]() { zoom.set(zoom.value + 1); });
-    bindAction('Z', [this]() { zoom.set(zoom.value - 1); });
-    bindAction('[', [this]() {
-        autoFloor = false;
-        wfFloor.set(wfFloor.value - 2);
-    });
-    bindAction(']', [this]() {
-        autoFloor = false;
-        wfFloor.set(wfFloor.value + 2);
-    });
-    bindAction('{', [this]() { wfRange.set(wfRange.value - 5); });
-    bindAction('}', [this]() { wfRange.set(wfRange.value + 5); });
-    bindAction('t', [this]() {
-        themeIndex = (themeIndex + 1) % themes.size();
-        app.setTheme(theme(themes[themeIndex]));
-        waterfall.clear();
-    });
-    bindAction('c', [this]() {
-        mapIndex = mapIndex + 1 >= static_cast<int>(maps.size()) ? -1 : mapIndex + 1;
-        waterfall.clear();
-    });
-    bindAction('R', [this]() { toggleRecording(); });
-    bindAction('A', [this]() { startAuto(); });
-    bindAction('v', [this]() {
-        showAudio = !showAudio;
-        app.relayout();
-    });
-    bindAction('F', [this]() {
-        fillFilterMenu();
-        openMenu(filterMenu, 12);
-    });
-    bindAction('O', [this]() { monitorHere(); });
-    bindAction('d', [this]() { openDecoderMenu(); });
-    bindAction('D', [this]() { stopDecoder(); });
-    bindAction('M', [this]() { saveMemory(); });
-    bindAction(KeyDelete, [this]() {
-        if (listTabs.selected == 1 && list.selected >= 0 && list.selected < static_cast<int>(store.memories.size())) {
-            store.memories.erase(store.memories.begin() + list.selected);
-            fillList();
-        } else if (listTabs.selected == 4 && list.selected >= 0 && list.selected / 2 < radio.monitorCount()) {
-            radio.monitorRemove(list.selected / 2);
-            fillList();
-        }
-    });
-    bindAction('l', [this]() { labelHere(); });
-    bindAction('L', [this]() { logHere(); });
-    bindAction('n', [this]() {
-        if (scanKind == ScanBand) stopScan();
-        else startScan(ScanBand);
-    });
-    bindAction('N', [this]() {
-        if (scanKind == ScanMemories) stopScan();
-        else startScan(ScanMemories);
-    });
-    bindAction('K', [this]() { calibrate(); });
-    // DAB / DRM: next / previous station.
-    std::function<void(int)> stepService = [this](int dir) {
-        const std::vector<dec::Service>& sv = decoderView.services;
-        if (sv.empty()) return;
-        int cur = 0;
-        for (size_t i = 0; i < sv.size(); ++i)
-            if (sv[i].selected) cur = static_cast<int>(i);
-        int next = (cur + dir + static_cast<int>(sv.size())) % static_cast<int>(sv.size());
-        unsigned id = sv[static_cast<size_t>(next)].id;
-        radio.decoderCommand([id](dec::Decoder& d) { d.selectService(id); });
-    };
-    bindAction('j', [stepService]() { stepService(1); });
-    bindAction('k', [stepService]() { stepService(-1); });
-    bindAction('T', [this]() { setClock(); });
-    std::function<void()> showHelp = [this]() { this->showHelp(); };
-    bindAction(KeyF1, showHelp);
-    bindAction('h', showHelp);
-    bindAction('?', showHelp);
-    bindAction('q', [this]() { app.quit(); });
-    bindAction('Q', [this]() { app.quit(); });
-    // Shift+arrows (seen by onUnhandled) and the menu-only actions.
-    actions[kActShiftRight] = [this]() {
-        stopScan();
-        tune(radio.settings().frequency + 10 * step());
-    };
-    actions[kActShiftLeft] = [this]() {
-        stopScan();
-        tune(radio.settings().frequency - 10 * step());
-    };
-    actions[kActPeakHold] = [this]() {
-        peakHold = !peakHold;
-        extras.setPeakHold(peakHold);
-        if (spectrum.series.size() > 1 && !peakHold) spectrum.series[1].y.clear();
-    };
-    actions[kActAveraging] = [this]() {
-        averaging = !averaging;
-        extras.setAveraging(averaging);
-    };
-    actions[kActAlerts] = [this]() {
-        alerts = !alerts;
-        if (alerts) extras.restart();
-        extras.setAlerts(alerts);
-        say(alerts ? "alerts on: learning the band for 10 s, then new signals are announced" : "alerts off");
-    };
-    actions[kActShowMemories] = [this]() {
-        listTabs.selected = 1;
-        fillList();
-    };
-    actions[kActDeleteMemory] = [this]() {
-        if (listTabs.selected != 1 || list.selected < 0 || list.selected >= static_cast<int>(store.memories.size())) {
-            listTabs.selected = 1;
-            fillList();
-            say("choose the memory in the Memories list, then Delete again");
-            return;
-        }
-        const std::string name = store.memories[static_cast<size_t>(list.selected)].name;
-        store.memories.erase(store.memories.begin() + list.selected);
-        fillList();
-        say("memory deleted: " + name);
-    };
-
+    // The toolbar: the menus and buttons, from the same actions.  Its item
+    // order matters to toolbar.activate() above: 0 Decoder, 4 Filters.
+    toolbar.menu("Decoder", decoderIds)
+        .action("auto")
+        .menu("Tune", {"tune.up", "tune.down", "tune.up10", "tune.down10", "tune.mhzUp", "tune.mhzDown", "-", "tune.stepUp", "tune.stepDown",
+                       "-", "tune.type", "mode.next", "station.next", "station.prev"})
+        .menu("Radio", {"radio.mute", "radio.volUp", "radio.volDown", "-", "radio.sqlUp", "radio.sqlDown", "radio.wider", "radio.narrower", "-",
+                        "radio.gainUp", "radio.gainDown", "radio.autoGain"})
+        .menu("Filters", {"filter.blanker", "filter.nr", "filter.hum", "filter.notch", "filter.voice", "filter.limiter", "-", "filter.off"})
+        .menu("Monitor", {"monitor.watch", "monitor.list", "monitor.follow", "mem.delete", "monitor.csv"})
+        .menu("View", {"view.peak", "view.avg", "view.alerts", "view.audio", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
+                       "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help"})
+        .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
+        .action("label")
+        .action("log")
+        .action("scan.band", "Scan")
+        .action("calibrate")
+        .action("radio.record", "Record")
+        .action("picture.save")
+        .action("clock.set")
+        .action("replay")
+        .action("iq.save")
+        .action("snapshot")
+        .action("setup")
+        .action("survey")
+        .action("view.theme", "Theme")
+        .action("app.help", "Help")
+        .action("app.quit");
+    // The frequency display: a click types a new one, the wheel tunes.
     app.onUnhandled = [this](const Event& e) {
-        // The frequency display: click types a new one, the wheel tunes.
         if (e.type == EventType::Mouse && freqText.bounds.contains(e.x, e.y)) {
             if (e.button == MouseButton::WheelUp) tune(radio.settings().frequency + step());
             else if (e.button == MouseButton::WheelDown) tune(radio.settings().frequency - step());
             else if (e.button == MouseButton::Left && e.action == MouseAction::Press) this->askFrequency();
-            return;
         }
-        if (e.type != EventType::Key || !e.shift) return;
-        if (e.key == KeyRight) act(kActShiftRight);
-        if (e.key == KeyLeft) act(kActShiftLeft);
     };
 }
 
@@ -2162,10 +1730,7 @@ void Ui::Impl::update() {
 
     // Header.
     std::string ft = formatFrequency(s.frequency);
-    if (ft != freqText.text) {
-        freqText.text = ft;
-        app.relayout();
-    }
+    freqText.text = ft;
     const Band* band = bandAt(s.frequency);
     const DabChannel* dabCh = dabChannelAt(s.frequency);
     char info[200];
@@ -2216,7 +1781,7 @@ void Ui::Impl::update() {
     char clockText[24];
     std::strftime(clockText, sizeof(clockText), "%H:%M:%S UTC", std::gmtime(&now));
     clockLabel.text = std::string(clock.baseAt() > 0 ? "\xE2\x80\xA2" : "") + clockText;
-    clockLabel.tooltip = clock.sourceText(pcNow());
+    clockLabel.tooltip = printable(clock.sourceText(pcNow()));
     clockLabel.align = Align::Right;
 
     // Spectrum window.
@@ -2270,10 +1835,7 @@ void Ui::Impl::update() {
             else
                 for (size_t k = 0; k < view.size(); ++k) wfHold[k] = std::max(wfHold[k], view[k]);
             if (++wfPhase % 2 == 0) {
-                if (wfRows.size() && wfRows.front().size() != wfHold.size()) wfRows.clear();
                 waterfall.addRow(wfHold);
-                wfRows.push_front(wfHold);
-                if (wfRows.size() > 300) wfRows.pop_back();
                 wfHold.clear();
             }
         }
@@ -2326,31 +1888,65 @@ void Ui::Impl::update() {
     updateAudio();
 
     // Decoder panel.
-    if (decoderView.visible) {
+    if (decoderShown) {
         std::string text;
         radio.takeDecoderText(text);
-        decoderView.addText(text);
-        if (decoderView.serviceMode) {
-            decoderView.services = radio.decoderServices();
+        if (decoderPage == PageServices) {
+            if (!text.empty()) decServiceText.append(text);
+            services = radio.decoderServices();
+            decServices.items.clear();
+            int selected = -1;
+            for (size_t i = 0; i < services.size(); ++i) {
+                const dec::Service& sv = services[i];
+                ListBox::Item it = {(sv.selected ? "\xE2\x96\xB6 " : "  ") + sv.label, std::string(), !sv.audio, t.dim};
+                decServices.items.push_back(it);
+                if (sv.selected) {
+                    selected = static_cast<int>(i);
+                    decServiceText.title = sv.detail;  // a heading over the text
+                }
+            }
+            if (services.empty()) {
+                ListBox::Item it = {"looking for stations...", std::string(), true, t.dim};
+                decServices.items.push_back(it);
+            }
+            decServices.selected = selected;
             std::vector<dec::Decoder::EncodedImage> images;
             radio.takeDecoderImages(images);
             for (size_t i = 0; i < images.size(); ++i) {
                 try {
-                    decoderView.slide = loadImageFromMemory(&images[i].bytes[0], images[i].bytes.size());
+                    // From the air: JPEG / PNG only, at most 4096 x 4096 (Graphicx's limits
+                    // for untrusted pictures: no decompression bombs).
+                    if (images[i].bytes.empty()) continue;
+                    decSlide.image = loadImageFromMemory(&images[i].bytes[0], images[i].bytes.size(), rgb(0, 0, 0),
+                                                         untrustedImageLimits());
                 } catch (const std::exception&) {
                     // a broken slide: keep the previous one
                 }
             }
+            decSlide.visible = !decSlide.image.empty();
+        } else if (!text.empty()) {
+            decText.append(text);
         }
-        if (decoderView.lineMode) {
+        if (decoderPage == PagePicture) {
             std::vector<dec::PictureLine> lines;
             radio.takeDecoderLines(lines);
-            decoderView.addLines(lines);
+            for (size_t i = 0; i < lines.size(); ++i) {
+                const dec::PictureLine& l = lines[i];
+                if (l.picture != pictureId) {  // a new picture: keep the last one as a PNG
+                    savePictureIfAny();
+                    pictureId = l.picture;
+                    const int w = static_cast<int>(l.rgb.size() / 3);
+                    // SSTV's height is known (320 wide: 256 rows; 640: 496), so it keeps its shape.
+                    const int h = snap.decoderKind == dec::Kind::Sstv ? (w >= 640 ? 496 : 256) : 0;
+                    decPicture.beginPicture(w, h);
+                }
+                if (l.row >= 0) decPicture.setRow(l.row, l.rgb);
+            }
         }
-        if (decoderView.picture) {
+        if (decoderPage == PageStrip) {
             std::vector<std::vector<float> > cols;
             radio.takeDecoderColumns(cols);
-            decoderView.addColumns(cols);
+            decStrip.pushColumns(cols);
         }
         const dec::Status& d = snap.decoder;
         std::string title = d.mode.empty() ? std::string(dec::kindName(snap.decoderKind)) : d.mode;
@@ -2360,7 +1956,7 @@ void Ui::Impl::update() {
         while (!info.empty() && info[0] == ' ') info.erase(0, 1);
         if (!info.empty()) title += "  " + info;
         title += "   (d: other decoder, D: off)";
-        decoderView.title = title;
+        setDecoderTitle(title);
     }
 
     // RDS line.
@@ -2398,10 +1994,6 @@ void Ui::Impl::update() {
     if (radio.recording()) status.addLeft(fmt("REC %.0f s", radio.recordedSeconds()), t.accentText, t.bad);
     if (surveyNext > 0) status.addLeft("SURVEY " + formatShort(surveyDials[surveyIndex]), t.accentText, t.warn);
     if (radio.replaying()) status.addLeft(fmt("REPLAY %.1f s", radio.replayPosition()), t.accentText, t.warn);
-    if (noticeFrames > 0) {
-        --noticeFrames;
-        status.addLeft(notice, t.accentText, t.good);
-    }
     if (scanKind != ScanOff)
         status.addLeft(scanKind == ScanBand ? "scanning band (n stops)" : "scanning memories (N stops)", t.accentText, t.warn);
     status.addRight("F1 help  Enter freq  d decoder  M memory  b lists  q quit");
@@ -2412,22 +2004,22 @@ void Ui::Impl::update() {
 Ui::Ui(Radio& radio, const Options& options, Store& store) : impl_(new Impl(radio, options, store)) { impl_->build(); }
 Ui::~Ui() {}
 
+gfx::ui::App& Ui::app() { return impl_->app; }
+void Ui::tick() { impl_->update(); }
+
 int Ui::run() {
     {
-        std::ifstream in((Store::directory() + "/clock.txt").c_str());
-        std::stringstream text;
-        text << in.rdbuf();
-        if (in) impl_->clock.load(text.str());
+        std::string text, ignored;
+        if (Store::readConfigFile("clock.txt", text, ignored)) impl_->clock.load(text);
     }
     terminal::Session session;
     if (impl_->options.mouse) session.enableMouse(true);
     impl_->app.run(session, 30, [this]() { impl_->update(); });
-    if (impl_->decoderView.lineMode && !impl_->decoderView.rows.empty())  // a picture still on screen
-        impl_->savePicture(impl_->decoderView.pictureImage(), dec::kindName(impl_->snap.decoderKind));
+    impl_->savePictureIfAny();  // a picture still on screen
     impl_->saveState();
     {
-        std::ofstream out((Store::directory() + "/clock.txt").c_str());
-        out << impl_->clock.save();
+        std::string ignored;  // (nothing useful to do with an error at exit)
+        Store::writeConfigFile("clock.txt", impl_->clock.save(), ignored);
     }
     return 0;
 }

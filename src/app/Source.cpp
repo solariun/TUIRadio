@@ -23,10 +23,24 @@
 //  ------------
 //  A source thread must never block on the DSP: it pushes into the queue
 //  (which drops the oldest block when full) and goes on.
+//  The rtl_tcp server is an untrusted peer: connecting, the header and
+//  every command have a timeout (a silent or stalled server never freezes
+//  the interface, which tunes under the Radio's lock), sends never raise
+//  SIGPIPE, sockets are close-on-exec (the audio player child must not
+//  inherit them), and values sent are clamped to the protocol's 32 bits
+//  (a double out of range converted to an integer is undefined).  Names
+//  that come from a peer (SDRconnect's device) go through printable().
 // ============================================================================
 #include "Source.h"
 
+#include "SafeText.h"
+
+#include <cerrno>
+#include <climits>
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
+#include <sys/stat.h>
 
 #include <complex>
 #include <map>
@@ -161,6 +175,7 @@ public:
     }
     double sampleRate() const { return rate_; }
     bool setSampleRate(double hz) {
+        if (!(hz > 0 && hz < 4e9)) return false;
         rate_ = hz;
         if (!rtl_.isOpen()) return true;
         bool ok = rtl_.setSampleRate(static_cast<std::uint32_t>(hz));
@@ -170,6 +185,7 @@ public:
     }
     double centerFrequency() const { return rtl_.isOpen() ? static_cast<double>(rtl_.centerFrequency()) : center_; }
     bool setCenterFrequency(double hz) {
+        if (!(hz > 0 && hz < 1e10)) return false;  // (never a negative or NaN double cast to an integer)
         center_ = hz;
         if (!rtl_.isOpen()) return true;
         bool ok = rtl_.setCenterFrequency(static_cast<std::uint64_t>(hz + 0.5));
@@ -198,11 +214,10 @@ public:
     ~TcpSource() { stop(); }
 
     bool start(std::string& error) {
-        std::string host = hostPort_, port = "1234";
-        size_t colon = hostPort_.rfind(':');
-        if (colon != std::string::npos) {
-            host = hostPort_.substr(0, colon);
-            port = hostPort_.substr(colon + 1);
+        std::string host, port;
+        if (!splitHostPort(hostPort_, host, port)) {
+            error = "rtl_tcp: not HOST[:PORT] or [IPv6]:PORT: " + hostPort_;
+            return false;
         }
         addrinfo hints;
         std::memset(&hints, 0, sizeof(hints));
@@ -213,13 +228,7 @@ public:
             error = "rtl_tcp: cannot resolve " + hostPort_;
             return false;
         }
-        for (addrinfo* a = res; a; a = a->ai_next) {
-            fd_ = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-            if (fd_ < 0) continue;
-            if (connect(fd_, a->ai_addr, a->ai_addrlen) == 0) break;
-            ::close(fd_);
-            fd_ = -1;
-        }
+        for (addrinfo* a = res; a && fd_ < 0; a = a->ai_next) fd_ = connectWithTimeout(a, kConnectTimeoutMs);
         freeaddrinfo(res);
         if (fd_ < 0) {
             error = "rtl_tcp: cannot connect to " + hostPort_;
@@ -227,20 +236,91 @@ public:
         }
         int one = 1;
         setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+        setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+        // Commands are sent from the interface thread (under the Radio's
+        // lock): a server that stops reading must not stall it.
+        timeval tv;
+        tv.tv_sec = kIoTimeoutMs / 1000;
+        tv.tv_usec = 0;
+        setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));  // the header, and a silent server
         unsigned char header[12];
         if (!readAll(header, 12) || std::memcmp(header, "RTL0", 4) != 0) {
-            error = "rtl_tcp: " + hostPort_ + " is not an rtl_tcp server";
+            error = "rtl_tcp: " + hostPort_ + " is not an rtl_tcp server (or it did not answer)";
             ::close(fd_);
             fd_ = -1;
             return false;
         }
-        tuner_ = (header[4] << 24) | (header[5] << 16) | (header[6] << 8) | header[7];
-        gains_ = (header[8] << 24) | (header[9] << 16) | (header[10] << 8) | header[11];
-        command(0x02, static_cast<std::uint32_t>(rate_));
-        command(0x01, static_cast<std::uint32_t>(center_));
+        tuner_ = be32(header + 4);
+        gains_ = be32(header + 8);
+        command(0x02, toU32(rate_));
+        command(0x01, toU32(center_ + 0.5));
         running_ = true;
         thread_ = std::thread(&TcpSource::loop, this);
         return true;
+    }
+
+    // "host", "host:port", "[v6]:port", "[v6]", or a bare IPv6 address.
+    static bool splitHostPort(const std::string& text, std::string& host, std::string& port) {
+        port = "1234";
+        if (text.empty()) return false;
+        if (text[0] == '[') {
+            size_t close = text.find(']');
+            if (close == std::string::npos || close == 1) return false;
+            host = text.substr(1, close - 1);
+            if (close + 1 < text.size()) {
+                if (text[close + 1] != ':' || close + 2 >= text.size()) return false;
+                port = text.substr(close + 2);
+            }
+        } else {
+            size_t colon = text.find(':');
+            if (colon != std::string::npos && text.find(':', colon + 1) == std::string::npos) {
+                host = text.substr(0, colon);
+                port = text.substr(colon + 1);
+            } else {
+                host = text;  // a name, IPv4, or a bare IPv6 address (no port)
+            }
+        }
+        if (host.empty() || port.empty() || port.size() > 5) return false;
+        for (size_t i = 0; i < port.size(); ++i)
+            if (port[i] < '0' || port[i] > '9') return false;
+        long p = std::strtol(port.c_str(), 0, 10);
+        return p >= 1 && p <= 65535;
+    }
+    // A double as rtl_tcp's unsigned 32-bit value (clamped, never UB).
+    static std::uint32_t toU32(double v) {
+        if (!(v > 0)) return 0;
+        return v >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<std::uint32_t>(v);
+    }
+    static unsigned be32(const unsigned char* p) {
+        return (static_cast<unsigned>(p[0]) << 24) | (static_cast<unsigned>(p[1]) << 16) |
+               (static_cast<unsigned>(p[2]) << 8) | static_cast<unsigned>(p[3]);
+    }
+    // Non-blocking connect with a timeout; the socket is close-on-exec.
+    static int connectWithTimeout(const addrinfo* a, int timeoutMs) {
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) return -1;
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int fl = fcntl(fd, F_GETFL, 0);
+        fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        int r = connect(fd, a->ai_addr, a->ai_addrlen);
+        if (r != 0 && errno == EINPROGRESS) {
+            pollfd p;
+            p.fd = fd;
+            p.events = POLLOUT;
+            p.revents = 0;
+            int soErr = 0;
+            socklen_t sl = sizeof(soErr);
+            r = (poll(&p, 1, timeoutMs) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &sl) == 0 && soErr == 0) ? 0 : -1;
+        }
+        if (r != 0) {
+            ::close(fd);
+            return -1;
+        }
+        fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);  // blocking again (with SO_SNDTIMEO / SO_RCVTIMEO)
+        return fd;
     }
 
     void stop() {
@@ -256,17 +336,17 @@ public:
     bool setSampleRate(double hz) {
         rate_ = hz;
         queue_.clear();
-        return fd_ < 0 || command(0x02, static_cast<std::uint32_t>(hz));
+        return fd_ < 0 || command(0x02, toU32(hz));
     }
     double centerFrequency() const { return center_; }
     bool setCenterFrequency(double hz) {
         center_ = hz;
         queue_.clear();
-        return fd_ < 0 || command(0x01, static_cast<std::uint32_t>(hz + 0.5));
+        return fd_ < 0 || command(0x01, toU32(hz + 0.5));
     }
     bool setGain(double dB) {
         if (dB < 0) return command(0x03, 0);
-        return command(0x03, 1) && command(0x04, static_cast<std::uint32_t>(dB * 10 + 0.5));
+        return command(0x03, 1) && command(0x04, toU32(std::min(dB, 100.0) * 10 + 0.5));
     }
     std::vector<double> gains() const {
         // The R820T steps (rtl_tcp does not send them).
@@ -274,15 +354,22 @@ public:
                                        28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6};
         return std::vector<double>(steps, steps + 29);
     }
-    bool setPpm(double ppm) { return command(0x05, static_cast<std::uint32_t>(static_cast<std::int32_t>(std::floor(ppm + 0.5)))); }
+    bool setPpm(double ppm) {
+        if (!std::isfinite(ppm)) return false;
+        const double p = std::max(-1000.0, std::min(1000.0, std::floor(ppm + 0.5)));
+        return command(0x05, static_cast<std::uint32_t>(static_cast<std::int32_t>(p)));
+    }
     bool setBiasTee(bool on) { return command(0x0e, on ? 1 : 0); }
     bool setDirectSampling(int mode) { return command(0x09, static_cast<std::uint32_t>(mode)); }
 
 private:
+    enum { kConnectTimeoutMs = 5000, kIoTimeoutMs = 3000 };
+
     bool readAll(unsigned char* p, size_t n) {
         while (n > 0) {
             ssize_t r = recv(fd_, p, n, 0);
-            if (r <= 0) return false;
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return false;  // (EAGAIN: SO_RCVTIMEO ran out)
             p += r;
             n -= static_cast<size_t>(r);
         }
@@ -293,13 +380,23 @@ private:
         unsigned char b[5] = {cmd, static_cast<unsigned char>(value >> 24), static_cast<unsigned char>(value >> 16),
                               static_cast<unsigned char>(value >> 8), static_cast<unsigned char>(value)};
         std::lock_guard<std::mutex> lock(sendMutex_);
-        return send(fd_, b, 5, 0) == 5;
+#ifdef MSG_NOSIGNAL
+        const int flags = MSG_NOSIGNAL;
+#else
+        const int flags = 0;  // macOS: SO_NOSIGPIPE on the socket
+#endif
+        ssize_t r;
+        do {
+            r = send(fd_, b, 5, flags);
+        } while (r < 0 && errno == EINTR);
+        return r == 5;  // (a 5-byte send is never split; a timeout fails it)
     }
     void loop() {
-        std::vector<unsigned char> buf(32768);
+        std::vector<unsigned char> buf(32768);  // even: a block never splits an I/Q pair
         size_t have = 0;
         while (running_) {
             ssize_t r = recv(fd_, &buf[have], buf.size() - have, 0);
+            if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;  // (quiet: wait on)
             if (r <= 0) break;
             have += static_cast<size_t>(r);
             if (have == buf.size()) {
@@ -341,16 +438,24 @@ public:
         SampleQueue* q = &queue_;
         std::vector<std::uint8_t>* buf = &u8_;
         return client_.startIq([q, buf](const std::complex<float>* iq, std::size_t n) {
+            if (n == 0) return;
             buf->resize(n * 2);
             sdrc::Client::toU8(iq, n, &(*buf)[0]);
-            q->push(&(*buf)[0], buf->size());
+            // In blocks of 64 kB, as the other sources: the queue holds a bounded
+            // number of blocks, so the peer's message size never sets its memory.
+            const std::size_t kBlock = 65536;
+            for (std::size_t at = 0; at < buf->size(); at += kBlock)
+                q->push(&(*buf)[at], std::min(kBlock, buf->size() - at));
         }, error);
     }
     void stop() {
         client_.stop();
         client_.disconnect();
     }
-    std::string name() const { return "SDRconnect " + (client_.device().empty() ? address_ : client_.device()); }
+    std::string name() const {
+        const std::string dev = client_.device();  // (the peer's text)
+        return "SDRconnect " + printable(dev.empty() ? address_ : dev, false, 80);
+    }
     double sampleRate() const { return rate_; }
     bool setSampleRate(double hz) {
         rate_ = hz;
@@ -383,12 +488,13 @@ private:
 // rate * 2 bytes per second of wall-clock time, in ~8 ms blocks.
 class PacedSource : public Source {
 public:
-    PacedSource(double rate, double center) : rate_(rate), center_(center), running_(false) {}
+    PacedSource(double rate, double center) : rate_(rate > 0 ? rate : 2048000), center_(center), running_(false) {}
     ~PacedSource() { stopThread(); }
 
     void stop() { stopThread(); }
     double sampleRate() const { return rate_; }
     bool setSampleRate(double hz) {
+        if (!(hz > 0) || !std::isfinite(hz)) return false;
         rate_ = hz;
         queue_.clear();
         return true;
@@ -417,7 +523,8 @@ protected:
         if (thread_.joinable()) thread_.join();
     }
 
-    double rate_, center_;
+    // (atomic: set by the interface thread, read by the source's thread)
+    std::atomic<double> rate_, center_;
 
 private:
     void loop() {
@@ -426,14 +533,15 @@ private:
         double sent = 0;  // samples delivered since begin
         std::vector<std::uint8_t> bytes;
         while (running_) {
+            const double rate = rate_;
             double elapsed = std::chrono::duration<double>(Clock::now() - begin).count();
-            double due = elapsed * rate_ - sent;
+            double due = elapsed * rate - sent;
             if (due < 8192) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
-            if (due > rate_) {  // fell far behind (suspend, debugger): skip ahead
-                sent = elapsed * rate_ - 16384;
+            if (due > rate) {  // fell far behind (suspend, debugger): skip ahead
+                sent = elapsed * rate - 16384;
                 continue;
             }
             std::size_t n = 16384;
@@ -449,7 +557,8 @@ private:
 
 class FileSource : public PacedSource {
 public:
-    FileSource(const std::string& path, double rate, double center) : PacedSource(rate, center), path_(path), file_(0) {}
+    FileSource(const std::string& path, double rate, double center)
+        : PacedSource(rate, center), path_(path), file_(0), usable_(0), pos_(0) {}
     ~FileSource() {
         stopThread();
         if (file_) std::fclose(file_);
@@ -457,9 +566,25 @@ public:
     bool start(std::string& error) {
         file_ = std::fopen(path_.c_str(), "rb");
         if (!file_) {
-            error = "cannot open " + path_;
+            error = "cannot open " + path_ + ": " + std::strerror(errno);
             return false;
         }
+        fcntl(fileno(file_), F_SETFD, FD_CLOEXEC);
+        // A regular file of whole I/Q pairs: an odd last byte is left out, so
+        // looping never swaps I and Q; a directory or an empty file is
+        // refused.  (A FIFO or device is read as a stream, without looping.)
+        struct stat st;
+        bool regular = fstat(fileno(file_), &st) == 0 && S_ISREG(st.st_mode);
+        if (!regular && (fstat(fileno(file_), &st) != 0 || S_ISDIR(st.st_mode))) st.st_size = 0;
+        else if (!regular) st.st_size = 2;
+        if (st.st_size < 2) {
+            error = path_ + ": not an IQ recording (a file of unsigned 8-bit I/Q pairs)";
+            std::fclose(file_);
+            file_ = 0;
+            return false;
+        }
+        usable_ = regular ? static_cast<unsigned long long>(st.st_size) & ~1ull : ~0ull;
+        pos_ = 0;
         return startThread();
     }
     std::string name() const { return "file " + path_.substr(path_.find_last_of('/') == std::string::npos ? 0 : path_.find_last_of('/') + 1); }
@@ -469,17 +594,25 @@ public:
 protected:
     void produce(std::size_t samples, std::vector<std::uint8_t>& bytes) {
         bytes.resize(samples * 2);
-        size_t got = std::fread(&bytes[0], 1, bytes.size(), file_);
-        if (got < bytes.size()) {  // loop
-            std::rewind(file_);
-            got += std::fread(&bytes[got], 1, bytes.size() - got, file_);
-            if (got < bytes.size()) std::fill(bytes.begin() + static_cast<long>(got), bytes.end(), 127);
+        size_t got = 0;
+        for (int pass = 0; pass < 2 && got < bytes.size(); ++pass) {  // to the end, then from the start (loop)
+            if (pos_ >= usable_) {
+                std::rewind(file_);
+                pos_ = 0;
+            }
+            size_t want = static_cast<size_t>(std::min<unsigned long long>(bytes.size() - got, usable_ - pos_));
+            size_t n = std::fread(&bytes[got], 1, want, file_);
+            got += n;
+            pos_ += n;
+            if (n < want) pos_ = usable_;  // (shorter than it was: start again next time)
         }
+        if (got < bytes.size()) std::fill(bytes.begin() + static_cast<long>(got), bytes.end(), 127);
     }
 
 private:
     std::string path_;
     FILE* file_;
+    unsigned long long usable_, pos_;  // bytes of whole pairs; read position
 };
 
 // The decoder stations of the demo band, where the browser version's demo

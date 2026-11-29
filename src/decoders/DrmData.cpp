@@ -54,9 +54,15 @@
 //  Contributing
 //  ------------
 //  The generator (DrmEncoders.cpp) builds every one of these; the tests
-//  check that what goes in comes out.
+//  check that what goes in comes out.  All of it comes from the air: keep
+//  every buffer bounded (kMaxXhePayload, kMaxMotObjects / kMaxObject,
+//  kMaxJournalinePages, inflate's maxOut), every back-reference inside what
+//  was decoded, and text / names through safeText() / safeName()
+//  (tests/test_security_decoders.cpp has the crafted inputs).
 // ============================================================================
 #include "decoders/DrmInternal.h"
+
+#include "decoders/Decoder.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -65,6 +71,19 @@ namespace dec {
 namespace drm {
 
 namespace {
+
+// (limits on what the air can make us keep)
+const std::size_t kMaxXhePayload = 65536;                  // xHE-AAC bytes waiting for a frame border
+const std::size_t kMaxMotObjects = 16;                     // MOT objects being joined at once
+const std::size_t kMaxObject = kMaxImageBytes + 65536;     // bytes of one MOT object (header + body)
+const std::size_t kMaxSegments = 8192;                     // segments of one object
+const std::size_t kMaxJournalinePages = 1024;              // Journaline pages kept
+
+std::size_t heldBytes(const std::map<int, Bytes>& m) {
+    std::size_t t = 0;
+    for (std::map<int, Bytes>::const_iterator it = m.begin(); it != m.end(); ++it) t += it->second.size();
+    return t;
+}
 
 unsigned bitsAt(const unsigned char* by, std::size_t len, std::size_t pos, int n) {
     unsigned v = 0;
@@ -128,6 +147,7 @@ void XheFrames::feed(const unsigned char* by, int superFrameSize, std::vector<By
         payload_.clear();
         return;
     }
+    if (payload_.size() > kMaxXhePayload) payload_.clear();  // (no frame border for too long: start afresh)
     const int start = static_cast<int>(payload_.size());
     payload_.insert(payload_.end(), by + 2, by + dirOff);
     if (!fbc) return;
@@ -352,7 +372,7 @@ bool TextMessage::feed(const unsigned char* four) {
             }
         }
         if (whole) {
-            text = trimText(parts);
+            text = safeText(trimText(parts));  // (no control characters, valid UTF-8)
             have = true;
             done = true;
         }
@@ -422,6 +442,7 @@ void MotSlides::group(const Bytes& g, std::vector<Picture>& ready) {
     const std::size_t end = g.size() - (crcF ? 2 : 0);
     if (q + 2 > end) return;
     const std::size_t size = std::min<std::size_t>(static_cast<std::size_t>(((g[q] & 31) << 8) | g[q + 1]), end - q - 2);
+    if (!objs_.count(tid) && objs_.size() >= kMaxMotObjects) objs_.erase(objs_.begin());  // (a few at a time)
     Obj& o = objs_[tid];
     const Bytes part(g.begin() + static_cast<std::ptrdiff_t>(q + 2), g.begin() + static_cast<std::ptrdiff_t>(q + 2 + size));
     if (type == 3) {
@@ -430,6 +451,10 @@ void MotSlides::group(const Bytes& g, std::vector<Picture>& ready) {
     } else {
         o.body[seg] = part;
         if (last) o.bl = seg;
+    }
+    if (o.hdr.size() + o.body.size() > kMaxSegments || heldBytes(o.hdr) + heldBytes(o.body) > kMaxObject) {
+        objs_.erase(tid);  // (too big to be a slide)
+        return;
     }
     if (o.hl < 0 || static_cast<int>(o.hdr.size()) != o.hl + 1 || o.bl < 0 || static_cast<int>(o.body.size()) != o.bl + 1) return;
     Bytes h, b;
@@ -464,8 +489,9 @@ void MotSlides::group(const Bytes& g, std::vector<Picture>& ready) {
     }
     if (ctype == 2 && (csub == 1 || csub == 3)) {
         Picture pic;
-        pic.name = name;
+        pic.name = safeName(name);
         pic.mime = csub == 3 ? "image/png" : "image/jpeg";
+        if (!imageWithinLimits(b, pic.mime)) return;
         pic.bytes = b;
         ready.push_back(pic);
     }
@@ -510,6 +536,7 @@ void Journaline::group(const Bytes& g) {
         ok = b[3] == 0x08 && inflateRaw(b + 4, bn - 4, raw, 65536) && nmlParse(id, ot, raw.empty() ? 0 : &raw[0], raw.size(), page);
     }
     if (!ok) return;
+    if (!pages.count(id) && pages.size() >= kMaxJournalinePages) return;  // (enough pages)
     seen_[id] = key;
     pages[id] = page;
     ++newPages;
@@ -549,6 +576,7 @@ struct NmlReader {
             ++i;
         }
         if (emph) out += '*';
+        out = safeText(out, true);  // (valid UTF-8, no control characters but the line breaks)
         // trim
         std::size_t a = 0, e = out.size();
         while (a < e && (out[a] == ' ' || out[a] == '\n')) ++a;
@@ -749,9 +777,10 @@ bool inflateRaw(const unsigned char* in, std::size_t n, Bytes& out, std::size_t 
             }
             if (lengths[256] == 0) return false;
             const int e1 = construct(lc, lengths, nlen);
-            if (e1 < 0 || (e1 > 0 && nlen - lc.count[0] != 1)) return false;
+            // (incomplete codes only as puff and zlib allow them: a single code of length 1)
+            if (e1 < 0 || (e1 > 0 && nlen != lc.count[0] + lc.count[1])) return false;
             const int e2 = construct(dc, lengths + nlen, ndist);
-            if (e2 < 0 || (e2 > 0 && ndist - dc.count[0] != 1)) return false;
+            if (e2 < 0 || (e2 > 0 && ndist != dc.count[0] + dc.count[1])) return false;
             if (!codes(s, lc, dc)) return false;
         } else
             return false;

@@ -16,8 +16,25 @@
 //  audio queue slowly grows or shrinks.  The loop keeps it between ~40 ms
 //  and 250 ms: above 250 ms it drops a block of audio (inaudible), so the
 //  delay never builds up.  Underruns (queue empty) are counted and shown.
+//
+//  Contributing
+//  ------------
+//  Threads: the DSP thread (loop), the decoder thread (decoderLoop), the
+//  replay thread and the interface share this object.  Anything the
+//  interface writes (settings_, center_, wav_ ...) is read by the other
+//  threads only under mutex_ (take a copy at the top of a block, as loop()
+//  does with center_); never test a guarded pointer outside the lock.
+//  Text that came from the air (RDS, decoder status, services, decoded
+//  text, the Heard list) or from a peer (the source's name) leaves this
+//  class only through printable(): snapshot(), decoderServices(),
+//  takeDecoderText() ... do it, so neither the interface nor --headless
+//  can print a control character.  A decoder throwing (bad_alloc on a
+//  hostile signal) is caught on its thread and the decoder is reset: an
+//  exception must never cross a thread boundary.
 // ============================================================================
 #include "Radio.h"
+
+#include "SafeText.h"
 
 #include "../decoders/Ais.h"
 #include "../decoders/Ax25.h"
@@ -26,8 +43,11 @@
 #include "../decoders/Wspr.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <exception>
 
 namespace app {
 
@@ -115,6 +135,8 @@ double Radio::offset() const { return settings_.frequency - center_; }
 
 bool Radio::start(const RadioSettings& s, std::string& error) {
     settings_ = s;
+    if (!std::isfinite(settings_.frequency)) settings_.frequency = RadioSettings().frequency;
+    settings_.frequency = std::max(24e3, std::min(1.766e9, settings_.frequency));  // as tune()
     std::string audioError;
     if (!audio_->open(48000, audioError)) {
         // No sound is not fatal: keep the radio running silently.
@@ -125,7 +147,12 @@ bool Radio::start(const RadioSettings& s, std::string& error) {
 
     // Initial centre: a quarter span below the dial (DC spike off the signal).
     double rate = source_->sampleRate();
+    if (!(rate > 0) || !std::isfinite(rate)) {
+        error = "the source has no usable sample rate";
+        return false;
+    }
     center_ = source_->tunable() ? settings_.frequency - rate / 4 : source_->centerFrequency();
+    if (source_->tunable() && center_ <= 0) center_ = settings_.frequency + rate / 4;
     if (source_->tunable()) source_->setCenterFrequency(center_);
     if (!source_->start(error)) return false;
     source_->setGain(settings_.gainDb);
@@ -269,11 +296,20 @@ RadioSettings Radio::settings() const {
 }
 
 void Radio::snapshot(Snapshot& out) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    out = snap_;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        out = snap_;
+    }
+    // Text from the air: shown on the terminal and printed by --headless.
+    out.rds.ps = printable(out.rds.ps, false, 64);
+    out.rds.radioText = printable(out.rds.radioText, false, 256);
+    out.rds.ptyName = printable(out.rds.ptyName, false, 64);
+    out.rds.clock = printable(out.rds.clock, false, 64);
+    out.decoder.mode = printable(out.decoder.mode, false, 128);
+    out.decoder.info = printable(out.decoder.info, false, 512);
 }
 
-std::string Radio::sourceName() const { return source_->name(); }
+std::string Radio::sourceName() const { return printable(source_->name(), false, 160); }
 std::string Radio::audioName() const { return audio_->name(); }
 std::vector<double> Radio::gains() const { return source_->gains(); }
 bool Radio::tunable() const { return source_->tunable(); }
@@ -323,8 +359,12 @@ bool Radio::takeFtxTimings(std::string& proto, std::vector<double>& dts) {
 }
 
 std::string Radio::heardText(double now, double windowSeconds, bool details) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return heard_.text(now, windowSeconds, details);
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text = heard_.text(now, windowSeconds, details);
+    }
+    return printable(text, true);  // (callsigns and grids decoded from the air)
 }
 
 double Radio::hardwareFrequency(double dial) const {
@@ -354,8 +394,16 @@ void Radio::decoderCommand(std::function<void(dec::Decoder&)> command) {
 }
 
 std::vector<dec::Service> Radio::decoderServices() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return services_;
+    std::vector<dec::Service> v;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        v = services_;
+    }
+    for (size_t i = 0; i < v.size(); ++i) {  // DAB/DRM labels: text from the air
+        v[i].label = printable(v[i].label, false, 128);
+        v[i].detail = printable(v[i].detail, false, 256);
+    }
+    return v;
 }
 
 void Radio::takeDecoderImages(std::vector<dec::Decoder::EncodedImage>& out) {
@@ -370,9 +418,12 @@ void Radio::resetDecoder() {
 }
 
 void Radio::takeDecoderText(std::string& out) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    out += decText_;
-    decText_.clear();
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text.swap(decText_);
+    }
+    out += printable(text, true);  // decoded from the air: line breaks only
 }
 
 void Radio::takeDecoderLines(std::vector<dec::PictureLine>& out) {
@@ -419,14 +470,25 @@ void wavHeader(FILE* f, int rate, unsigned long frames) {
 
 }  // namespace
 
-bool Radio::startRecording(const std::string& path, std::string& error) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (wav_) return true;
-    wav_ = std::fopen(path.c_str(), "wb");
-    if (!wav_) {
-        error = "cannot create " + path;
+bool Radio::startRecording(const std::string& path, std::string& error, bool numbered, std::string* used) {
+    if (recording()) return true;
+    // Opened before taking mutex_ (the DSP thread needs it every block).
+    // numbered: path is a base name; a new file path.wav, path-2.wav ...
+    // (never over another file).  Otherwise path is the user's own (--wav):
+    // a regular file, truncated, never through a link, never a FIFO.
+    std::string name = path;
+    std::FILE* f = numbered ? createNumberedFile(path, ".wav", name) : openForWriting(path);
+    if (!f) {
+        error = "cannot create " + name + ": " + std::strerror(errno);
         return false;
     }
+    if (used) *used = name;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (wav_) {  // started meanwhile
+        std::fclose(f);
+        return true;
+    }
+    wav_ = f;
     wavFrames_ = 0;
     wavHeader(wav_, audio_->rate(), 0);  // sizes fixed when it ends
     return true;
@@ -457,12 +519,21 @@ double Radio::recordedSeconds() const {
 
 void Radio::writeWav(const std::vector<float>& audio) {
     if (!wav_) return;
-    for (size_t i = 0; i < audio.size(); ++i) {
+    // A RIFF file holds at most 4 GiB: the recording ends there (about 6
+    // hours at 48 kHz) instead of writing sizes that wrap around.
+    const unsigned long kMaxFrames = (0xFFFFFFFFul - 36ul) / 4ul;
+    const size_t frames = audio.size() / 2;
+    if (wavFrames_ + frames > kMaxFrames) {
+        finishWav();
+        return;
+    }
+    for (size_t i = 0; i < 2 * frames; ++i) {
         float v = audio[i] * 32767.0f;
-        int s = v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : static_cast<int>(v));
+        int s = !(v == v) ? 0 : v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : static_cast<int>(v));  // (NaN: 0)
         put16(wav_, static_cast<unsigned>(s) & 0xFFFF);
     }
-    wavFrames_ += audio.size() / 2;
+    wavFrames_ += frames;
+    if (std::ferror(wav_)) finishWav();  // disk full: stop, keep what was written
 }
 
 // ------------------------------------------------------------ audio panel --
@@ -516,8 +587,11 @@ bool Radio::takeAutoResult(dsp::AutoResult& out) {
 }
 
 int Radio::monitorAdd(double centreHz, double widthHz, const std::string& mode, const std::string& name) {
+    // The name may be an RDS name or a label, and ends up in the monitor's
+    // CSV: no separators, no formula (csvText).
+    const std::string safeName = csvText(name), safeMode = csvText(mode);
     std::lock_guard<std::mutex> al(analysisMutex_);
-    return monitor_.add(centreHz, widthHz, mode, name, false);
+    return monitor_.add(centreHz, widthHz, safeMode, safeName, false);
 }
 
 void Radio::monitorRemove(int index) {
@@ -547,7 +621,7 @@ double Radio::monitorWidth(int index) const {
 
 std::string Radio::monitorName(int index) const {
     std::lock_guard<std::mutex> al(analysisMutex_);
-    return monitor_.name(index);
+    return printable(monitor_.name(index));
 }
 
 std::string Radio::monitorCsv(double unixAtZero) const {
@@ -579,9 +653,9 @@ bool Radio::saveIq(const std::string& path, std::string& error) {
         bytes.resize(historyFill_);
         for (size_t i = 0; i < historyFill_; ++i) bytes[i] = history_[(start + i) % cap];
     }
-    FILE* f = std::fopen(path.c_str(), "wb");
+    FILE* f = createNewFile(path);  // a new file (never over another, never through a link)
     if (!f) {
-        error = "cannot create " + path;
+        error = "cannot create " + path + ": " + std::strerror(errno);
         return false;
     }
     bool ok = std::fwrite(&bytes[0], 1, bytes.size(), f) == bytes.size();
@@ -628,7 +702,11 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
     dsp::Receiver rx(audio_->rate());
     std::vector<dsp::Complex> iq;
     std::vector<float> sound;
-    const size_t chunk = static_cast<size_t>(rate * 2 * 0.02);  // 20 ms of bytes
+    if (!(rate > 0)) {
+        replaying_ = false;
+        return;
+    }
+    const size_t chunk = std::max<size_t>(2, static_cast<size_t>(rate * 2 * 0.02));  // 20 ms of bytes (never 0)
     typedef std::chrono::steady_clock Clock;
     Clock::time_point begin = Clock::now();
     for (size_t at = 0; at < bytes.size() && !replayStop_; at += chunk) {
@@ -645,9 +723,10 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
         applyFilters(st, c);
         rx.configure(c);
         const size_t n = std::min(chunk, bytes.size() - at) & ~static_cast<size_t>(1);
+        if (n == 0) break;
         dsp::convertU8(&bytes[at], n, iq);
         sound.clear();
-        rx.process(&iq[0], iq.size(), sound);
+        if (!iq.empty()) rx.process(&iq[0], iq.size(), sound);
         if (!sound.empty()) {
             audio_->write(&sound[0], sound.size() / 2);
             tapAudio(&sound[0], sound.size() / 2);
@@ -718,9 +797,31 @@ void Radio::decoderLoop() {
                 std::lock_guard<std::mutex> lock(mutex_);
                 cmds.swap(commands_);
             }
-            for (size_t i = 0; i < cmds.size(); ++i) cmds[i](*decoder_);
+            try {
+                for (size_t i = 0; i < cmds.size(); ++i) cmds[i](*decoder_);
+            } catch (const std::exception&) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                decoderReset_ = true;
+            }
         }
         if (!have || !decoder_) continue;
+        try {
+            runDecoder(job, text, columns, lines);
+        } catch (const std::exception&) {
+            // (a decoder fed something it could not handle: out of memory, a
+            //  length error...): start it again rather than end the program
+            std::lock_guard<std::mutex> lock(mutex_);
+            decoderReset_ = true;
+            decFifo_.clear();
+            decPlaying_ = false;
+        }
+    }
+}
+
+// One block through the decoder (decoder thread; may throw).
+void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vector<float> >& columns,
+                       std::vector<dec::PictureLine>& lines) {
+    {
         // WSPR reports RF frequencies and the stick's error from the dial.
         dec::WsprDecoder* wspr = dynamic_cast<dec::WsprDecoder*>(decoder_.get());
         dec::FtxDecoder* ftx = dynamic_cast<dec::FtxDecoder*>(decoder_.get());
@@ -749,15 +850,17 @@ void Radio::decoderLoop() {
             }
             std::vector<float> pcm;
             decoder_->takeAudio(pcm);
-            const double inRate = decoder_->audioRate(), outRate = audio_->rate();
+            double inRate = decoder_->audioRate();
+            const double outRate = audio_->rate();
+            if (!(inRate >= 4000 && inRate <= 384000)) inRate = -1;  // (a rate the stream could not have: not resampled)
             float gain;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 gain = settings_.muted ? 0.f : static_cast<float>(settings_.volume);
             }
-            if (!pcm.empty()) {
+            if (pcm.size() >= 2 && inRate > 0) {
                 const size_t inFrames = pcm.size() / 2;
-                if (inRate == outRate || inRate <= 0) {
+                if (inRate == outRate) {
                     for (size_t i = 0; i < 2 * inFrames; ++i) decFifo_.push_back(pcm[i] * gain);
                 } else {
                     // Linear resampling to the sound card's rate.
@@ -853,7 +956,19 @@ void Radio::decoderLoop() {
 
 // --------------------------------------------------------------------- loop --
 
+// The DSP thread: an exception (out of memory for a history buffer, say)
+// must not end the program (std::terminate): the loop starts again.
 void Radio::loop() {
+    while (running_) {
+        try {
+            loopOnce();
+        } catch (const std::exception&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+}
+
+void Radio::loopOnce() {
     typedef std::chrono::steady_clock Clock;
     std::vector<std::uint8_t> block;
     std::vector<dsp::Complex> iq;
@@ -865,10 +980,12 @@ void Radio::loop() {
 
     while (running_) {
         double arrived = 0;
-        if (!source_->queue().pop(block, 50, &arrived)) continue;
+        if (!source_->queue().pop(block, 50, &arrived) || block.size() < 2) continue;
         Clock::time_point begin = Clock::now();
+        double center;  // this block's centre (center_ is written by the interface thread)
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            center = center_;
             if (receiverDirty_) applyReceiver();
             if (fftDirty_) {
                 spectrum_.setSize(settings_.fftSize);
@@ -888,25 +1005,26 @@ void Radio::loop() {
         {
             // AUTO (while listening) and the Signal Monitor see every block.
             std::lock_guard<std::mutex> al(analysisMutex_);
-            if (autoListening_ && auto_.feedIq(&iq[0], iq.size(), source_->sampleRate(), center_)) {
+            if (autoListening_ && auto_.feedIq(&iq[0], iq.size(), source_->sampleRate(), center)) {
                 autoListening_ = false;
                 autoReady_ = true;
             }
-            if (monitor_.count() > 0) monitor_.feedIq(&iq[0], iq.size(), source_->sampleRate(), center_);
+            if (monitor_.count() > 0) monitor_.feedIq(&iq[0], iq.size(), source_->sampleRate(), center);
         }
         {
             // The IQ history ring (replay, Save IQ); restarted when the
             // centre or rate changes (old samples no longer line up).
             std::lock_guard<std::mutex> hl(historyMutex_);
             const double r = source_->sampleRate();
-            const size_t cap = static_cast<size_t>(r * 2 * kHistorySeconds);
-            if (history_.size() != cap || historyCenter_ != center_ || historyRate_ != r) {
+            // (rates are within kMaxSampleRate: at most 800 MB at 20 MS/s; 0 = none kept)
+            const size_t cap = r > 0 && r <= 20e6 ? static_cast<size_t>(r * 2 * kHistorySeconds) : 0;
+            if (history_.size() != cap || historyCenter_ != center || historyRate_ != r) {
                 history_.assign(cap, 127);
                 historyPos_ = historyFill_ = 0;
-                historyCenter_ = center_;
+                historyCenter_ = center;
                 historyRate_ = r;
             }
-            for (size_t i = 0; i < block.size(); ++i) {
+            for (size_t i = 0; i < block.size() && cap > 0; ++i) {
                 history_[historyPos_] = block[i];
                 if (++historyPos_ == cap) historyPos_ = 0;
             }
@@ -922,9 +1040,9 @@ void Radio::loop() {
             audio_->write(audio.empty() ? 0 : &audio[0], frames);
             tapAudio(audio.empty() ? 0 : &audio[0], frames);
         }
-        if (wav_) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            writeWav(audio);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);  // (wav_ is set and closed by the interface thread)
+            if (wav_) writeWav(audio);
         }
         // The decoder (on its own thread) gets the receiver's tap (before
         // squelch / volume), or the stick's samples for IQ decoders.
@@ -942,7 +1060,7 @@ void Radio::loop() {
                 job.clockOffset = clockOffset_;
                 job.dial = settings_.frequency;
             }
-            job.center = center_;
+            job.center = center;
             {
                 std::lock_guard<std::mutex> lock(jobMutex_);
                 // ~2 s of work at most: a decoder that falls behind loses the

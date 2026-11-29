@@ -40,7 +40,9 @@
 //  ------------
 //  No allocation per sample (the block buffer is reserved once; strings grow
 //  per decoded message only).  Keep in step with the JS; run
-//  tests/test_decoders_aviation.cpp.
+//  tests/test_decoders_aviation.cpp.  A block's bytes come from the air:
+//  every field acarsParse() makes is printable ASCII (one-line fields
+//  without line breaks; tests/test_security_decoders.cpp).
 // ============================================================================
 #include "Acars.h"
 
@@ -89,6 +91,19 @@ std::string str(const unsigned char* b, std::size_t n, std::size_t a, std::size_
         else if (c == 10 || c == 13) s += '\n';
     }
     return s;
+}
+
+// (Addition to the JS) a one-character field: printable, else '?'
+std::string one(unsigned char c) {
+    c &= 0x7f;
+    return std::string(1, c >= 32 && c < 127 ? static_cast<char>(c) : '?');
+}
+// (Addition to the JS) a one-line field: str() without its line breaks
+std::string line(const unsigned char* b, std::size_t n, std::size_t a, std::size_t z) {
+    std::string s = str(b, n, a, z), o;
+    for (std::size_t i = 0; i < s.size(); ++i)
+        if (s[i] != '\n') o += s[i];
+    return o;
 }
 
 std::string trim(const std::string& s) {
@@ -155,22 +170,22 @@ std::string AcarsMessage::body() const {
 bool acarsParse(const unsigned char* b, std::size_t n, AcarsMessage& m) {
     if (n < 12) return false;
     const unsigned c10 = b[10] & 0x7fu;
-    m.mode = std::string(1, static_cast<char>(b[0] & 0x7f));
-    std::string reg = str(b, n, 1, 8), r2;
+    m.mode = one(b[0]);
+    std::string reg = line(b, n, 1, 8), r2;
     for (std::size_t i = 0; i < reg.size(); ++i)
         if (reg[i] != '.') r2 += reg[i];
     m.reg = r2;
-    m.ack = (b[8] & 0x7f) == 0x15 ? std::string("NAK") : std::string(1, static_cast<char>(b[8] & 0x7f));
-    m.label = std::string(1, static_cast<char>(b[9] & 0x7f)) + (c10 == 0x7f ? 'd' : static_cast<char>(c10));
-    m.blockId = std::string(1, static_cast<char>(b[11] & 0x7f));
+    m.ack = (b[8] & 0x7f) == 0x15 ? std::string("NAK") : one(b[8]);
+    m.label = one(b[9]) + (c10 == 0x7f ? std::string("d") : one(b[10]));
+    m.blockId = one(b[11]);
     m.down = m.blockId[0] >= '0' && m.blockId[0] <= '9';
     const bool hasText = n > 12 && (b[12] & 0x7f) == 0x02;
     std::size_t k = 13;
     m.msgNo.clear();
     m.flight.clear();
     if (hasText && m.down) {
-        m.msgNo = str(b, n, 13, 17);
-        m.flight = trim(str(b, n, 17, 23));
+        m.msgNo = line(b, n, 13, 17);
+        m.flight = trim(line(b, n, 17, 23));
         k = 23;
     }
     m.text.clear();

@@ -25,6 +25,7 @@
 //  ------------
 //  C++11 has no binary literals, so register values that webrtlsdr writes
 //  as 0b... are in hex here; each line keeps the bit-field comment.
+//  Register numbers index shadow_ (0x05..0x1f): the helpers check them.
 // ============================================================================
 #include "R82xx.h"
 
@@ -436,16 +437,19 @@ std::vector<std::uint8_t> R82xx::readRegBuffer(std::uint8_t address, std::size_t
 }
 
 void R82xx::writeRegMask(std::uint8_t address, std::uint8_t value, std::uint8_t mask) {
+    if (address < 5 || address > 0x1f) throw IoError("R82xx: register out of range");
     setRegMask(address, value, mask);
     rtl_.setI2CReg(i2c_, address, shadow_[address - 5]);
 }
 
 void R82xx::setRegMask(std::uint8_t address, std::uint8_t value, std::uint8_t mask) {
+    if (address < 5 || address > 0x1f) throw IoError("R82xx: register out of range");
     std::uint8_t& r = shadow_[address - 5];
     r = static_cast<std::uint8_t>((r & ~mask) | (value & mask));
 }
 
 void R82xx::writeRegs(std::uint8_t address, std::size_t length) {
+    if (address < 5 || address - 5 + length > sizeof shadow_) throw IoError("R82xx: registers out of range");
     rtl_.setI2CRegBuffer(i2c_, address, &shadow_[address - 5], length);
 }
 
