@@ -770,6 +770,7 @@ struct Receiver::Impl {
 
     void process(const Complex* iq, std::size_t n, std::vector<float>& audio) {
         tap.clear();
+        if (!(cfg.sampleRate > 0)) return;  // no rate: no filter can be built, no sound (D41)
         if (!built) build();
         if (n == 0) return;
         const Mode mode = cfg.mode;

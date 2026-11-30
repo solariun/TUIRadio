@@ -192,6 +192,14 @@ void testStick() {
           "RtlSdr: the E4000's range, 52 MHz to 2.2 GHz");
 
     check(sdr.setSampleRate(2048000), "RtlSdr: 2.048 MS/s");
+    // D41: a HackRF's rate is refused and the rate in use is kept (it was
+    // reported as 0 S/s once refused at the first setting, and crashed the DSP).
+    check(!sdr.setSampleRate(20000000) && sdr.sampleRate() > 2000000, "RtlSdr: 20 MS/s refused, the rate in use kept");
+    check(rtlsdr::RtlSdr::supportsRate(225001) && rtlsdr::RtlSdr::supportsRate(300000) &&
+              !rtlsdr::RtlSdr::supportsRate(300001) && !rtlsdr::RtlSdr::supportsRate(900000) &&
+              rtlsdr::RtlSdr::supportsRate(900001) && rtlsdr::RtlSdr::supportsRate(3200000) &&
+              !rtlsdr::RtlSdr::supportsRate(3200001) && !rtlsdr::RtlSdr::supportsRate(225000),
+          "RtlSdr::supportsRate: 225001-300000 and 900001-3200000 S/s, as librtlsdr");
     check(sdr.offsetTuning(), "E4000: offset tuning on by default");
     check((fake->reg(0x10) >> 4) == 11 && (fake->reg(0x11) >> 4) == 11 && (fake->reg(0x12) & 0x1f) == 12 &&
               (fake->reg(0x12) & 0x20) == 0,

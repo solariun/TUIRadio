@@ -148,6 +148,15 @@ struct DeviceChoice {
     std::string id;     // as Source::deviceId() (to recognise the current one)
 };
 std::vector<DeviceChoice> availableDevices();
+// The setting that holds the receiver used last (its deviceId()).
+const char* const kDeviceKey = "device";
+// The receiver to open at start (D42): the index in `on` of the RTL-SDR stick
+// or HackRF board whose id is `savedId`, or -1 (not on the bus, or not a USB
+// receiver: the old rule applies).
+int startDevice(const std::vector<DeviceChoice>& on, const std::string& savedId);
+// Whether a Source::deviceId() is one to remember for the next start: an
+// RTL-SDR stick or a HackRF board (never the demo band or a network source).
+bool rememberDevice(const std::string& id);
 std::unique_ptr<Source> makeSource(const DeviceChoice& choice, double sampleRate, double centerHz);
 
 }  // namespace app

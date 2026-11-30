@@ -229,6 +229,7 @@ int main() {
                   screen.row(3).find("Device \xE2\x96\xBE") < screen.row(3).find("Decoder \xE2\x96\xBE"),
               "the Device menu comes first in the toolbar", screen.row(3));
         screen.key(gfx::terminal::KeyEscape);  // (the first-run welcome message)
+        check(store.get("device").empty(), "the demo band is not saved as the receiver to open at start (D42)");
         const bool clicked = screen.clickText("Device \xE2\x96\xBE");
         check(clicked && screen.contains("Demo band (simulated stations)") &&
                   screen.contains("rtl_tcp server...") && screen.contains("SDRconnect (SDRplay)..."),
@@ -356,6 +357,9 @@ int main() {
             check(radio.switchSource(std::unique_ptr<app::Source>(new StagedDemo(o.sampleRate, o.radio.frequency)), e),
                   "a HackRF-like receiver switched in", e);
             run(ui, screen, 0.3);
+            // D42: the receiver in use is remembered for the next start (the
+            // demo band never is).
+            check(store.get("device") == "hackrf:test", "the HackRF in use is saved as device (D42)", store.get("device"));
             check(screen.contains("LNA gain") && screen.contains("VGA gain") && screen.contains("Amp (+14 dB)") &&
                       screen.contains("Baseband filter") && screen.contains("Auto gain"),
                   "Settings: a HackRF shows LNA, VGA, Amp, Baseband filter, Auto gain", screen.text());
@@ -378,6 +382,8 @@ int main() {
             radio.setStageAutoGain(false);
             check(radio.currentGainDb() == 30 && !radio.settings().stageAutoGain, "HackRF: auto off keeps the gain where it was");
             check(radio.switchSource(app::makeDemoSource(o.sampleRate, o.radio.frequency), e), "back to the demo band", e);
+            run(ui, screen, 0.2);
+            check(store.get("device") == "hackrf:test", "back on the demo band: the HackRF stays the one to open at start");
             run(ui, screen, 0.3);
             check(!screen.contains("LNA gain") && screen.contains("PPM correction"), "Settings: the HackRF rows go with it", screen.text());
         }

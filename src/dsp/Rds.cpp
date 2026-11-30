@@ -236,6 +236,7 @@ void RdsDecoder::setRate(double rate) {
 }
 
 void RdsDecoder::process(const float* mpx, std::size_t n, double rate) {
+    if (!(rate > 0)) return;  // (no rate, no buffers sized: nothing to decode, D41)
     if (rate != rate_) setRate(rate);
     const int M = M_, o1 = 2 * M, o2 = 4 * M, N = static_cast<int>(h_.size());
     const double iM = 1.0 / M;

@@ -565,12 +565,32 @@ void testPerformance() {
 
 }  // namespace
 
+// D41: a receiver given a sample rate of 0 (a source that refused its rate
+// once reported that) must stay silent, not crash: the RDS decoder never
+// sized its buffers for it and read address 0.
+void testZeroRate() {
+    std::printf("\n== Sample rate 0\n");
+    std::vector<Complex> iq(65536);
+    for (std::size_t i = 0; i < iq.size(); ++i) iq[i] = Complex(std::cos(0.01f * i), std::sin(0.01f * i));
+    const Mode modes[3] = {Mode::WFM, Mode::NFM, Mode::USB};
+    for (int m = 0; m < 3; ++m) {
+        Receiver rx(48000);
+        ReceiverConfig c = makeConfig(0, 0, modes[m]);
+        c.rds = true;
+        rx.configure(c);
+        std::vector<float> out;
+        for (int k = 0; k < 4; ++k) rx.process(&iq[0], iq.size(), out);
+        check(out.empty(), std::string(modeName(modes[m])) + ": a receiver at 0 S/s gives no sound and does not crash");
+    }
+}
+
 int main() {
     std::printf("OFFgrid-SDR DSP self-test\n");
     testFft();
     testConvert();
     testResamplerCount();
     testTinyBlocks();
+    testZeroRate();
     testFmBand();
     testHfBand();
     testSideband();

@@ -197,6 +197,7 @@ int headless(app::Radio& radio, const app::Options& o) {
 // Saved settings become the defaults; the command line still wins (it is
 // parsed after).
 void applyStore(const app::Store& st, app::Options& o) {
+    o.savedDevice = st.get(app::kDeviceKey);
     o.radio.frequency = st.getNumber("frequency", o.radio.frequency);
     dsp::Mode m;
     if (dsp::parseMode(st.get("mode"), m)) o.radio.mode = m;
@@ -287,13 +288,21 @@ int main(int argc, char** argv) {
         case app::SourceKind::SdrConnect: source = app::makeSdrConnectSource(o.sdrconnect); break;
         case app::SourceKind::File: source = app::makeFileSource(o.file, o.sampleRate, o.fileCenter); break;
         case app::SourceKind::HackRf: source = app::makeHackRfSource(o.device); break;
-        default:
+        default: {
+            // The receiver used last, if it is on the bus (D42).
+            const std::vector<app::DeviceChoice> on = o.sourceGiven ? std::vector<app::DeviceChoice>() : app::availableDevices();
+            const int last = app::startDevice(on, o.savedDevice);
+            if (last >= 0) {
+                source = app::makeSource(on[static_cast<size_t>(last)], o.sampleRate, o.radio.frequency);
+                break;
+            }
             // No RTL-SDR stick but a HackRF: use the board (the Device menu switches).
             if (o.device == 0 && rtlsdr::RtlSdr::find().empty() && !hackrf::HackRf::find().empty())
                 source = app::makeHackRfSource(0);
             else
                 source = app::makeRtlSource(o.device);
             break;
+        }
     }
     source->setSampleRate(o.sampleRate);
     std::unique_ptr<audio::AudioOutput> out = o.audio ? audio::AudioOutput::create(o.audioDevice) : audio::AudioOutput::createNull();

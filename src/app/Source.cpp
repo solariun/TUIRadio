@@ -75,6 +75,12 @@
 
 namespace app {
 
+namespace {
+// Source::deviceId() of the USB receivers (followed by the serial).
+const std::string kRtlIdPrefix = "rtl:";
+const std::string kHackRfIdPrefix = "hackrf:";
+}  // namespace
+
 // ------------------------------------------------------------- SampleQueue --
 
 SampleQueue::SampleQueue(std::size_t maxBlocks) : maxBlocks_(maxBlocks), dropped_(0) {}
@@ -132,9 +138,11 @@ namespace {
 
 // --------------------------------------------------------------- RtlSource --
 
+const std::uint32_t kDefaultRate = 2048000;  // a new stick's rate, S/s
+
 class RtlSource : public Source {
 public:
-    explicit RtlSource(int index) : index_(index), rate_(2048000), center_(100e6) {}
+    explicit RtlSource(int index) : index_(index), rate_(kDefaultRate), center_(100e6) {}
     ~RtlSource() { stop(); }
 
     bool start(std::string& error) {
@@ -152,9 +160,11 @@ public:
             error = rtl_.error();
             return false;
         }
-        rtl_.setSampleRate(static_cast<std::uint32_t>(rate_));
+        // (setSampleRate let only the stick's rates through; should the stick
+        // still refuse, its default: never a rate of 0, D41)
+        if (!rtl_.setSampleRate(static_cast<std::uint32_t>(rate_))) rtl_.setSampleRate(kDefaultRate);
         rtl_.setCenterFrequency(static_cast<std::uint64_t>(center_));
-        rate_ = rtl_.sampleRate();
+        rate_ = rtl_.sampleRate() > 0 ? rtl_.sampleRate() : kDefaultRate;
         SampleQueue* q = &queue_;
         if (!rtl_.start([q](const std::uint8_t* data, std::size_t n) { q->push(data, n); }, 32768, 16)) {
             error = rtl_.error();
@@ -176,11 +186,15 @@ public:
     }
     double sampleRate() const { return rate_; }
     bool setSampleRate(double hz) {
-        if (!(hz > 0 && hz < 4e9)) return false;
-        rate_ = hz;
-        if (!rtl_.isOpen()) return true;
+        // A rate the stick cannot run (a HackRF's, say) is refused and the
+        // rate in use kept (D41).
+        if (!(hz > 0 && hz < 4e9) || !rtlsdr::RtlSdr::supportsRate(static_cast<std::uint32_t>(hz))) return false;
+        if (!rtl_.isOpen()) {
+            rate_ = hz;
+            return true;
+        }
         bool ok = rtl_.setSampleRate(static_cast<std::uint32_t>(hz));
-        rate_ = rtl_.sampleRate();
+        if (rtl_.sampleRate() > 0) rate_ = rtl_.sampleRate();
         queue_.clear();
         return ok;
     }
@@ -202,7 +216,7 @@ public:
             if (all[i] >= 0) steps.push_back(all[i]);
         return steps;
     }
-    std::string deviceId() const { return rtl_.isOpen() ? "rtl:" + info_.serial : std::string(); }
+    std::string deviceId() const { return rtl_.isOpen() ? kRtlIdPrefix + info_.serial : std::string(); }
     double maxFrequency() const {
         return rtl_.isOpen() && rtl_.maximumFrequency() > 0 ? static_cast<double>(rtl_.maximumFrequency()) : 1.766e9;
     }
@@ -993,7 +1007,7 @@ public:
     bool setPpm(double ppm) { return rf_.setFrequencyCorrection(ppm); }
     bool setBiasTee(bool on) { return rf_.setAntennaPower(on); }  // (the antenna port's 3.3 V)
     double maxFrequency() const { return static_cast<double>(hackrf::HackRf::kMaxFrequency); }
-    std::string deviceId() const { return rf_.isOpen() ? "hackrf:" + info_.serial : std::string(); }
+    std::string deviceId() const { return rf_.isOpen() ? kHackRfIdPrefix + info_.serial : std::string(); }
     double minSampleRate() const { return hackrf::HackRf::kMinSampleRate; }
     std::string lastError() const { return rf_.error(); }
 
@@ -1046,17 +1060,29 @@ std::vector<DeviceChoice> availableDevices() {
     std::vector<DeviceChoice> out;
     std::vector<usb::DeviceInfo> rtl = rtlsdr::RtlSdr::find();
     for (size_t i = 0; i < rtl.size(); ++i) {
-        DeviceChoice c = {DeviceChoice::Rtl, static_cast<int>(i), usbLabel("RTL-SDR", rtl[i]), "rtl:" + rtl[i].serial};
+        DeviceChoice c = {DeviceChoice::Rtl, static_cast<int>(i), usbLabel("RTL-SDR", rtl[i]), kRtlIdPrefix + rtl[i].serial};
         out.push_back(c);
     }
     std::vector<usb::DeviceInfo> rf = hackrf::HackRf::find();
     for (size_t i = 0; i < rf.size(); ++i) {
-        DeviceChoice c = {DeviceChoice::HackRf, static_cast<int>(i), usbLabel("HackRF", rf[i]), "hackrf:" + rf[i].serial};
+        DeviceChoice c = {DeviceChoice::HackRf, static_cast<int>(i), usbLabel("HackRF", rf[i]), kHackRfIdPrefix + rf[i].serial};
         out.push_back(c);
     }
     DeviceChoice demo = {DeviceChoice::Demo, 0, "Demo band (simulated stations)", "demo"};
     out.push_back(demo);
     return out;
+}
+
+bool rememberDevice(const std::string& id) {
+    return id.compare(0, kRtlIdPrefix.size(), kRtlIdPrefix) == 0 ||
+           id.compare(0, kHackRfIdPrefix.size(), kHackRfIdPrefix) == 0;
+}
+
+int startDevice(const std::vector<DeviceChoice>& on, const std::string& savedId) {
+    if (!rememberDevice(savedId)) return -1;
+    for (size_t i = 0; i < on.size(); ++i)
+        if (on[i].kind != DeviceChoice::Demo && on[i].id == savedId) return static_cast<int>(i);
+    return -1;
 }
 
 std::unique_ptr<Source> makeSource(const DeviceChoice& c, double sampleRate, double centerHz) {

@@ -2971,6 +2971,8 @@ void Ui::Impl::update() {
     radio.snapshot(snap);
     RadioSettings s = radio.settings();
     // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
+    if (radio.sourceId() != settingsSourceId && rememberDevice(radio.sourceId()))
+        store.set(kDeviceKey, radio.sourceId());  // the receiver to open at the next start (D42)
     if (radio.sourceId() != settingsSourceId ||
         (snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string()) != settingsDecoderKey) {
         gainSteps = radio.gains();

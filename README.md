@@ -124,8 +124,11 @@ Only a C++11 compiler and `make` are needed: no libraries.
 `make tools` builds `bin/rtl-probe` and `bin/hackrf-probe` (find a stick or a
 board, stream 2 s, report the rate); `make test` runs every test.
 `bin/tuiradio --list` shows every RTL-SDR stick and HackRF board; `--device N`
-or `--hackrf N` picks one (with no RTL-SDR stick plugged in, the first HackRF
-is used). On a HackRF, `-g DB` is split over LNA, VGA and amplifier, and `-g auto`
+or `--hackrf N` picks one. Without one of those, TUIRadio opens the stick or
+board used last (saved by serial as `device`, with its sample rate) when it is
+plugged in; else the first RTL-SDR stick, else the first HackRF. A sample rate
+a stick cannot run (a HackRF's 20 MS/s on an RTL-SDR) is refused and the stick
+stays at its own. On a HackRF, `-g DB` is split over LNA, VGA and amplifier, and `-g auto`
 turns on the driver's software gain control.
 
 ### Linux: give your user the stick

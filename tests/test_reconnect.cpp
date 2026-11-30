@@ -160,6 +160,42 @@ int main() {
               !app::makeFileSource("/nonexistent.cu8", 2048000, 100e6)->reconnectable(),
           "the demo band and files are not (they cannot fail)");
 
+    // D41: a rate the stick cannot run (a HackRF's, from the saved settings or
+    // the Device menu) is refused before the stick is opened; the source keeps
+    // its own rate instead of reporting 0 S/s once the stick refuses it.
+    {
+        std::unique_ptr<app::Source> rtl = app::makeRtlSource(0);
+        const double before = rtl->sampleRate();
+        check(!rtl->setSampleRate(20e6) && rtl->sampleRate() == before && before == 2048000,
+              "RTL-SDR source: 20 MS/s refused, 2.048 MS/s kept");
+        check(rtl->setSampleRate(2.4e6) && rtl->sampleRate() == 2.4e6, "RTL-SDR source: 2.4 MS/s taken");
+        check(!rtl->setSampleRate(500e3) && rtl->sampleRate() == 2.4e6, "RTL-SDR source: 500 kS/s (between the ranges) refused");
+    }
+
+    // D42: the receiver used last, found again among those on the bus.
+    {
+        std::vector<app::DeviceChoice> on;
+        const app::DeviceChoice a = {app::DeviceChoice::Rtl, 0, "RTL-SDR A", "rtl:A"};
+        const app::DeviceChoice b = {app::DeviceChoice::Rtl, 1, "RTL-SDR B", "rtl:B"};
+        const app::DeviceChoice ha = {app::DeviceChoice::HackRf, 0, "HackRF A", "hackrf:A"};
+        const app::DeviceChoice hb = {app::DeviceChoice::HackRf, 1, "HackRF B", "hackrf:B"};
+        const app::DeviceChoice demo = {app::DeviceChoice::Demo, 0, "Demo band", "demo"};
+        on.push_back(a);
+        on.push_back(b);
+        on.push_back(ha);
+        on.push_back(hb);
+        on.push_back(demo);
+        check(app::startDevice(on, "hackrf:B") == 3 && app::startDevice(on, "rtl:A") == 0,
+              "startDevice: the saved receiver found by kind and serial");
+        check(app::startDevice(on, "hackrf:C") == -1 && app::startDevice(on, "rtl:hackrf:A") == -1,
+              "startDevice: a receiver not on the bus: none (the old rule applies)");
+        check(app::startDevice(on, "demo") == -1 && app::startDevice(on, "") == -1 && app::startDevice(on, "tcp:x") == -1,
+              "startDevice: the demo band, an empty or unknown id: none");
+        check(app::rememberDevice("rtl:A") && app::rememberDevice("hackrf:B") && !app::rememberDevice("demo") &&
+                  !app::rememberDevice("") && !app::rememberDevice("rtl_tcp 1.2.3.4"),
+              "rememberDevice: only RTL-SDR sticks and HackRF boards");
+    }
+
     // ---- a stick that is not plugged in at start
     FakeSource* fake = new FakeSource;
     app::Radio radio(std::unique_ptr<app::Source>(fake), audio::AudioOutput::createNull());

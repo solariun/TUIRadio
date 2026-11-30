@@ -27,6 +27,8 @@ struct Options {
 
     SourceKind source;
     int device;              // --device N (RTL-SDR index) / --hackrf N (HackRF index)
+    bool sourceGiven;        // a source named on the command line (it wins over savedDevice)
+    std::string savedDevice; // the receiver used last (settings "device", D42), "" = none
     std::string tcp;         // --tcp host[:port]
     std::string sdrconnect;  // --sdrconnect host[:port] (SDRplay RSP via SDRconnect)
     std::string file;        // --file path.cu8

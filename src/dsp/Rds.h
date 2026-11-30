@@ -56,7 +56,8 @@ class RdsDecoder {
 public:
     RdsDecoder();
     void clear();
-    // mpx: FM discriminator output at `rate` (any rate above ~150 kHz).
+    // mpx: FM discriminator output at `rate` (any rate above ~150 kHz; a rate
+    // not above 0 is ignored).
     void process(const float* mpx, std::size_t n, double rate);
     // Copies what is known so far into `out`.
     void fill(RdsInfo& out, bool rbds) const;

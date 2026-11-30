@@ -55,6 +55,12 @@ namespace rtlsdr {
 
 namespace {
 
+// The RTL2832U resampler's rate ranges, S/s (exclusive min, inclusive max).
+const std::uint32_t kLowRateMin = 225000;
+const std::uint32_t kLowRateMax = 300000;
+const std::uint32_t kHighRateMin = 900000;
+const std::uint32_t kHighRateMax = 3200000;
+
 // RTL2832U-based sticks known to librtlsdr (vendor, product).  Those with
 // an R820T/R820T2/R828D or E4000 tuner are usable; others (FC0012, FC0013,
 // FC2580) open and then report "unsupported tuner".
@@ -325,13 +331,17 @@ std::string RtlSdr::tunerName() const { return impl_->tuner ? impl_->tuner->name
 
 bool RtlSdr::isBlogV4() const { return impl_->tuner && impl_->tuner->isBlogV4(); }
 
+bool RtlSdr::supportsRate(std::uint32_t hz) {
+    // The resampler's valid ranges (same limits as librtlsdr).
+    return (hz > kLowRateMin && hz <= kLowRateMax) || (hz > kHighRateMin && hz <= kHighRateMax);
+}
+
 bool RtlSdr::setSampleRate(std::uint32_t hz) {
     if (!isOpen()) {
         error_ = "RTL-SDR not open";
         return false;
     }
-    // The resampler's valid ranges (same limits as librtlsdr).
-    if (!((hz > 225000 && hz <= 300000) || (hz > 900000 && hz <= 3200000))) {
+    if (!supportsRate(hz)) {
         error_ = "Invalid sample rate: use 225001-300000 Hz or 900001-3200000 Hz";
         return false;
     }

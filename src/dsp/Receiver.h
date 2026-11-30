@@ -112,7 +112,8 @@ public:
     const ReceiverConfig& config() const;
 
     // Demodulates `n` IQ samples, appending interleaved stereo float audio
-    // (L, R, L, R ... in -1..1) at audioRate to `audio`.
+    // (L, R, L, R ... in -1..1) at audioRate to `audio`.  Nothing while the
+    // configured sampleRate is not above 0.
     void process(const Complex* iq, std::size_t n, std::vector<float>& audio);
 
     // The demodulated sound of the last process() call as mono at audioRate,

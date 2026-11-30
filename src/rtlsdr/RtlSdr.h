@@ -63,7 +63,9 @@ public:
     bool isBlogV4() const;           // RTL-SDR Blog V4 (R828D + HF input)
     const std::string& error() const { return error_; }
 
-    // 225001-300000 Hz or 900001-3200000 Hz.  Returns the exact rate set.
+    // 225001-300000 Hz or 900001-3200000 Hz (supportsRate); any other is
+    // refused and the rate in use is kept.  Returns the exact rate set.
+    static bool supportsRate(std::uint32_t hz);
     bool setSampleRate(std::uint32_t hz);
     std::uint32_t sampleRate() const;
 

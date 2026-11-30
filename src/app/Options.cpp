@@ -31,6 +31,7 @@ namespace app {
 Options::Options()
     : source(SourceKind::Rtl),
       device(0),
+      sourceGiven(false),
       fileCenter(100e6),
       sampleRate(2048000),
       gainGiven(false),
@@ -107,25 +108,33 @@ std::string parse(int argc, char** argv, Options& o) {
         if (a == "-h" || a == "--help") o.help = true;
         else if (a == "-V" || a == "--version") o.version = true;
         else if (a == "--list") o.list = true;
-        else if (a == "--demo") o.source = SourceKind::Demo;
+        else if (a == "--demo") {
+            o.source = SourceKind::Demo;
+            o.sourceGiven = true;
+        }
         else if (a == "--device" && hasValue) {
             o.source = SourceKind::Rtl;
+            o.sourceGiven = true;
             if (!integer(v, o.device) || o.device < 0) return "--device: a stick number from --list: " + v;
             ++i;
         } else if (a == "--hackrf" && hasValue) {
             o.source = SourceKind::HackRf;
+            o.sourceGiven = true;
             if (!integer(v, o.device) || o.device < 0) return "--hackrf: a board number from --list: " + v;
             ++i;
         } else if (a == "--tcp" && hasValue) {
             o.source = SourceKind::Tcp;
+            o.sourceGiven = true;
             o.tcp = v;
             ++i;
         } else if (a == "--sdrconnect" && hasValue) {
             o.source = SourceKind::SdrConnect;
+            o.sourceGiven = true;
             o.sdrconnect = v;
             ++i;
         } else if (a == "--file" && hasValue) {
             o.source = SourceKind::File;
+            o.sourceGiven = true;
             o.file = v;
             ++i;
         } else if (a == "--center" && hasValue) {
@@ -227,8 +236,8 @@ std::string usage() {
            "\n"
            "Usage: tuiradio [options]\n"
            "\n"
-           "Source (default: the first RTL-SDR stick, else the first HackRF; the Device menu\n"
-           "switches while running)\n"
+           "Source (default: the receiver used last if it is plugged in, else the first RTL-SDR\n"
+           "stick, else the first HackRF; the Device menu switches while running)\n"
            "  --list                  list the RTL-SDR sticks and HackRF boards and exit\n"
            "  --device N              use RTL-SDR stick N (from --list)\n"
            "  --hackrf N              use HackRF board N (from --list; 1 MHz-6 GHz, 2-20 MS/s)\n"
