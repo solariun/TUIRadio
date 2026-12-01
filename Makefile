@@ -17,7 +17,7 @@
 #   make tools           bin/rtl-probe, bin/hackrf-probe
 #   make screenshots     docs/img/*.png, the README's pictures (demo band, offscreen)
 #   make test            build and run every test
-#   make install         libraries + headers into $(PREFIX) (default /usr/local)
+#   make install         libraries + headers into $(PREFIX) (default /usr/local), VARA data in share/tuiradio
 #   make check-static    show what bin/tuiradio links against
 #   make clean
 #
@@ -51,7 +51,7 @@ USB_SRCS      := $(wildcard src/usb/*.cpp)
 RTLSDR_SRCS   := $(wildcard src/rtlsdr/*.cpp)
 HACKRF_SRCS   := $(wildcard src/hackrf/*.cpp)
 DSP_SRCS      := $(wildcard src/dsp/*.cpp)
-DECODERS_SRCS := $(wildcard src/decoders/*.cpp) $(wildcard src/decoders/ax25/*.cpp)
+DECODERS_SRCS := $(wildcard src/decoders/*.cpp) $(wildcard src/decoders/ax25/*.cpp) $(wildcard src/decoders/vara/*.cpp)
 AUDIO_SRCS    := $(wildcard src/audio/*.cpp)
 SDRC_SRCS     := $(wildcard src/sdrconnect/*.cpp)
 CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
@@ -174,7 +174,7 @@ bin/test_hackrf: build/tests/test_hackrf.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC)
+bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -200,8 +200,10 @@ build/%.o: %.cpp
 install: $(LIBS)
 	mkdir -p $(PREFIX)/lib $(PREFIX)/include/tuiradio
 	cp $(LIBS) $(PREFIX)/lib/
-	for d in usb rtlsdr hackrf dsp decoders codecs audio sdrconnect; do \
+	for d in usb rtlsdr hackrf dsp decoders decoders/vara codecs audio sdrconnect; do \
 	  mkdir -p $(PREFIX)/include/tuiradio/$$d; cp src/$$d/*.h $(PREFIX)/include/tuiradio/$$d/; done
+	mkdir -p $(PREFIX)/share/tuiradio/vara
+	cp data/vara/*.flac $(PREFIX)/share/tuiradio/vara/
 
 check-static: bin/tuiradio
 ifeq ($(UNAME),Darwin)

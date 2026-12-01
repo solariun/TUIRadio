@@ -34,6 +34,9 @@
 #define TUIRADIO_APP_DECODERPLAN_H
 
 #include <functional>
+#include <string>
+
+#include "../decoders/vara/VaraOptions.h"
 
 #include "../decoders/Decoder.h"
 #include "../dsp/Receiver.h"
@@ -49,6 +52,11 @@ struct DecoderPlan {
 };
 
 DecoderPlan planDecoder(dec::Kind kind, double hz);
+
+// The VARA HF decoder's settings, given to it when it starts (plan.setup)
+// or while it runs (Radio::decoderCommand): its options and where the
+// phrase list is kept (the settings folder).
+std::function<void(dec::Decoder&)> varaSetup(const dec::vara::VaraOptions& options, const std::string& settingsFolder);
 
 }  // namespace app
 

@@ -25,6 +25,10 @@ again, offscreen, with no hardware).
 | ![An 80-column window](docs/img/narrow.png) | ![The Device menu](docs/img/device-menu.png) ![The Radio menu](docs/img/radio-menu.png) |
 | **Any window size:** at 80 columns the toolbar and the control bar wrap, nothing is lost | **Menus:** the Device menu (choose the receiver) and the Radio menu (each action with its key) |
 
+![The VARA HF decoder panel: timeline, decoded beacons, the selected frame's tone trace and the spectrogram](docs/img/vara.png)
+
+**VARA HF:** the timeline of frames (data, callsign, control, tuning tone), what each carried, the selected frame's tones (or its constellation), and the last look's spectrogram.
+
 ## What it does
 
 | | |
@@ -41,8 +45,9 @@ again, offscreen, with no hardware).
 | **Ships** | AIS on both channels at once (dial 162.000 MHz): positions, names, call signs, destinations, ETAs, sizes; `!AIVDM` sentences |
 | **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band |
 | **DAB / DAB+** | digital radio in Band III, at any sample rate from 1.8 to 20 MS/s (an RTL-SDR's 2.048 or 2.4, a HackRF's 2 to 20; checked live at 2, 8, 10 and 20 MS/s): the ensemble, its stations (choose with **j / k** or a click), the sound (DAB+ HE-AAC and classic DAB MP2), the now-playing text, slideshow pictures and station logos; ← / → step the channels (5A … 13F) |
+| **VARA HF** | the Winlink modem's frames read by ear, with no VARA software (a C++11 port of vara-by-ear): every level of the 500, 2300 and 2750 Hz modes (tone-shift, PSK, OFDM), the generator seeds learned from the air, beacons (callsign, grid square, services), CQ callsign frames, control frames named, Morse IDs and the tuning tone, compressed text expanded, connected transmissions and the files sent in them saved; a panel with a timeline, the frames' tones and constellations and a spectrogram; `--vara-decode FILE` decodes a recording. The protocol is written up in [docs/VARA-HF.md](docs/VARA-HF.md) |
 | **DRM** | Digital Radio Mondiale on shortwave and medium wave: every mode and bandwidth, the station's name, language and programme, AAC sound, text messages, slideshow pictures, Journaline (xHE-AAC stations are named but not yet played) |
-| **AUTO** | **A** (or *AUTO*) listens about 2 s near the dial and says what the signal is (CW, RTTY, NAVTEX, DSC, PSK31, Hell, fax, SSTV, FT8, WWV, WSPR, DRM, AM, SSB voice to within a few Hz, NFM; DAB, airband, AIS, APRS, ACARS by frequency), then tunes, sets the mode and starts the decoder |
+| **AUTO** | **A** (or *AUTO*) listens about 2 s near the dial and says what the signal is (CW, RTTY, NAVTEX, DSC, PSK31, Hell, fax, SSTV, FT8, WWV, WSPR, DRM, VARA HF, AM, SSB voice to within a few Hz, NFM; DAB, airband, AIS, APRS, ACARS by frequency), then tunes, sets the mode and starts the decoder |
 | **Clean-up filters** | **F** (or *Filters ▾*): noise blanker (clicks, ignition), noise reduction (low / medium / high), hum filter (50 / 60 Hz), auto notch (whistles), the **AI voice cleaner** (RNNoise, light … full), limiter with a short mute after each retune; for AM, SAM, USB, LSB (blanker and hum also CW) |
 | **Signal Monitor** | **O** watches the signal you are on (up to 8 at once, measured all the time from the stick's samples): level, S/N, how often and how long it transmits ("every 10.0 s"), occupancy, fades, drift, optionally followed as it drifts; the *Monitor* tab lists them (Enter tunes, Del stops), *Monitor ▾* saves a CSV log |
 | **Audio panel** | the sound you hear, measured: its spectrum (to 16 kHz in WFM, the passband in SSB/AM/CW), a 20 ms waveform (it follows the sound's size; red when clipping) and left/right level meters in dBFS; in step with the speakers (the sound card's queue is allowed for); **v** or *View ▾* shows / hides it |
@@ -77,7 +82,8 @@ Try them with no hardware: `bin/tuiradio --demo -f 7.355M --decoder rtty` (also
 144.800M APRS, 131.55M ACARS, 136.8M VDL2, 162M AIS, 14.074M FT8, 14.080M FT4,
 14.0956M WSPR, 223.936M DAB (channel 12A: "TUIRadio DAB" with a DAB+ and a classic
 station), 11.7M DRM ("TUIRadio" with sound, text, a picture and Journaline) and
-11.75M DRM xHE ("TUIRadio X")). Or tune anywhere and press **A**.
+11.75M DRM xHE ("TUIRadio X"), 7.105M VARA HF (a real recording of three stations'
+beacons)). Or tune anywhere and press **A**.
 
 Decoders run on a thread of their own, so a heavy decode (an FT8 or WSPR slot,
 up to about a second of work) never interrupts the sound or the display.
@@ -86,6 +92,52 @@ Each decoder sets the radio as OFFgrid-SDR does (`src/app/DecoderPlan.h`):
 FAX USB 1.9 kHz below; SSTV on the frequency in USB (LSB below 10 MHz, NFM above
 30 MHz); TIME USB 1 kHz below, the station picked from the frequency; AX.25 in NFM
 at 1200 Bd above 30 MHz, in USB at 300 Bd below.
+
+### VARA HF
+
+VARA is the modem Winlink stations use on HF. TUIRadio reads its frames by ear (no VARA
+software): `--decoder vara` (or *Decoder ▾ > VARA*, or **A** on a VARA signal) puts the
+radio in USB with the dial where VARA users quote it, the signal centred 1.5 kHz above.
+
+* **Seeds.** VARA scrambles its tables with two generator states. The decoder learns them
+  from the first two tone-shift frames it hears (a beacon is enough) and keeps them in the
+  settings (`vara_seeds`), so the next start decodes at once; `--vara-seeds` gives them.
+* **Phrase list.** Compressed text uses a list of 515 phrases. It is learned once, at first
+  use, from the lesson recording shipped in `data/vara` (about 10 s) and kept as
+  `vara-phrases.bin` in the settings folder.
+* **Live.** The last 24 s are examined every 12 s on a thread of their own; each frame is
+  reported once, control frames when what follows them is known.
+* **AUTO** recognises a flat block 500, 2300 or 2750 Hz wide with sharp edges alone on the
+  noise, tunes to it and starts the decoder; VARA is confirmed when a frame is decoded or the
+  seeds are learned (within 90 s, else plain USB).
+* **Recordings.** `tuiradio --vara-decode rec.flac` (WAV or FLAC, any rate) prints what a
+  recording holds and exits; *Decode a recording…* in the Settings panel does the same into
+  the decoder panel.
+
+The panel (pictured above): a timeline of the last two minutes in four lanes (data, CQ
+callsign frames, control frames, tuning tone and Morse; click a frame to select it), the
+decoded text, the selected frame's tone trace (tone-shift levels) or constellation (PSK,
+OFDM), and the last look's spectrogram from 0 to 3 kHz (while the seeds are being learned,
+the seed search's histogram instead).
+
+Every option is on the command line, in `settings.ini` and in the Settings panel's
+**VARA** section:
+
+| Option | Settings panel | What it does |
+|---|---|---|
+| `--vara-levels 1-3,7` | Levels | the levels to look for (1–17; fewer is faster) |
+| `--vara-bw 500,2300` | Bandwidths | the modes (500, 2300, 2750 Hz) |
+| `--vara-seeds c04586,007286` | Seeds, *Forget seeds* | the generator states (skip learning; forget to learn again) |
+| `--vara-receiver loop` | OFDM receiver | OFDM frames plain demodulation cannot read: give up (plain), retry with the trellis demodulator, or let it exchange beliefs with the decoder (loop) |
+| `--vara-no-control` | Control frames | skip control frames, CQ callsign frames, Morse and the tuning tone |
+| `--vara-window 24` | Window (s) | live: the seconds examined at a time (4–120) |
+| `--vara-threads 0` | Threads | cores for the seed and control searches (0 = all) |
+| `--vara-raw` | Raw bytes | also every frame's bytes and every control frame's tones |
+| `--vara-brief` | Brief | one line per frame, without its contents |
+| `--vara-phrases FILE` | Phrase list, *Learn phrases again* | the phrase list file |
+| `--vara-lessons FILE` | Lessons | the recording the phrase list is learned from |
+| `--vara-save FOLDER` | Save to | write each connected transmission's data, the files sent in it and the broadcasts |
+| `--vara-decode FILE` | *Decode a recording…* | decode a recording and print it |
 
 ### Files
 
@@ -96,6 +148,8 @@ at 1200 Bd above 30 MHz, in USB at 300 Bd below.
 | `~/.config/tuiradio/clock.txt` | the clock correction, its source and history (the PC clock's drift) |
 | `tuiradio-FAX-…png`, `tuiradio-SSTV-…png`, `tuiradio-DAB-…png`, `tuiradio-…wav` | pictures and recordings, in the directory tuiradio was started from |
 | `tuiradio-…cu8`, `tuiradio-snapshot-…png`, `tuiradio-monitor-…csv` | saved IQ (*Save IQ*), screen pictures (*Snapshot*), the Signal Monitor's log |
+| `~/.config/tuiradio/vara-phrases.bin` | VARA's text-compression phrase list, learned at first use from `data/vara/lessons.flac` |
+| `data/vara/` (installed: `share/tuiradio/vara/`) | the VARA recordings: the lessons the phrase list is learned from, and the demo band's beacons (`TUIRADIO_DATA=dir` points elsewhere) |
 
 `$XDG_CONFIG_HOME` moves them, and `TUIRADIO_CONFIG=dir` overrides the directory.
 
@@ -183,6 +237,7 @@ place of the spectrum in narrow windows):
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
 | **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone. *Line* and *ASCII line* leave the background as it is), hide the DC spike |
 | **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
+| **VARA** | levels, bandwidths, seeds (*Forget seeds*), OFDM receiver, control frames, window, threads, raw bytes, brief, phrase list (*Learn phrases again*), lessons, *Decode a recording…*, save folder (see [VARA HF](#vara-hf)) |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
 Everything is saved with the other settings (except bias-T, which powers the antenna).
@@ -254,9 +309,9 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver: R820T/R820T2/R828D and E4000 tuners behind one tuner interface |
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
-| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, FT8, FT4, WSPR, DAB/DAB+, DRM, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, FT8, FT4, WSPR, DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
-| [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries) |
+| [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
 | [`libtuiradio-sdrconnect`](src/sdrconnect/README.md) | an SDRconnect client (WebSocket, own code) for SDRplay receivers |
 
 `make examples` builds two small programs that use them: `example-fm-radio` (an FM
@@ -273,19 +328,22 @@ src/rtlsdr/   the RTL-SDR driver: Rtl2832u (demodulator chip), Tuner (the tuner 
 src/dsp/      signal processing: FFT, filters, demodulators, RDS, spectrum, demo band; AudioFilters,
               VoiceCleaner (RNNoise), AutoMode, SignalMonitor, Propagation, SpectrumTools
 src/decoders/ decoders: Cw, Rtty, Psk, Navtex (+DSC), Hell, Fax, Sstv, Time (+Clock), Ax25 (+APRS;
-              ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Ft8/Ftx, Wspr, Dab, Drm;
-              encoders for tests and the demo
+              ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Ft8/Ftx, Wspr, Dab, Drm,
+              vara/ (VARA HF: VaraCore, VaraFsk, VaraPsk, VaraOfdm, VaraControl, VaraPayload,
+              VaraPhrases, Vara); encoders for tests and the demo
 src/codecs/   AAC (FAAD2 port) and MP2 (pl_mpeg port)
 src/sdrconnect/  WebSocket and the SDRconnect client
-src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe)
+src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe); AudioFile (WAV, FLAC)
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
               labels, log), Bands, Options, main
 tools/        rtl-probe
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
-              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,ftx,wspr,dab,drm},
+              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,ftx,wspr,dab,drm}, test_vara,
               test_ui_layout (the whole screen, offscreen)
+data/vara/    VARA recordings: lessons.flac (the phrase list), sample.flac (the demo's beacons)
+docs/         VARA-HF.md (the VARA HF protocol, as far as it is known), img/ (the README's pictures)
 external/Graphicx   the terminal graphics and widget library (git submodule): every widget, layout,
               menu, dialog and picture export TUIRadio shows
 spec.md       the specification: requirements, design, decisions, evidence, open problems
@@ -329,5 +387,7 @@ which follow librtlsdr (GPL-2.0-or-later). The AAC decoder ports
 [FAAD2](https://github.com/knik0/faad2) (GPL-2.0-or-later), the MP2 decoder
 [pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT), the voice cleaner
 [RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause), DRM follows
-[Dream](https://sourceforge.net/projects/drm/) (GPL-2.0-or-later); their notices are in
+[Dream](https://sourceforge.net/projects/drm/) (GPL-2.0-or-later), the VARA HF decoder is a C++11
+port of [vara-by-ear](https://github.com/whatthebaud/vara-by-ear) by whatthebaud (MIT), whose
+recordings are also used (`data/vara/lessons.flac`, `data/vara/sample.flac`); their notices are in
 `licenses/`. Graphicx is MIT.

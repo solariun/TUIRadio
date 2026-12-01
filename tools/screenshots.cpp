@@ -24,6 +24,7 @@
 //      radio-menu.png    the Radio menu open
 //      rtty.png          the RTTY decoder printing text
 //      dab.png           the DAB decoder's station list
+//      vara.png          the VARA HF decoder panel (timeline, text, tones, spectrogram)
 //      narrow.png        an 80 x 30 window (the bar on two rows)
 //
 //    make screenshots          (writes docs/img/*.png)
@@ -168,6 +169,13 @@ int main(int argc, char** argv) {
         ui.app().trigger("decoder.DAB");
         run(ui, screen, 9);
         shot(ui, "dab", 0, 0, 160, 50);
+        ui.app().trigger("decoder.off");
+
+        radio.tune(7105000);
+        ui.app().trigger("decoder.VARA");
+        for (int i = 0; i < 90 && !screen.contains("beacon from"); ++i) run(ui, screen, 1);
+        run(ui, screen, 14);  // a second look: more on the timeline
+        shot(ui, "vara", 0, 35, 120, 13);
         ui.app().trigger("decoder.off");
     }
     {

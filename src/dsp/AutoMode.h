@@ -68,15 +68,16 @@ struct AutoResult {
     bool ready;          // a verdict (found or the fall-back) is available
     bool found;          // AUTO recognised something (false: the fall-back)
     bool listened;       // false: decided by frequency alone
-    bool needsConfirm;   // DAB: the DAB receiver must lock within 6 s (else NFM)
+    bool needsConfirm;   // DAB: the DAB receiver must lock within 6 s (else NFM); VARA: the VARA
+                         // decoder must decode a frame or learn the seeds within 90 s (else USB)
     bool exact;          // tuned on the station's own carrier (nothing to refine)
     std::string jsMode;  // the JS's mode: "NBFM", "WBFM", "AM", "USB", "LSB", "CW", "RTTY",
                          // "NAVTEX", "DSC", "FAX", "SSTV", "PSK31", "HELL", "FT8", "FT4",
-                         // "WSPR", "TIME", "DRM", "DAB", "VDL2", "ACARS", "AIS", "APRS"
+                         // "WSPR", "TIME", "DRM", "DAB", "VDL2", "ACARS", "AIS", "APRS", "VARA"
     std::string mode;    // the receiver's mode (dsp::modeName): "WFM", "NFM", "AM", "USB", "LSB", "CW"
     std::string decoder; // dec::kindName, or "" (none): "RTTY", "PSK", "NAVTEX", "DSC", "FAX",
                          // "SSTV", "HELL", "CW", "FT8", "FT4", "WSPR", "TIME", "ACARS", "AX25",
-                         // "AIS", "VDL2", "DRM", "DAB"
+                         // "AIS", "VDL2", "DRM", "DAB", "VARA"
     std::string sideband;  // AM: "both" (the JS's selectMode argument), else ""
     double dialHz;       // where the user was tuned
     double tuneHz;       // where to tune (the JS's tuneTo)

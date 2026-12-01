@@ -39,6 +39,7 @@
 
 
 #include "../decoders/Clock.h"
+#include "../decoders/vara/Vara.h"
 #include "../hackrf/HackRf.h"
 #include "../rtlsdr/RtlSdr.h"
 #include "Bands.h"
@@ -231,6 +232,30 @@ void applyStore(const app::Store& st, app::Options& o) {
     if (!st.get("theme").empty()) o.theme = st.get("theme");
     o.locator = st.get("locator", o.locator);
     o.upconverter = st.getNumber("upconverter", o.upconverter);
+    // The VARA HF decoder's settings (each checked: a bad saved value keeps the default).
+    {
+        dec::vara::VaraOptions& va = o.vara;
+        std::string e;
+        std::vector<int> list;
+        if (st.has("vara_levels") && dec::vara::parseLevels(st.get("vara_levels"), list, e)) va.levels = list;
+        if (st.has("vara_bw") && dec::vara::parseBandwidths(st.get("vara_bw"), list, e)) va.bandwidths = list;
+        std::uint32_t t, w;
+        if (st.has("vara_seeds") && dec::vara::parseSeeds(st.get("vara_seeds"), t, w, e)) {
+            va.haveSeeds = true;
+            va.tableSeed = t;
+            va.whiteSeed = w;
+        }
+        std::string r;
+        if (st.has("vara_receiver") && dec::vara::parseReceiver(st.get("vara_receiver"), r, e)) va.receiver = r;
+        va.control = st.get("vara_control", "1") == "1";
+        va.window = std::max(4.0, std::min(120.0, st.getNumber("vara_window", va.window)));
+        va.phrases = st.get("vara_phrases", va.phrases);
+        va.lessons = st.get("vara_lessons", va.lessons);
+        va.raw = st.get("vara_raw", "0") == "1";
+        va.brief = st.get("vara_brief", "0") == "1";
+        va.saveFolder = st.get("vara_save", va.saveFolder);
+        va.threads = st.getInt("vara_threads", 0, 256, 0);
+    }
     o.colormap = st.get("colormap", o.colormap);
 }
 
@@ -280,6 +305,16 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (o.list) return listSticks();
+    if (!o.varaDecode.empty()) {
+        // A VARA HF recording, decoded and printed, as vara-by-ear prints it.
+        std::string e;
+        const bool ok = dec::vara::decodeRecording(o.varaDecode, o.vara, [](const std::string& line) {
+            std::printf("%s\n", app::printable(line, true).c_str());
+            std::fflush(stdout);
+        }, e);
+        if (!ok) std::fprintf(stderr, "tuiradio: %s\n", app::printable(e).c_str());
+        return ok ? 0 : 1;
+    }
 
     std::unique_ptr<app::Source> source;
     switch (o.source) {
@@ -337,6 +372,7 @@ int main(int argc, char** argv) {
     if (o.headlessSeconds > 0 && !o.decoder.empty() && dec::parseKind(o.decoder, kind)) {
         // As in the interface (DecoderPlan.h).
         app::DecoderPlan plan = app::planDecoder(kind, radio.settings().frequency);
+        if (kind == dec::Kind::Vara) plan.setup = app::varaSetup(o.vara, app::Store::directory());
         radio.setMode(plan.mode);
         if (plan.bandwidth > 0) radio.setBandwidth(plan.bandwidth);
         radio.setDecoderShift(plan.shift);

@@ -69,6 +69,8 @@
 #include "../decoders/TimeEncoders.h"
 #include "../decoders/PskEncoders.h"
 #include "../dsp/Receiver.h"
+#include "../audio/AudioFile.h"
+#include "../decoders/vara/Vara.h"
 #include "../hackrf/HackRf.h"
 #include "../rtlsdr/RtlSdr.h"
 #include "../sdrconnect/SdrConnect.h"
@@ -661,6 +663,21 @@ private:
 // at the usual audio centre, so the decoder modes find them on the dial).
 void addDecoderStations(dsp::DemoSource& demo) {
     const double r = 12000;  // audio rate of the generated programmes
+    // VARA HF on 40 m (dial 7.105 MHz, the signal centred 1.5 kHz above):
+    // a real recording of three stations' beacons (vara-by-ear's sample),
+    // when it is with the program.
+    {
+        const std::string path = dec::vara::dataFile("sample.flac");
+        audio::Recording rec;
+        std::string error;
+        if (!path.empty() && audio::readAudioFile(path, rec, error) && rec.rate > 0) {
+            std::vector<float> v = rec.channel(0);
+            v.insert(v.end(), static_cast<std::size_t>(rec.rate * 3), 0.0f);
+            // (quiet: the recording's own receiver noise then sits under the band's, and its 3 kHz passband does
+            //  not show as a block of its own; the frames stand 5-15 dB above the band, as off air)
+            demo.addAudioStation(7105000, v, rec.rate, -50, dsp::Mode::USB, "VARA HF");
+        }
+    }
     using namespace dec::enc;
     // RTTY: weather-style 50 Bd / 450 Hz and amateur 45.45 Bd / 170 Hz.
     std::vector<float> a = rttyAudio("\nWEATHER BULLETIN TUIRADIO MET 1200 UTC WIND SW 4 TO 5 SEA MODERATE VIS GOOD\n", 50, 450, 1500, r);

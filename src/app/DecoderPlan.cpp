@@ -14,6 +14,7 @@
 
 #include "../decoders/Ax25.h"
 #include "../decoders/Time.h"
+#include "../decoders/vara/Vara.h"
 
 namespace app {
 
@@ -76,6 +77,11 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
             p.mode = dsp::Mode::AM;
             p.bandwidth = 20000;
             break;
+        case dec::Kind::Vara:
+            // USB, the dial as VARA users give it (the signal centred 1500 Hz
+            // above), wide enough for the 2750 Hz levels.
+            p.bandwidth = 3000;
+            break;
         case dec::Kind::Ax25: {
             const bool vhf = hz > 30e6;
             if (vhf) {
@@ -90,6 +96,15 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
         }
     }
     return p;
+}
+
+std::function<void(dec::Decoder&)> varaSetup(const dec::vara::VaraOptions& options, const std::string& folder) {
+    return [options, folder](dec::Decoder& d) {
+        if (dec::vara::VaraDecoder* v = dynamic_cast<dec::vara::VaraDecoder*>(&d)) {
+            v->setSettingsFolder(folder);
+            v->setOptions(options);
+        }
+    };
 }
 
 }  // namespace app

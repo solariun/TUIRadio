@@ -43,6 +43,7 @@
 #include "../decoders/Callsign.h"
 #include "../decoders/Ft8.h"
 #include "../decoders/Wspr.h"
+#include "../decoders/vara/Vara.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -146,6 +147,7 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       decoderReset_(false),
       decoderKind_(dec::Kind::Cw),
       clockOffset_(0),
+      varaConfirmed_(false),
       decoderAudio_(false),
       decFifoOwner_(0),
       decPlaying_(false),
@@ -708,6 +710,16 @@ void Radio::setDecoderSetup(std::function<void(dec::Decoder&)> setup) {
     decoderSetup_ = setup;
 }
 
+std::shared_ptr<const dec::vara::VaraView> Radio::varaView() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Vara ? varaView_ : std::shared_ptr<const dec::vara::VaraView>();
+}
+
+bool Radio::varaConfirmed() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Vara && varaConfirmed_;
+}
+
 void Radio::decoderCommand(std::function<void(dec::Decoder&)> command) {
     std::lock_guard<std::mutex> lock(mutex_);
     commands_.push_back(command);
@@ -1196,6 +1208,13 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
         lines.clear();
         columns.clear();
         if (decoder_->hasPicture()) decoder_->takeLines(lines);
+        if (dec::vara::VaraDecoder* v = dynamic_cast<dec::vara::VaraDecoder*>(decoder_.get())) {
+            std::shared_ptr<const dec::vara::VaraView> view = v->view();
+            const bool proof = v->confirmed();
+            std::lock_guard<std::mutex> lock(mutex_);
+            varaView_ = view;
+            varaConfirmed_ = proof;
+        }
         decoder_->takeText(text);
         if (decoder_->hasImage()) decoder_->takeColumns(columns);
         // Decoders with their own sound (DAB, DRM): played instead of the

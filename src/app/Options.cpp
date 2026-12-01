@@ -198,9 +198,39 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;
-            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm";
+            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara";
             o.decoder = v;
             ++i;
+        } else if (a.compare(0, 7, "--vara-") == 0) {
+            // The VARA HF decoder's settings (VaraOptions.h).
+            std::string error;
+            dec::vara::VaraOptions& va = o.vara;
+            if (a == "--vara-no-control") va.control = false;
+            else if (a == "--vara-raw") va.raw = true;
+            else if (a == "--vara-brief") va.brief = true;
+            else if (!hasValue) return a + ": needs a value (see --help)";
+            else {
+                bool ok = true;
+                if (a == "--vara-levels") ok = dec::vara::parseLevels(v, va.levels, error);
+                else if (a == "--vara-bw") ok = dec::vara::parseBandwidths(v, va.bandwidths, error);
+                else if (a == "--vara-seeds") ok = va.haveSeeds = dec::vara::parseSeeds(v, va.tableSeed, va.whiteSeed, error);
+                else if (a == "--vara-receiver") ok = dec::vara::parseReceiver(v, va.receiver, error);
+                else if (a == "--vara-window") {
+                    ok = number(v, va.window) && va.window >= 4 && va.window <= 120;
+                    error = "the window is from 4 to 120 seconds: " + v;
+                }
+                else if (a == "--vara-phrases") va.phrases = v;
+                else if (a == "--vara-lessons") va.lessons = v;
+                else if (a == "--vara-save") va.saveFolder = v;
+                else if (a == "--vara-threads") {
+                    ok = integer(v, va.threads) && va.threads >= 0 && va.threads <= 256;
+                    error = "threads from 0 (all) to 256: " + v;
+                }
+                else if (a == "--vara-decode") o.varaDecode = v;
+                else return "unknown option " + a + " (see --help)";
+                if (!ok) return a + ": " + error;
+                ++i;
+            }
         } else if (a == "--locator" && hasValue) {
             o.locator = v;
             ++i;
@@ -278,7 +308,26 @@ std::string usage() {
            "  --wav FILE              record the sound to a WAV file (also R in the interface)\n"
            "  --decoder NAME          start a decoder (d in the interface): cw, rtty, psk, navtex,\n"
            "                          dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4,\n"
-           "                          wspr, dab, drm; with --headless the text is printed\n"
+           "                          wspr, dab, drm, vara; with --headless the text is printed\n"
+           "\n"
+           "VARA HF decoder (--decoder vara; also the Settings panel's VARA section)\n"
+           "  --vara-decode FILE      decode a recording (WAV or FLAC, any rate; USB audio with the\n"
+           "                          signal centred on 1500 Hz) and print what it holds, then exit\n"
+           "  --vara-levels LIST      levels to look for, e.g. 1-3,7 (default 1-17)\n"
+           "  --vara-bw LIST          bandwidths: 500,2300,2750 (default all three)\n"
+           "  --vara-seeds T,W        the table and whitening generator states in hex (an earlier\n"
+           "                          decode printed them): skips learning them from the air\n"
+           "  --vara-receiver MODE    OFDM frames plain demodulation cannot read: plain (give up),\n"
+           "                          trellis (retry), loop (also exchange beliefs; default)\n"
+           "  --vara-no-control       skip control frames, CQ callsign frames, Morse and tuning tone\n"
+           "  --vara-window SECONDS   live: audio examined at a time, 4-120 (default 24)\n"
+           "  --vara-phrases FILE     the text-compression phrase list (default: learned once from\n"
+           "                          data/vara/lessons.flac into the settings folder)\n"
+           "  --vara-lessons FILE     the lesson recording to learn the phrase list from\n"
+           "  --vara-raw              also show every frame's bytes and every control frame's tones\n"
+           "  --vara-brief            one line per frame, without its contents\n"
+           "  --vara-save FOLDER      save what was received: transmissions, files sent, broadcasts\n"
+           "  --vara-threads N        cores for the seed and control searches (default 0 = all)\n"
            "  --fresh                 ignore the saved settings (~/.config/tuiradio/settings.ini)\n"
            "  --upconverter FREQ      an HF upconverter's oscillator (e.g. 125M): below 65 MHz the\n"
            "                          stick is tuned at frequency + FREQ (kept)\n"

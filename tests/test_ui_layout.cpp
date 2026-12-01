@@ -646,6 +646,51 @@ int main() {
         ui.app().trigger("decoder.off");
         run(ui, screen, 0.3);
         check(!screen.contains("TUIRadio Classic"), "decoder off: the panel goes");
+
+        // ---- VARA HF: the seeds learned from the air, a beacon, the panel
+        radio.tune(7105000);
+        ui.app().trigger("decoder.VARA");
+        run(ui, screen, 2);
+        check(screen.contains("VARA") && screen.contains("learning"), "VARA: the panel opens, learning the seeds", screen.text());
+        for (int i = 0; i < 90 && !screen.contains("beacon from"); ++i) run(ui, screen, 1);
+        check(screen.contains("beacon from"), "VARA: a beacon decoded from the demo station", screen.text());
+        check(screen.contains("c04586"), "VARA: the seeds learned and shown", screen.text());
+        if (const char* dump = std::getenv("TUIRADIO_DUMP")) {
+            FILE* f = std::fopen(dump, "w");
+            if (f) {
+                std::fputs(screen.text().c_str(), f);
+                std::fclose(f);
+            }
+        }
+        ui.app().trigger("decoder.off");
+        run(ui, screen, 0.3);
+
+        // ---- AUTO on the demo VARA station: VARA found, the decoder confirms it
+        app::Snapshot snap;
+        radio.tune(7104800);
+        run(ui, screen, 0.5);
+        // (the recording holds a second signal, ~740 Hz above 7.105 MHz, that AUTO may pick when it is the one on
+        //  air during the listen; AUTO is pressed again until it settles on the beacons' dial)
+        bool started = false, onBeacons = false;
+        for (int tries = 0; tries < 10 && !onBeacons; ++tries) {
+            ui.app().trigger("auto");
+            run(ui, screen, 7);  // (the listen is 2 s, twice when unsure; the demo's frames come and go)
+            radio.snapshot(snap);
+            const bool vara = snap.decoderOn && snap.decoderKind == dec::Kind::Vara;
+            started = started || vara;
+            onBeacons = vara && std::abs(radio.settings().frequency - 7105000) <= 100;
+            if (!onBeacons) radio.tune(7104800);
+        }
+        check(started && onBeacons, "AUTO: the demo VARA station found, VARA's decoder started on its dial", screen.text());
+        bool confirmed = false;
+        for (int i = 0; i < 90 && !confirmed; ++i) {
+            run(ui, screen, 1);
+            confirmed = radio.varaConfirmed();
+        }
+        radio.snapshot(snap);
+        check(confirmed && snap.decoderOn && snap.decoderKind == dec::Kind::Vara, "AUTO: the VARA decoder confirmed it (seeds or a frame)");
+        ui.app().trigger("decoder.off");
+        run(ui, screen, 0.3);
     }
     radio.stop();
     std::printf("\n%d checks, %d failed\n", checks, failures);

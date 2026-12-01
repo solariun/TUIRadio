@@ -29,6 +29,7 @@ sound, libtuiradio-codecs.
 | Heard | `Heard.h` | `dec::HeardList` | every FT8/FT4/WSPR decode, band by band: stations, countries, farthest, open directions, trend |
 | DAB / DAB+ | `Dab.h` | `dec::DabDecoder` | digital radio from IQ at 2.048 MS/s (Band III, 5A–13F): lock, FIC, the ensemble and its stations, DAB+ (AAC) and classic DAB (MP2) sound through libtuiradio-codecs, dynamic label text, MOT slideshow and SPI logos; choose a station with `selectService` |
 | DRM | `Drm.h` | `dec::DrmDecoder` | Digital Radio Mondiale from IQ (48 kS/s up): robustness modes A–D, every occupancy, 4/16/64-QAM, FAC and SDC, up to four services, AAC sound (with SBR/PS) through libtuiradio-codecs, text messages, MOT slideshow, Journaline pages; xHE-AAC is recognised but not played |
+| VARA HF | `vara/Vara.h` | `dec::vara::VaraDecoder` | VARA HF frames (Winlink) from USB audio centred on 1500 Hz, any rate: every level of 500, 2300 and 2750 Hz (tone-shift, PSK, OFDM with a trellis/iterative receiver), the generator seeds learned from the air, beacons, CQ callsign frames, control frames, Morse IDs, the tuning tone, compressed text, transmissions and files; `view()` for a panel; `decodeRecording()` for a WAV/FLAC file; every setting in `VaraOptions.h`. A C++11 port of vara-by-ear (MIT); the protocol in docs/VARA-HF.md |
 | AX.25 / APRS | `Ax25.h` | `dec::Ax25Decoder` | packet radio: AFSK 1200 (VHF), AFSK 300 (HF), G3RUH 9600; frames with digipeater paths; APRS positions (plain, compressed, Mic-E), weather, messages, status, objects, items, telemetry |
 
 Signal generators for each (tests, demos, training): `FskEncoders.h` (namespace
@@ -130,7 +131,9 @@ callsigns, Heard), `tests/test_decoders_wspr.cpp`, `tests/test_decoders_dab.cpp`
 (the demo multiplex: stations, byte-exact audio units, text, slides, logos, sound;
 noise, frequency error, an echo, lost samples) and `tests/test_decoders_drm.cpp`
 (every mode and occupancy, byte-exact audio units, sound, text, slides, Journaline;
-echo, mirrored spectrum, noise): exact text from the encoders at 48
+echo, mirrored spectrum, noise), and `tests/test_vara.cpp` (VARA HF on the two
+recordings in data/vara: the seeds, the beacons, the control frames, the OFDM frames,
+the phrase list; the option parsers; AUTO's VARA check): exact text from the encoders at 48
 and 12 kHz in noise, no false text on noise alone, reset, NaN recovery, speed
 and tone search, and the CPU cost (every decoder runs hundreds of times faster
 than real time).

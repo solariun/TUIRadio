@@ -44,6 +44,12 @@
 #include "../dsp/SignalMonitor.h"
 #include "Source.h"
 
+namespace dec {
+namespace vara {
+struct VaraView;
+}
+}  // namespace dec
+
 namespace app {
 
 struct RadioSettings {
@@ -201,6 +207,10 @@ public:
     // Replaces the settings a decoder reset (or a new decoder) re-applies,
     // without restarting the running one (send a decoderCommand for now).
     void setDecoderSetup(std::function<void(dec::Decoder&)> setup);
+    // The VARA HF decoder's panel snapshot (null when another decoder runs).
+    std::shared_ptr<const dec::vara::VaraView> varaView() const;
+    // True once the VARA decoder proved a VARA signal (AUTO's confirmation).
+    bool varaConfirmed() const;
     // Multi-service decoders (DAB, DRM): the services on offer (refreshed
     // about twice a second by the decoder thread).
     std::vector<dec::Service> decoderServices() const;
@@ -354,6 +364,8 @@ private:
     std::string locator_;
     std::deque<std::function<void(dec::Decoder&)> > commands_;   // mutex_
     std::vector<dec::Service> services_;                         // mutex_
+    std::shared_ptr<const dec::vara::VaraView> varaView_;        // mutex_
+    bool varaConfirmed_;                                         // mutex_
     std::vector<dec::Decoder::EncodedImage> images_;             // mutex_
     std::atomic<bool> decoderAudio_;   // the decoder's sound replaces the receiver's
     // The decoder's sound waiting for the sound card (decoder thread only):

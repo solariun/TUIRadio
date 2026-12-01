@@ -17,6 +17,7 @@
 #include <string>
 
 #include "Radio.h"
+#include "../decoders/vara/VaraOptions.h"
 
 namespace app {
 
@@ -54,6 +55,9 @@ struct Options {
     double upconverter;      // --upconverter HZ (e.g. 125M): HF converter's LO (0 = none)
     std::string backup;      // --backup FILE: copy the settings there and exit
     std::string restore;     // --restore FILE: settings from FILE, then start
+    // The VARA HF decoder (--vara-...); see decoders/vara/VaraOptions.h.
+    dec::vara::VaraOptions vara;
+    std::string varaDecode;  // --vara-decode FILE: decode a recording (WAV or FLAC) and exit
 };
 
 // Sample rates any source may be asked for (each source narrows it).

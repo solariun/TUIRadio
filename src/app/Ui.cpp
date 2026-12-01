@@ -56,6 +56,7 @@
 #include <ctime>
 
 #include <graphicx/actions.h>
+#include <graphicx/charts.h>
 #include <graphicx/controls.h>
 #include <graphicx/form.h>
 #include <graphicx/dialogs.h>
@@ -83,6 +84,7 @@
 #include "DecoderControls.h"
 #include "Bands.h"
 #include "Bookmarks.h"
+#include "../decoders/vara/Vara.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
 
@@ -188,7 +190,7 @@ struct Ui::Impl {
     Plot audioSpectrum, audioScope;
     LevelMeter audioLevels;  // L / R, dBFS
     // The decoder panel: one page per kind of output (Graphicx views).
-    enum DecoderPage { PageText, PageStrip, PagePicture, PageServices };
+    enum DecoderPage { PageText, PageStrip, PagePicture, PageServices, PageVara };
     bool decoderShown;
     DecoderPage decoderPage;
     TextView decText;            // text decoders
@@ -196,6 +198,22 @@ struct Ui::Impl {
     RasterView decPicture;       // weather fax, SSTV
     unsigned pictureId;          // the picture being received (a new id = a new picture)
     Panel decServicesPanel;      // DAB / DRM: stations | text | slide
+    // VARA HF: the timeline of what was heard, the decoded text, the
+    // selected frame (constellation or tone trace) and the spectrogram (the
+    // seed search while the seeds are being learned).
+    Panel decVaraPanel;
+    Timeline varaTimeline;
+    Scatter varaIq;
+    Plot varaTrace;
+    gfx::ui::Label varaInfo;
+    TextView varaText;           // what the VARA decoder reports (inside its framed panel)
+    Heatmap varaSpectrum;
+    BarChart varaSeeds;
+    std::vector<int> varaSpanEvent;   // timeline span -> index in the view's events
+    int varaSelected = -1;            // index in the view's events (-1: the latest frame)
+    unsigned varaShownLooks = ~0u;
+    bool varaSeedsSaved = false;
+    void updateVara(const Theme& t);
     ListBox decServices;
     TextView decServiceText;
     ImageView decSlide;
@@ -293,6 +311,19 @@ struct Ui::Impl {
         audioSpectrum.style = Plot::Style::Line;  // the sound's spectrum: always the thin line (Gustavo)
     }
     std::string recFolder = ".", recTemplate = "$t_$f_$h-$m-$s_$d-$M-$y";
+    // The Settings panel's VARA section (options.vara as text and choices).
+    std::string varaLevels, varaBandwidths, varaSeedsText, varaPhrases, varaLessons, varaSave;
+    int varaReceiver = 2, varaThreads = 0;
+    double varaWindow = 24;
+    bool varaControl = true, varaRaw = false, varaBrief = false;
+    void varaToForm();
+    void applyVara(const std::string& label);
+    // Decoding a recording from the panel (a thread of its own; its lines
+    // are shown in the decoder panel as they come).
+    std::thread varaFileThread;
+    std::mutex varaFileMutex;
+    std::string varaFileLines;
+    bool varaFileBusy = false;
     void buildSettings();
     void syncSettings();
     void applySetting(const std::string& label);
@@ -391,7 +422,7 @@ struct Ui::Impl {
     void startAuto();
     void autoStep();
     bool autoWaiting;          // AUTO is listening
-    double autoDabUntil;       // AUTO picked DAB: it must lock by then (else NFM), 0 = no
+    double autoDabUntil;       // AUTO picked DAB or VARA: it must confirm by then (else NFM / USB), 0 = no
     void monitorHere();
     void saveMonitorCsv();
     double monitorStart;       // Unix time of the monitor's first signal
@@ -595,6 +626,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     radio.setDecoderShift(plan.shift);  // the dial shows the signal's frequency
     radio.setCenterOnDial(plan.centerOnDial);
     syncControls();
+    if (kind == dec::Kind::Vara) plan.setup = varaSetup(options.vara, Store::directory());
     {  // the hand settings (D39) after the plan's
         const std::function<void(dec::Decoder&)> first = plan.setup,
                                                   mine = kind == dec::Kind::Rtty ? rttySetup() : controlsSetup(kind);
@@ -605,7 +637,10 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     }
     radio.setDecoder(true, kind, plan.setup);
     savePictureIfAny();
+    varaSelected = -1;
+    varaShownLooks = ~0u;
     decText.clear();
+    varaText.clear();
     decStrip.clear();
     decPicture.clear();
     pictureId = ~0u;
@@ -615,6 +650,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     decoderPage = kind == dec::Kind::Hell ? PageStrip
                   : kind == dec::Kind::Fax || kind == dec::Kind::Sstv ? PagePicture
                   : kind == dec::Kind::Dab || kind == dec::Kind::Drm ? PageServices
+                  : kind == dec::Kind::Vara                          ? PageVara
                                                                      : PageText;
     if (kind == dec::Kind::Dab && !dabChannelAt(radio.settings().frequency)) {
         // As the browser version: DAB opens on a channel (the nearest one).
@@ -1020,11 +1056,15 @@ void Ui::Impl::autoStep() {
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Dab && snap.decoder.locked) {
             autoDabUntil = 0;
             say("AUTO: DAB ensemble found");
+        } else if (snap.decoderOn && snap.decoderKind == dec::Kind::Vara && radio.varaConfirmed()) {
+            autoDabUntil = 0;
+            say("AUTO: VARA HF confirmed (a frame decoded)");
         } else if (pcNow() > autoDabUntil) {
+            const bool vara = snap.decoderOn && snap.decoderKind == dec::Kind::Vara;
             autoDabUntil = 0;
             stopDecoder();
-            setMode(dsp::Mode::NFM);
-            say("AUTO: no DAB ensemble here; NFM");
+            setMode(vara ? dsp::Mode::USB : dsp::Mode::NFM);
+            say(vara ? "AUTO: no VARA frame decoded; USB" : "AUTO: no DAB ensemble here; NFM");
         }
     }
     if (!autoWaiting) return;
@@ -1038,7 +1078,8 @@ void Ui::Impl::autoStep() {
         // modes (the receiver sits the decoder's shift lower).
         if (kind != dec::Kind::Dab && r.tuneHz > 0) tune(r.tuneHz, false);
         if (!(snap.decoderOn && snap.decoderKind == kind)) startDecoder(kind);
-        if (r.needsConfirm) autoDabUntil = pcNow() + 6;
+        // DAB locks within seconds; VARA may first need its seeds learned from the air (two tone-shift frames).
+        if (r.needsConfirm) autoDabUntil = pcNow() + (kind == dec::Kind::Vara ? 90 : 6);
     } else {
         if (snap.decoderOn) stopDecoder();
         if (dsp::parseMode(r.mode, mode)) setMode(mode);
@@ -1503,12 +1544,25 @@ void Ui::Impl::build() {
     };
     // The decoder panel's pages; a click on any title opens the decoder menu.
     decText.setMarkup(false);  // decoded text is shown as it is
+    varaText.setMarkup(false);
+    varaInfo.wrap = true;
+    varaText.setBorder(Border::None);
     decServiceText.setMarkup(false);
     decServiceText.setBorder(Border::None);
     decText.setOnTitleClick([this]() { openDecoderMenu(); });
     decStrip.setOnTitleClick([this]() { openDecoderMenu(); });
     decPicture.setOnTitleClick([this]() { openDecoderMenu(); });
     decServicesPanel.onTitleClick = [this]() { openDecoderMenu(); };
+    decVaraPanel.onTitleClick = [this]() { openDecoderMenu(); };
+    varaTimeline.lanes = {"data", "call", "control", "tone"};
+    varaTimeline.units = "s";
+    varaTimeline.onSelect = [this](int span) {
+        if (span >= 0 && span < static_cast<int>(varaSpanEvent.size())) varaSelected = varaSpanEvent[static_cast<size_t>(span)];
+        varaShownLooks = ~0u;  // draw the selection at once
+    };
+    varaIq.setRange(1.6).setTitle("constellation");
+    varaTrace.setYRange(0, 128);
+    varaSpectrum.setColormap(Colormap::Inferno);
     decStrip.setRows(-1);
     decServices.border = false;
     decServices.onSelect = [this](int i) {  // a click (or the arrows) chooses the station
@@ -1697,6 +1751,23 @@ void Ui::Impl::buildLayout() {
                                                                .add(spacer(), fixed(1))
                                                                .add(decServiceText, flex())
                                                                .add(decSlide, percent(35))))
+                             .add(framed(decVaraPanel,
+                                         column()
+                                             .add(varaTimeline, fixed(5))
+                                             .add(row()
+                                                      .add(varaText, flex(3))
+                                                      .add(spacer(), fixed(1))
+                                                      .add(column().add(varaInfo, fixed(3)).add(stack().add(varaIq).add(varaTrace).page([this]() {
+                                                               return varaIq.points.empty() ? 1 : 0;
+                                                           }), flex()),
+                                                           percent(30).atLeast(20).atMost(44))
+                                                      .add(spacer(), fixed(1))
+                                                      .add(stack().add(varaSpectrum).add(varaSeeds).page([this]() {
+                                                               std::shared_ptr<const dec::vara::VaraView> v = radio.varaView();
+                                                               return v && !v->seedsKnown ? 1 : 0;
+                                                           }),
+                                                           flex(2)),
+                                                  flex())))
                              .page([this]() { return static_cast<int>(decoderPage); })
                              .showIf([this]() { return decoderShown; });
     Layout mainArea = column()
@@ -2195,6 +2266,8 @@ void Ui::Impl::buildSettings() {
     filterChoices.insert(filterChoices.end(), filters.begin(), filters.end());
     std::vector<std::string> filterNames(1, "Auto");
     for (size_t i = 1; i < filterChoices.size(); ++i) filterNames.push_back(fmt("%.2f MHz", filterChoices[i] / 1e6));
+    const char* receivers[] = {"plain", "trellis", "loop"};
+    varaToForm();
     syncSettings();
     // Source: only what this receiver has (D35).
     const std::string id = radio.sourceId();
@@ -2350,6 +2423,52 @@ void Ui::Impl::buildSettings() {
         .choice("Trace", traceNames(), &setTrace)
         .choice("Trace color", traceColorNames(), &setTraceColor)
         .check("Hide DC spike", &setHideSpike)
+        .section("VARA", false)
+        .text("Levels", &varaLevels)
+        .text("Bandwidths", &varaBandwidths)
+        .text("Seeds", &varaSeedsText)
+        .button("Forget seeds", [this]() {
+            varaSeedsText.clear();
+            applyVara("Seeds");
+        })
+        .choice("OFDM receiver", std::vector<std::string>(receivers, receivers + 3), &varaReceiver)
+        .check("Control frames", &varaControl)
+        .number("Window (s)", &varaWindow, 4, 120, 1, 0)
+        .number("Threads", &varaThreads, 0, 256)
+        .check("Raw bytes", &varaRaw)
+        .check("Brief", &varaBrief)
+        .text("Phrase list", &varaPhrases)
+        .text("Lessons", &varaLessons)
+        .button("Learn phrases again", [this]() {
+            std::remove((Store::directory() + "/vara-phrases.bin").c_str());
+            applyVara("Lessons");
+            say("the phrase list will be learned again from the lesson recording");
+        })
+        .text("Save to", &varaSave)
+        .button("Decode a recording...", [this]() {
+            ask("VARA HF", "WAV or FLAC file", "", [this](const std::string& path) {
+                if (path.empty()) return;
+                if (varaFileBusy) {
+                    say("a recording is being decoded already");
+                    return;
+                }
+                if (varaFileThread.joinable()) varaFileThread.join();
+                varaFileBusy = true;
+                const dec::vara::VaraOptions opt = options.vara;
+                if (decoderPage != PageVara) startDecoder(dec::Kind::Vara);
+                varaText.append("decoding " + path + "\n");
+                varaFileThread = std::thread([this, path, opt]() {
+                    std::string error;
+                    const bool ok = dec::vara::decodeRecording(path, opt, [this](const std::string& line) {
+                        std::lock_guard<std::mutex> lock(varaFileMutex);
+                        varaFileLines += line + "\n";
+                    }, error);
+                    std::lock_guard<std::mutex> lock(varaFileMutex);
+                    if (!ok) varaFileLines += "could not decode it: " + error + "\n";
+                    varaFileBusy = false;
+                });
+            }, "every frame, control frame and message in it, as the live decoder reports them");
+        })
         .section("Recorder", false)
         .choice("Record", std::vector<std::string>(rec, rec + 2), &setRecType)
         .text("Folder", &recFolder)
@@ -2435,6 +2554,69 @@ void Ui::Impl::syncSettings() {
     }
     setMapIdx = mapIndex + 1;
 }
+
+// The VARA section's fields from options.vara.
+void Ui::Impl::varaToForm() {
+    const dec::vara::VaraOptions& v = options.vara;
+    varaLevels = dec::vara::formatLevels(v.levels);
+    varaBandwidths = dec::vara::formatBandwidths(v.bandwidths);
+    varaSeedsText = v.haveSeeds ? dec::vara::formatSeeds(v.tableSeed, v.whiteSeed) : std::string();
+    varaReceiver = v.receiver == "plain" ? 0 : v.receiver == "trellis" ? 1 : 2;
+    varaControl = v.control;
+    varaWindow = v.window;
+    varaThreads = v.threads;
+    varaRaw = v.raw;
+    varaBrief = v.brief;
+    varaPhrases = v.phrases;
+    varaLessons = v.lessons;
+    varaSave = v.saveFolder;
+}
+
+// One VARA field changed: checked, kept in options.vara and the settings
+// file, and given to the VARA decoder if it runs.  A field that does not
+// parse is put back as it was (the reason said).
+void Ui::Impl::applyVara(const std::string& label) {
+    dec::vara::VaraOptions v = options.vara;
+    std::string error;
+    bool ok = true;
+    if (label == "Levels") ok = dec::vara::parseLevels(varaLevels, v.levels, error);
+    else if (label == "Bandwidths") ok = dec::vara::parseBandwidths(varaBandwidths, v.bandwidths, error);
+    else if (label == "Seeds") {
+        if (varaSeedsText.empty()) v.haveSeeds = false;
+        else ok = v.haveSeeds = dec::vara::parseSeeds(varaSeedsText, v.tableSeed, v.whiteSeed, error);
+        varaSeedsSaved = false;
+    } else if (label == "OFDM receiver") v.receiver = varaReceiver == 0 ? "plain" : varaReceiver == 1 ? "trellis" : "loop";
+    else if (label == "Control frames") v.control = varaControl;
+    else if (label == "Window (s)") v.window = varaWindow;
+    else if (label == "Threads") v.threads = varaThreads;
+    else if (label == "Raw bytes") v.raw = varaRaw;
+    else if (label == "Brief") v.brief = varaBrief;
+    else if (label == "Phrase list") v.phrases = varaPhrases;
+    else if (label == "Lessons") v.lessons = varaLessons;
+    else if (label == "Save to") v.saveFolder = varaSave;
+    if (ok) ok = dec::vara::checkOptions(v, error);
+    if (!ok) {
+        say(printable(error));
+        varaToForm();  // back as it was
+        return;
+    }
+    options.vara = v;
+    store.set("vara_levels", dec::vara::formatLevels(v.levels));
+    store.set("vara_bw", dec::vara::formatBandwidths(v.bandwidths));
+    store.set("vara_seeds", v.haveSeeds ? dec::vara::formatSeeds(v.tableSeed, v.whiteSeed) : std::string());
+    store.set("vara_receiver", v.receiver);
+    store.set("vara_control", v.control ? "1" : "0");
+    store.setNumber("vara_window", v.window);
+    store.setNumber("vara_threads", v.threads);
+    store.set("vara_raw", v.raw ? "1" : "0");
+    store.set("vara_brief", v.brief ? "1" : "0");
+    store.set("vara_phrases", v.phrases);
+    store.set("vara_lessons", v.lessons);
+    store.set("vara_save", v.saveFolder);
+    if (snap.decoderOn && snap.decoderKind == dec::Kind::Vara) radio.decoderCommand(varaSetup(v, Store::directory()));
+}
+
+// --------------------------------------------------------- settings apply --
 
 void Ui::Impl::applySetting(const std::string& label) {
     std::map<std::string, std::string>::const_iterator dk = decLabelKey.find(label);
@@ -2578,6 +2760,10 @@ void Ui::Impl::applySetting(const std::string& label) {
     } else if (label == "Hide DC spike") {
         radio.setHideCentreSpike(setHideSpike);
         store.set("hide_centre_spike", setHideSpike ? "1" : "0");
+    } else if (label == "Levels" || label == "Bandwidths" || label == "Seeds" || label == "OFDM receiver" ||
+               label == "Control frames" || label == "Window (s)" || label == "Threads" || label == "Raw bytes" ||
+               label == "Brief" || label == "Phrase list" || label == "Lessons" || label == "Save to") {
+        applyVara(label);
     } else if (label == "Record" || label == "Folder" || label == "Name template") {
         store.set("rec_type", setRecType ? "1" : "0");
         store.set("rec_folder", recFolder);
@@ -2967,6 +3153,125 @@ void Ui::Impl::fmDeleteList() {
                 "Delete", "Cancel");
 }
 
+// ------------------------------------------------------------- VARA panel --
+
+// The VARA decoder's snapshot drawn: the timeline (the last two minutes),
+// the selected frame (its constellation, or for a tone-shift frame its tone
+// per symbol), and the last look's spectrogram, or while the seeds are being
+// learned how the 65,536 candidates scored.
+void Ui::Impl::updateVara(const Theme& t) {
+    std::shared_ptr<const dec::vara::VaraView> v = radio.varaView();
+    if (!v) return;
+    // Seeds learned from the air are kept (the next start skips learning).
+    if (v->seedsKnown && !options.vara.haveSeeds && !varaSeedsSaved) {
+        varaSeedsSaved = true;
+        store.set("vara_seeds", dec::vara::formatSeeds(v->tableSeed, v->whiteSeed));
+    }
+    decVaraPanel.title = std::string("VARA HF \xC2\xB7 ") + v->state +
+                         (v->seedsKnown ? " \xC2\xB7 seeds " + dec::vara::formatSeeds(v->tableSeed, v->whiteSeed) : std::string()) +
+                         " \xC2\xB7 " + std::to_string(v->events.size()) + " heard" + (v->behind ? "  (falling behind)" : "");
+    if (v->looks == varaShownLooks && !v->events.empty() && varaSelected >= 0) return;  // nothing new
+    varaShownLooks = v->looks;
+    // Timeline.
+    varaTimeline.spans.clear();
+    varaSpanEvent.clear();
+    const double now = v->heardSeconds;
+    varaTimeline.setRange(std::max(0.0, now - 120), std::max(now, 120.0 > now ? 120.0 : now)).setCursor(now);
+    int latestFrame = -1;
+    for (size_t i = 0; i < v->events.size(); ++i) {
+        const dec::vara::Event& e = v->events[i];
+        int lane = 3;
+        std::string label;
+        Rgb color = t.accent;
+        if (e.kind == "data") {
+            lane = 0;
+            label = "L" + std::to_string(e.level);
+            color = e.frame.points.empty() ? t.accent : t.good;
+            latestFrame = static_cast<int>(i);
+        } else if (e.kind == "callsign") {
+            lane = 1;
+            label = "CQ";
+            color = t.warn;
+            latestFrame = static_cast<int>(i);
+        } else if (e.kind == "control") {
+            lane = 2;
+            label = e.named && e.code >= 0 ? std::to_string(e.code) : std::string("ctl");
+            color = e.named ? t.good : t.dim;
+        } else {
+            label = e.kind == "morse" ? "ID" : "tune";
+        }
+        Timeline::Span sp(e.when, e.when + std::max(0.3, e.span), lane, label);
+        sp.color = color;
+        sp.useColor = true;
+        varaTimeline.spans.push_back(sp);
+        varaSpanEvent.push_back(static_cast<int>(i));
+    }
+    // The selected frame (the latest one until something is clicked).
+    const int sel = varaSelected >= 0 && varaSelected < static_cast<int>(v->events.size()) ? varaSelected : latestFrame;
+    varaTimeline.selected = -1;
+    for (size_t k = 0; k < varaSpanEvent.size(); ++k)
+        if (varaSpanEvent[k] == sel) varaTimeline.selected = static_cast<int>(k);
+    varaIq.points.clear();
+    varaTrace.series.clear();
+    varaInfo.text.clear();
+    if (sel >= 0) {
+        const dec::vara::Event& e = v->events[static_cast<size_t>(sel)];
+        const std::string first = e.text.substr(0, e.text.find('\n'));
+        // "81.2 s · 500 Hz L2 · -11.7 Hz" then what it carried (after the checksum).
+        std::string head = fmt("%.1f s", e.when);
+        if (e.kind == "data" || e.kind == "callsign")
+            head += " \xC2\xB7 " + std::to_string(e.bandwidth) + " Hz L" + std::to_string(e.level) + " \xC2\xB7 " + fmt("%+.1f Hz", e.frame.offsetHz);
+        else
+            head += " \xC2\xB7 " + e.kind;
+        const size_t cut = first.rfind("; ");
+        varaInfo.text = head + "\n" + (cut == std::string::npos ? first : first.substr(cut + 2));
+        for (size_t i = 0; i < e.frame.points.size(); ++i) {
+            Scatter::Point p = {e.frame.points[i].real(), e.frame.points[i].imag()};
+            varaIq.points.push_back(p);
+        }
+        varaIq.title = std::to_string(e.bandwidth) + " Hz level " + std::to_string(e.level);
+        if (!e.frame.tones.empty()) {
+            // The tone bin heard per symbol: the hops VARA's tone-shift levels make.
+            std::vector<double> y;
+            int lo = 1 << 30, hi = -1;
+            for (size_t i = 0; i < e.frame.tones.size(); ++i) {
+                const int b = e.frame.tones[i];
+                y.push_back(b < 0 ? std::nan("") : b);
+                if (b >= 0) {
+                    lo = std::min(lo, b);
+                    hi = std::max(hi, b);
+                }
+            }
+            varaTrace.series.push_back(Plot::Series(y, t.accent, false, true));
+            varaTrace.setXRange(0, static_cast<double>(y.size()));
+            if (hi >= 0) varaTrace.setYRange(lo - 0.5, hi + 0.5 + (hi == lo ? 1 : 0));
+        }
+    }
+    // Spectrogram (0-3 kHz, newest at the bottom), or the seed search.
+    if (v->spectrumColumns > 0 && !v->spectrum.empty()) {
+        const int cols = v->spectrumColumns, rows = static_cast<int>(v->spectrum.size()) / cols;
+        std::vector<double> values(v->spectrum.begin(), v->spectrum.begin() + static_cast<long>(rows) * cols);
+        varaSpectrum.setData(cols, rows, values);
+        // From the noise floor (the median) to the strongest: the signal stands out.
+        if (!values.empty()) {
+            std::vector<double> sorted(values);
+            std::nth_element(sorted.begin(), sorted.begin() + static_cast<long>(sorted.size() / 2), sorted.end());
+            const double floor = sorted[sorted.size() / 2], top = *std::max_element(values.begin(), values.end());
+            varaSpectrum.setRange(floor, std::max(top, floor + 10));
+        }
+    }
+    varaSeeds.bars.clear();
+    if (!v->seedHits.empty()) {
+        // How many of the 65,536 candidates matched each number of pilots (log scale).
+        std::vector<int> count(25, 0);
+        for (size_t i = 0; i < v->seedHits.size(); ++i) ++count[static_cast<size_t>(std::max(0, std::min(24, v->seedHits[i])))];
+        for (int k = 0; k <= 24; ++k) {
+            BarChart::Bar b = {k % 4 == 0 ? std::to_string(k) : std::string(), count[static_cast<size_t>(k)] ? std::log10(count[static_cast<size_t>(k)] + 1.0) : 0.0};
+            varaSeeds.bars.push_back(b);
+        }
+    }
+}
+
 void Ui::Impl::update() {
     radio.snapshot(snap);
     RadioSettings s = radio.settings();
@@ -3245,7 +3550,15 @@ void Ui::Impl::update() {
             }
             decSlide.visible = !decSlide.image.empty();
         } else if (!text.empty()) {
-            decText.append(text);
+            (decoderPage == PageVara ? varaText : decText).append(text);
+        }
+        if (decoderPage == PageVara) updateVara(t);
+        {
+            std::lock_guard<std::mutex> lock(varaFileMutex);
+            if (!varaFileLines.empty()) {
+                varaText.append(printable(varaFileLines, true));
+                varaFileLines.clear();
+            }
         }
         if (decoderPage == PagePicture) {
             std::vector<dec::PictureLine> lines;
@@ -3334,7 +3647,9 @@ void Ui::Impl::update() {
 // --------------------------------------------------------------------- Ui --
 
 Ui::Ui(Radio& radio, const Options& options, Store& store) : impl_(new Impl(radio, options, store)) { impl_->build(); }
-Ui::~Ui() {}
+Ui::~Ui() {
+    if (impl_ && impl_->varaFileThread.joinable()) impl_->varaFileThread.join();
+}
 
 gfx::ui::App& Ui::app() { return impl_->app; }
 void Ui::tick() { impl_->update(); }

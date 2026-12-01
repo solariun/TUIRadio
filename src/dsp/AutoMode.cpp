@@ -149,6 +149,10 @@ void setMode(AutoResult& r, const std::string& js, double dial) {
     } else if (js == "SSTV") {
         r.mode = dial < 30e6 ? (sstvLsb(dial) ? "LSB" : "USB") : "NFM";
         r.decoder = "SSTV";
+    } else if (js == "VARA") {
+        r.mode = "USB";
+        r.decoder = "VARA";
+        r.audioShiftHz = 0;  // (the dial as VARA users quote it: the signal centred on 1500 Hz audio)
     } else if (js == "ACARS" || js == "VDL2" || js == "DRM" || js == "DAB") {
         r.mode = "AM";  // (the JS's modeObject: those decode from the raw samples, or AM)
         r.decoder = js;
@@ -1277,6 +1281,91 @@ AutoResult AutoDetector::analyse(const std::vector<float>& zrIn, const std::vect
                 if (w[i] > 200) wide++;
             }
             if (!wide && sigs >= 2) RESULT("FT4", "", fd4, "FT4 (" + fmt("%.0f", sigs) + " signals seen)", "likely");
+        }
+    }
+    // 0c. VARA HF: a flat block one of VARA's widths (500, 2300 or 2750 Hz) with sharp edges and no carrier. Its
+    // tone-shift levels hop one tone across the block, its PSK and OFDM levels fill it evenly: over the listen both
+    // look the same. A window of each width slides across the spectrum; the inside must stand 6 dB above narrow
+    // strips just outside both edges (a local test: a tilted noise floor does not matter), be flat, and hold no
+    // carrier. Olivia and other wide tone modes can look like this too, so the VARA decoder must confirm it (a frame,
+    // or the seeds learned from the air). From audio (view 2) the strips must hold the passband's noise, not the
+    // filter's stopband, or an empty SSB filter would pass for a 2300 or 2750 Hz block.
+    if (!have && !vhf) {
+        const bool fromAudio = view == 2;
+        Vec all;
+        for (double f = fromAudio ? 50 : -3700; f <= 3700; f += 25) all.push_back(S.meanDb(f - 12.5, f + 12.5));
+        std::sort(all.begin(), all.end());
+        const double stop = all.empty() ? 0 : all[all.size() / 20];
+        // the noise floor: from IQ the median (a VARA block covers at most 37 % of the view, and the quietest
+        // values are the decimating filter's skirts at the view's edges); from audio the passband's quietest fifth
+        double floorDb = all.empty() ? 0 : all[all.size() / 2];
+        if (fromAudio) {
+            Vec pass;
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (all[i] >= stop + 8) pass.push_back(all[i]);
+            if (pass.size() >= 8) floorDb = pass[pass.size() / 5];
+        }
+        struct Fit {
+            double score, lo, hi;
+        } best[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+        static const double kNominal[3] = {500, 2300, 2750};
+        // the widths tried (the tones' skirts make a tone-shift block a little wider than its nominal bandwidth)
+        static const double kTry[3][4] = {{500, 550, 600, 650}, {2250, 2300, 2350, 2350}, {2700, 2750, 2800, 2800}};
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 4; ++j) {
+                const double W = kTry[k][j];
+                for (double l = (fromAudio ? 300 : -3450); l + W <= 3450; l += 25) {
+                    const double h = l + W;
+                    bool dc = false;
+                    for (double f = l - 250; f <= h + 250 && !dc; f += 50) dc = nearDc(f);
+                    if (dc) continue;
+                    const double in = S.meanDb(l + 60, h - 60);  // (a small inset: a window too wide takes in noise)
+                    const double outLo = S.meanDb(l - 250, l - 75), outHi = S.meanDb(h + 75, h + 250);
+                    const double score = std::min(in - outLo, in - outHi);
+                    if (score < 6 || score <= best[k].score) continue;
+                    if (fromAudio && (outLo < stop + 6 || outHi < stop + 6)) continue;  // (the filter's edge)
+                    // alone on the noise floor, both sides: a speaking voice's formant is as flat and as wide, but
+                    // more of the voice is beside it
+                    if (outLo > floorDb + 4 || outHi > floorDb + 4) continue;
+                    Vec inside;
+                    for (double f = l + 60; f <= h - 60; f += 25) inside.push_back(S.meanDb(f - 12.5, f + 12.5));
+                    std::sort(inside.begin(), inside.end());
+                    const double med = inside[inside.size() / 2];
+                    const double spread = inside[inside.size() * 3 / 4] - inside[inside.size() / 4];
+                    if (spread >= 6 || inside.back() - med >= 10) continue;  // not flat, or a carrier inside
+                    best[k].score = score;
+                    best[k].lo = l;
+                    best[k].hi = h;
+                }
+            }
+        // The narrowest width that fits: a window narrower than the block puts its edge strips inside it and fails,
+        // so a wider fit than the narrowest is only the block's own skirts.
+        int which = -1;
+        for (int k = 2; k >= 0; --k)
+            if (best[k].score > 0) which = k;
+        // SSTV is a block of one FM tone too: on its calling frequencies its own rule (below) decides
+        if (which >= 0 && nearAny(kSstv, COUNT(kSstv), AT((best[which].lo + best[which].hi) / 2), 5000)) which = -1;
+        if (which >= 0) {
+            const Fit& fit = best[which];
+            // the dial VARA users quote: 1500 Hz below the block's centre, halfway between its edges (where it is
+            // 3 dB down from its inside, found within 200 Hz of the window's edges), to 10 Hz
+            const double in = S.meanDb(fit.lo + 60, fit.hi - 60);
+            double edgeLo = fit.lo, edgeHi = fit.hi;
+            for (double f = fit.lo - 200; f <= fit.lo + 200; f += 5)
+                if (S.meanDb(f - 12.5, f + 12.5) >= in - 3) {
+                    edgeLo = f;
+                    break;
+                }
+            for (double f = fit.hi + 200; f >= fit.hi - 200; f -= 5)
+                if (S.meanDb(f - 12.5, f + 12.5) >= in - 3) {
+                    edgeHi = f;
+                    break;
+                }
+            const double centre = (edgeLo + edgeHi) / 2;
+            const std::string width = fmt("%.0f", kNominal[which]);
+            RESULT("VARA", "", jsRound((AT(centre) - 1500) / 10) * 10, "VARA HF (" + width + " Hz)", "possibly");
+            r.needsConfirm = true;
+            r.reason = "AUTO: a flat " + width + " Hz block with sharp edges, like VARA HF: listening for a frame to be sure...";
         }
     }
     // Two tones that are an AM station's sidebands, not RTTY: each mirrored the other side of a stronger, steady
