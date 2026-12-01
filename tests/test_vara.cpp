@@ -32,11 +32,13 @@
 //  there).  The settings folder is a fresh temporary one (TUIRADIO_CONFIG),
 //  so the phrase list is learned once per run (about 10 s).
 // ============================================================================
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -345,6 +347,39 @@ int main() {
             r = autoOnIq(noise, 7105000);
             check(r.decoder != "VARA", "AUTO: white noise is not VARA", describe(r));
         }
+    }
+
+    // ---- online: the live decoder (modem::LiveReceiver) on sample.flac in real time, seeds given
+    {
+        VaraDecoder d;
+        VaraOptions o;
+        o.haveSeeds = true;
+        o.tableSeed = 0xc04586;
+        o.whiteSeed = 0x007286;
+        d.setSettingsFolder(dir);
+        d.setOptions(o);
+        const double rate = sample.rate, frameEnd = 2.932 + 228 * 1024 / 48000.0;  // the first beacon (500 Hz level 2)
+        const std::size_t block = static_cast<std::size_t>(rate / 50);
+        const auto t0 = std::chrono::steady_clock::now();
+        double arrived = -1;
+        std::string text;
+        for (std::size_t o2 = 0; o2 < sx.size() && arrived < 0; o2 += block) {
+            d.setTimestamp(1.7e9 + o2 / rate);
+            d.process(&sx[o2], std::min(block, sx.size() - o2), rate);
+            std::string t;
+            d.takeText(t);
+            text += t;
+            if (text.find("beacon from KD6HWZ") != std::string::npos)
+                arrived = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::this_thread::sleep_until(t0 + std::chrono::microseconds(static_cast<long long>((o2 + block) / rate * 1e6)));
+            if (o2 / rate > frameEnd + 8) break;
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "the beacon %.1f s after it ended (the old decoder: up to 12 s more)", arrived - frameEnd);
+        check(arrived > frameEnd && arrived - frameEnd < 4, "online: VaraDecoder reports a beacon within 4 s of its end", buf);
+        const std::shared_ptr<const VaraView> v = d.view();
+        check(v && v->looks > 0 && v->spectrumColumns == 128 && !v->events.empty(), "online: the panel's view (looks, spectrogram, events)");
+        check(d.confirmed(), "online: confirmed (AUTO's proof)");
     }
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);

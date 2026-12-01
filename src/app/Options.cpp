@@ -216,8 +216,8 @@ std::string parse(int argc, char** argv, Options& o) {
                 else if (a == "--vara-seeds") ok = va.haveSeeds = dec::vara::parseSeeds(v, va.tableSeed, va.whiteSeed, error);
                 else if (a == "--vara-receiver") ok = dec::vara::parseReceiver(v, va.receiver, error);
                 else if (a == "--vara-window") {
-                    ok = number(v, va.window) && va.window >= 4 && va.window <= 120;
-                    error = "the window is from 4 to 120 seconds: " + v;
+                    ok = number(v, va.window) && va.window >= 6 && va.window <= 60;
+                    error = "the window is from 6 to 60 seconds: " + v;
                 }
                 else if (a == "--vara-phrases") va.phrases = v;
                 else if (a == "--vara-lessons") va.lessons = v;
@@ -320,7 +320,8 @@ std::string usage() {
            "  --vara-receiver MODE    OFDM frames plain demodulation cannot read: plain (give up),\n"
            "                          trellis (retry), loop (also exchange beliefs; default)\n"
            "  --vara-no-control       skip control frames, CQ callsign frames, Morse and tuning tone\n"
-           "  --vara-window SECONDS   live: audio examined at a time, 4-120 (default 24)\n"
+           "  --vara-window SECONDS   live: audio examined at a time, 6-60 (default 8; a look\n"
+           "                          every quarter of it, at least every 2 s)\n"
            "  --vara-phrases FILE     the text-compression phrase list (default: learned once from\n"
            "                          data/vara/lessons.flac into the settings folder)\n"
            "  --vara-lessons FILE     the lesson recording to learn the phrase list from\n"

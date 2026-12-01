@@ -248,7 +248,7 @@ void applyStore(const app::Store& st, app::Options& o) {
         std::string r;
         if (st.has("vara_receiver") && dec::vara::parseReceiver(st.get("vara_receiver"), r, e)) va.receiver = r;
         va.control = st.get("vara_control", "1") == "1";
-        va.window = std::max(4.0, std::min(120.0, st.getNumber("vara_window", va.window)));
+        va.window = std::max(6.0, std::min(60.0, st.getNumber("vara_window", va.window)));
         va.phrases = st.get("vara_phrases", va.phrases);
         va.lessons = st.get("vara_lessons", va.lessons);
         va.raw = st.get("vara_raw", "0") == "1";

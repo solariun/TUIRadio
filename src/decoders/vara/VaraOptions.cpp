@@ -24,7 +24,7 @@ namespace dec {
 namespace vara {
 
 VaraOptions::VaraOptions()
-    : haveSeeds(false), tableSeed(0), whiteSeed(0), receiver("loop"), control(true), window(24), raw(false), brief(false), threads(0) {
+    : haveSeeds(false), tableSeed(0), whiteSeed(0), receiver("loop"), control(true), window(8), raw(false), brief(false), threads(0) {
     for (int i = 1; i <= 17; ++i) levels.push_back(i);
     bandwidths.push_back(500);
     bandwidths.push_back(2300);
@@ -204,8 +204,8 @@ bool checkOptions(const VaraOptions& o, std::string& error) {
         error = "VARA: no bandwidth or no level to look for";
         return false;
     }
-    if (!(o.window >= 4 && o.window <= 120)) {
-        error = "VARA: the window is from 4 to 120 seconds";
+    if (!(o.window >= 6 && o.window <= 60)) {
+        error = "VARA: the window is from 6 to 60 seconds (a frame lasts up to 5.3 s)";
         return false;
     }
     if (o.receiver != "plain" && o.receiver != "trellis" && o.receiver != "loop") {

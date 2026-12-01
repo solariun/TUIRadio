@@ -314,7 +314,7 @@ struct Ui::Impl {
     // The Settings panel's VARA section (options.vara as text and choices).
     std::string varaLevels, varaBandwidths, varaSeedsText, varaPhrases, varaLessons, varaSave;
     int varaReceiver = 2, varaThreads = 0;
-    double varaWindow = 24;
+    double varaWindow = 8;
     bool varaControl = true, varaRaw = false, varaBrief = false;
     void varaToForm();
     void applyVara(const std::string& label);
@@ -2433,7 +2433,7 @@ void Ui::Impl::buildSettings() {
         })
         .choice("OFDM receiver", std::vector<std::string>(receivers, receivers + 3), &varaReceiver)
         .check("Control frames", &varaControl)
-        .number("Window (s)", &varaWindow, 4, 120, 1, 0)
+        .number("Window (s)", &varaWindow, 6, 60, 1, 0)
         .number("Threads", &varaThreads, 0, 256)
         .check("Raw bytes", &varaRaw)
         .check("Brief", &varaBrief)

@@ -21,7 +21,8 @@
 //                beliefs with the decoder (loop, default)
 //    control     look for control frames, CQ callsign frames, Morse and
 //                the tuning tone (default on)
-//    window      live: seconds of audio examined at a time (default 24)
+//    window      live: seconds of audio examined at a time (default 8;
+//                a look every quarter of it, at least every 2 s)
 //    phrases     the text-compression phrase list file (default: in the
 //                settings folder, learned once from the lesson recording)
 //    lessons     the lesson recording the phrase list is learned from
@@ -53,7 +54,7 @@ struct VaraOptions {
     std::uint32_t tableSeed, whiteSeed;
     std::string receiver;         // "plain", "trellis", "loop"
     bool control;
-    double window;                // seconds, 4..120
+    double window;                // seconds, 6..60
     std::string phrases;          // file ("" = the default place)
     std::string lessons;          // file ("" = the copy shipped with TUIRadio)
     bool raw, brief;

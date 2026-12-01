@@ -16,10 +16,12 @@
 //    decodeRecording() a whole recording (WAV or FLAC, any rate): the seeds
 //                     learned unless given, then decodeAll(), then the
 //                     transmissions and the files saved when asked;
-//    VaraDecoder      the live decoder (dec::Decoder): it examines the last
-//                     `window` seconds every half window on a worker thread
-//                     of its own, learns the seeds from the first tone-shift
-//                     frames it hears, and reports each thing once;
+//    VaraDecoder      the live decoder (dec::Decoder) on modem::LiveReceiver
+//                     (src/modem, the VARA-Modem API): the last `window`
+//                     seconds (default 8) examined every quarter window (at
+//                     least 2 s) on a worker of its own, the seeds learned
+//                     from the first tone-shift frames unless given, each
+//                     thing reported once, about 2 s after it ends;
 //    VaraView         what the decoder panel draws, published as an
 //                     immutable snapshot (timeline, frames with their tone
 //                     traces and constellations, the seed search, the last
@@ -56,6 +58,12 @@
 #include "../Decoder.h"
 #include "VaraOptions.h"
 #include "VaraTypes.h"
+
+namespace modem {
+class LiveReceiver;
+struct Heard;
+struct Look;
+}  // namespace modem
 
 namespace dec {
 namespace vara {
@@ -146,36 +154,20 @@ public:
 private:
     VaraDecoder(const VaraDecoder&);
     VaraDecoder& operator=(const VaraDecoder&);
-    void worker();
-    void look(const Audio& piece, double origin, bool final);
+    void startReceiver();
+    void heard(const modem::Heard& h);
+    void looked(const modem::Look& lk);
 
     VaraOptions options_;
     std::string settingsFolder_;
-    // decoder thread
-    std::vector<float> pending_;      // at 48 kHz
-    double rateIn_;
-    double heard_;                    // seconds heard
-    double clock0_;                   // Unix time of heard_ = 0 (NaN until known)
-    double lastTimestamp_;
-    // shared with the worker (mutex_)
+    double lastTimestamp_;                     // the wall clock of the next block (decoder thread)
+    bool started_;                             // the receiver started for these options (decoder thread)
+    std::unique_ptr<modem::LiveReceiver> rx_;  // the live receiver (src/modem, the VARA-Modem API)
+    // shared with the receiver's worker (mutex_)
     mutable std::mutex mutex_;
-    std::condition_variable wake_;
-    std::deque<std::pair<Audio, double> > jobs_;  // (audio piece, its start time)
     std::string text_;
     std::shared_ptr<const VaraView> view_;
-    bool quit_, confirmed_, busy_;
-    unsigned generation_;
-    std::thread thread_;
-    // worker only
-    Audio heard48_;                   // the window being examined
-    double keptFrom_;                 // its start time
-    std::vector<std::pair<std::string, long> > seen_;  // reported (kind + text, half-seconds) to report once
-    bool backlog_;                    // the seeds were just learned: decode what was kept, once
-    std::shared_ptr<const Phrases> phrases_;
-    bool phrasesTried_;
-    std::uint32_t table_, white_;     // the seeds in use (worker)
-    bool seeds_;
-    VaraOptions workerOptions_;       // a copy the worker reads (taken with each job)
+    bool confirmed_, seedsReported_;
 };
 
 }  // namespace vara

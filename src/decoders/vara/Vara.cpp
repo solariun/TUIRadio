@@ -26,6 +26,8 @@
 // ============================================================================
 #include "Vara.h"
 
+#include "modem/LiveReceiver.h"
+
 #include <algorithm>
 #include <cstdarg>
 #include <chrono>
@@ -511,82 +513,128 @@ std::string clockText(double unix) {
 
 }  // namespace
 
-VaraDecoder::VaraDecoder()
-    : rateIn_(48000), heard_(0), clock0_(std::nan("")), lastTimestamp_(std::nan("")), view_(new VaraView()), quit_(false),
-      confirmed_(false), busy_(false), generation_(0), keptFrom_(0), backlog_(false), phrasesTried_(false), table_(0), white_(0),
-      seeds_(false) {
-    thread_ = std::thread(&VaraDecoder::worker, this);
-}
-
-VaraDecoder::~VaraDecoder() {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        quit_ = true;
-        jobs_.clear();
-    }
-    wake_.notify_all();
-    if (thread_.joinable()) thread_.join();
-}
-
-Kind VaraDecoder::kind() const { return Kind::Vara; }
-
+// The live receiver behind it (src/modem/LiveReceiver, the VARA-Modem API):
+// a window of options.window seconds (6-60), a look every quarter window
+// (at least 2 s), each event reported once from the first look that holds
+// all of it.
 namespace {
+
+modem::LiveReceiver::Config liveConfig(const VaraOptions& o, const std::string& folder) {
+    modem::LiveReceiver::Config c;
+    c.options = o;
+    c.window = std::max(6.0, std::min(60.0, o.window));
+    c.hop = std::max(2.0, std::min(c.window / 2, c.window / 4));
+    c.hold = 2;
+    c.settingsFolder = folder;
+    return c;
+}
+
 // The view before the first look: what the decoder is waiting for.
 std::shared_ptr<const VaraView> firstView(const VaraOptions& o) {
     std::shared_ptr<VaraView> v(new VaraView());
     v->seedsKnown = o.haveSeeds;
     v->tableSeed = o.haveSeeds ? o.tableSeed : 0;
     v->whiteSeed = o.haveSeeds ? o.whiteSeed : 0;
-    v->state = o.haveSeeds ? "listening (the first look after half a window)"
-                           : "learning the seeds from the air (needs two tone-shift frames)";
+    v->state = o.haveSeeds ? "listening" : "learning the seeds from the air (needs two tone-shift frames)";
     return v;
 }
+
 }  // namespace
+
+VaraDecoder::VaraDecoder() : lastTimestamp_(std::nan("")), started_(false), view_(new VaraView()), confirmed_(false), seedsReported_(false) {}
+
+VaraDecoder::~VaraDecoder() {
+    if (rx_) rx_->stop();
+}
+
+Kind VaraDecoder::kind() const { return Kind::Vara; }
 
 void VaraDecoder::setOptions(const VaraOptions& o) {
     options_ = o;
+    if (rx_) rx_->stop();
+    rx_.reset();
+    started_ = false;  // (started again, with these, by the next process())
     std::lock_guard<std::mutex> lock(mutex_);
-    ++generation_;  // the worker starts again with these
-    jobs_.clear();
     if (view_->looks == 0) view_ = firstView(options_);
+    seedsReported_ = o.haveSeeds;
 }
 
 void VaraDecoder::setTimestamp(double unixSeconds) { lastTimestamp_ = unixSeconds; }
 
 void VaraDecoder::reset() {
-    pending_.clear();
-    heard_ = 0;
-    clock0_ = std::nan("");
+    if (rx_) rx_->stop();
+    rx_.reset();
+    started_ = false;
     std::lock_guard<std::mutex> lock(mutex_);
-    ++generation_;
-    jobs_.clear();
     text_.clear();
     view_ = firstView(options_);
     confirmed_ = false;
+    seedsReported_ = options_.haveSeeds;
+}
+
+void VaraDecoder::startReceiver() {
+    rx_.reset(new modem::LiveReceiver());
+    std::string error;
+    if (!rx_->configure(liveConfig(options_, settingsFolder_), error)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text_ += "VARA: " + error + "\n";
+        rx_.reset();
+        return;
+    }
+    rx_->setHandler([this](const modem::Heard& h) { heard(h); });
+    rx_->setLookHandler([this](const modem::Look& lk) { looked(lk); });
+    rx_->start(std::isfinite(lastTimestamp_) ? lastTimestamp_ : 0);
 }
 
 void VaraDecoder::process(const float* audio, std::size_t n, double rate) {
     if (!audio || n == 0 || !(rate > 0)) return;
-    if (!std::isfinite(clock0_) && std::isfinite(lastTimestamp_)) clock0_ = lastTimestamp_ - heard_;
-    if (std::fabs(rate - kRate) < 0.5) {
-        pending_.insert(pending_.end(), audio, audio + n);
-    } else {
-        // Another rate: to 48 kHz (a block at a time; the receiver's tap is 48 kHz).
-        const Audio in(audio, audio + n);
-        const Audio y = to48k(in, static_cast<int>(rate + 0.5));
-        pending_.insert(pending_.end(), y.begin(), y.end());
+    if (!started_) {
+        started_ = true;
+        startReceiver();
     }
-    const std::size_t hop = static_cast<std::size_t>(options_.window / 2 * kRate);
-    while (pending_.size() >= hop && hop > 0) {
-        Audio piece(pending_.begin(), pending_.begin() + static_cast<long>(hop));
-        pending_.erase(pending_.begin(), pending_.begin() + static_cast<long>(hop));
+    if (rx_) rx_->push(audio, n, rate);
+}
+
+// An event, once (on the receiver's worker).
+void VaraDecoder::heard(const modem::Heard& h) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    text_ += clockText(h.wallClock) + "  " + h.event.text + "\n";
+    std::shared_ptr<VaraView> v(new VaraView(*view_));
+    v->events.push_back(h.event);
+    if (v->events.size() > VaraView::kMaxEvents) v->events.erase(v->events.begin(), v->events.end() - static_cast<long>(VaraView::kMaxEvents));
+    view_ = v;
+    const std::string& k = h.event.kind;
+    if (k == "data" || k == "callsign" || k == "control") confirmed_ = true;
+}
+
+// A look (on the receiver's worker): the state, the seeds, the spectrogram.
+void VaraDecoder::looked(const modem::Look& lk) {
+    const modem::LiveStats st = rx_ ? rx_->stats() : modem::LiveStats();
+    std::shared_ptr<VaraView> v;
+    {
         std::lock_guard<std::mutex> lock(mutex_);
-        // A worker far behind: the oldest waiting piece goes (said in the view).
-        if (jobs_.size() >= 4) jobs_.pop_front();
-        jobs_.push_back(std::make_pair(piece, heard_));
-        heard_ += static_cast<double>(hop) / kRate;
-        wake_.notify_one();
+        v.reset(new VaraView(*view_));
     }
+    ++v->looks;
+    v->heardSeconds = lk.window ? lk.start + lk.window->size() / kRate : st.heardSeconds;
+    v->behind = st.behind;
+    v->seedsKnown = st.seedsKnown;
+    v->tableSeed = st.tableSeed;
+    v->whiteSeed = st.whiteSeed;
+    v->state = st.seedsKnown ? "listening" : "learning the seeds from the air (needs two tone-shift frames)";
+    if (lk.seedHits) {
+        v->seedHits = *lk.seedHits;
+        v->seedLevel = lk.seedLevel;
+    }
+    if (lk.window) spectrogram(*lk.window, *v);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (st.seedsKnown && !seedsReported_) {
+        seedsReported_ = true;
+        confirmed_ = true;  // (only VARA's tone-shift frames give the seeds: proof enough)
+        text_ += fmt("seeds learned from the air: table state 0x%06x, whitening state 0x%06x\n", st.tableSeed, st.whiteSeed);
+    }
+    if (st.behind) v->state += "  (falling behind: narrow the bandwidths or levels)";
+    view_ = v;
 }
 
 void VaraDecoder::takeText(std::string& out) {
@@ -614,165 +662,6 @@ std::shared_ptr<const VaraView> VaraDecoder::view() const {
 bool VaraDecoder::confirmed() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return confirmed_;
-}
-
-void VaraDecoder::worker() {
-    unsigned seenGeneration = ~0u;
-    for (;;) {
-        std::pair<Audio, double> job;
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [this]() { return quit_ || !jobs_.empty(); });
-            if (quit_) return;
-            if (generation_ != seenGeneration) {
-                // New settings (or a reset): start the looks again.
-                seenGeneration = generation_;
-                workerOptions_ = options_;
-                heard48_.clear();
-                keptFrom_ = jobs_.front().second;
-                seen_.clear();
-                backlog_ = false;
-                seeds_ = workerOptions_.haveSeeds;
-                table_ = workerOptions_.tableSeed;
-                white_ = workerOptions_.whiteSeed;
-            }
-            job = jobs_.front();
-            jobs_.pop_front();
-            busy_ = true;
-        }
-        try {
-            look(job.first, job.second, false);
-        } catch (const std::exception&) {
-            // (out of memory on a long window, say): this look is lost, not the program
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        busy_ = false;
-    }
-}
-
-// One look (LiveDecoder._look and _decode): the new piece added to what is
-// kept, the seeds learned while unknown, then the window decoded and what
-// was not reported before reported.
-void VaraDecoder::look(const Audio& piece, double origin, bool final) {
-    (void)origin;
-    const VaraOptions& o = workerOptions_;
-    const std::size_t window = static_cast<std::size_t>(o.window * kRate), hop = window / 2;
-    heard48_.insert(heard48_.end(), piece.begin(), piece.end());
-    std::vector<std::string> lines;
-    std::shared_ptr<VaraView> view(new VaraView(*this->view()));
-    view->heardSeconds = keptFrom_ + static_cast<double>(heard48_.size()) / kRate;
-    if (!phrasesTried_) {
-        phrasesTried_ = true;
-        phrases_ = phrasesFor(o, [&lines](const std::string& t) { lines.push_back(t); }, settingsFolder_);
-    }
-    if (!seeds_) {
-        view->state = "learning the seeds from the air (needs two tone-shift frames)";
-        if (heard48_.size() >= 2 * hop) {
-            const std::size_t keep = std::min(heard48_.size(), 12 * hop);
-            const Audio recent(heard48_.end() - static_cast<long>(keep), heard48_.end());
-            SeedSearch search;
-            std::uint32_t t = 0, w = 0;
-            if (learnSeeds(recent, [](const std::string&) {}, t, w, &search)) {
-                seeds_ = true;
-                table_ = t;
-                white_ = w;
-                backlog_ = true;
-                std::lock_guard<std::mutex> lock(mutex_);
-                confirmed_ = true;  // (only VARA's tone-shift frames give the seeds: proof enough)
-            }
-            if (seeds_ && backlog_) {
-                lines.push_back(fmt("seeds learned from the air: table state 0x%06x, whitening state 0x%06x", t, w));
-            }
-            view->seedHits = search.hits;
-            view->seedLevel = search.level;
-        }
-        if (!seeds_) {
-            const std::size_t dropped = heard48_.size() > 12 * hop ? heard48_.size() - 12 * hop : 0;
-            keptFrom_ += static_cast<double>(dropped) / kRate;
-            heard48_.erase(heard48_.begin(), heard48_.begin() + static_cast<long>(dropped));
-        }
-    }
-    view->seedsKnown = seeds_;
-    view->tableSeed = table_;
-    view->whiteSeed = white_;
-    if (seeds_) {
-        view->state = "listening";
-        const double hold = final ? 0 : std::min(7.0, o.window / 2);
-        std::vector<Event> found;
-        // What has not been reported yet, from one stretch.
-        struct Decode {
-            static void run(VaraDecoder& self, const Audio& stretch, double start, double hold, std::vector<Event>& out) {
-                const VaraOptions& opt = self.workerOptions_;
-                const double length = static_cast<double>(stretch.size()) / kRate;
-                const std::vector<Event> ev = decodeAll(stretch, opt, self.table_, self.white_, self.phrases_.get());
-                for (std::size_t i = 0; i < ev.size(); ++i) {
-                    const Event& e = ev[i];
-                    if (e.kind == "control" && hold > 0 && e.when > length - hold) continue;  // its meaning may follow
-                    const double absolute = start + e.when;
-                    std::string sig = e.kind;
-                    if (e.kind != "control") {
-                        std::string first = e.text.substr(0, e.text.find('\n'));
-                        first = first.substr(0, first.find("  ["));
-                        sig += first.size() > 40 ? first.substr(first.size() - 40) : first;
-                    }
-                    const long mark = static_cast<long>(std::floor(absolute / 0.5 + 0.5));
-                    bool repeat = false;
-                    for (std::size_t s = 0; s < self.seen_.size() && !repeat; ++s)
-                        repeat = self.seen_[s].first == sig && std::labs(self.seen_[s].second - mark) <= 1;
-                    if (repeat) continue;
-                    self.seen_.push_back(std::make_pair(sig, mark));
-                    Event copy = e;
-                    copy.when = absolute;
-                    copy.frame.when = absolute;
-                    out.push_back(copy);
-                }
-                // Marks older than two windows can no longer repeat.
-                const long oldest = static_cast<long>(std::floor((start - 2 * opt.window) / 0.5 + 0.5));
-                std::vector<std::pair<std::string, long> > keep;
-                for (std::size_t s = 0; s < self.seen_.size(); ++s)
-                    if (self.seen_[s].second >= oldest) keep.push_back(self.seen_[s]);
-                self.seen_.swap(keep);
-            }
-        };
-        const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
-        if (heard48_.size() > window) {
-            if (backlog_) {
-                // What was kept while the seeds were sought: decoded window by window, once.
-                for (std::size_t at = 0; at + window < heard48_.size(); at += hop) {
-                    const Audio part(heard48_.begin() + static_cast<long>(at), heard48_.begin() + static_cast<long>(at + window));
-                    Decode::run(*this, part, keptFrom_ + static_cast<double>(at) / kRate, hold, found);
-                }
-                backlog_ = false;
-            }
-            keptFrom_ += static_cast<double>(heard48_.size() - window) / kRate;
-            heard48_.erase(heard48_.begin(), heard48_.end() - static_cast<long>(window));
-        }
-        Decode::run(*this, heard48_, keptFrom_, hold, found);
-        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
-        view->behind = took > o.window / 2;
-        if (view->behind)
-            lines.push_back(fmt("(this look took %.1f s for %.0f s of new audio: falling behind; narrow the bandwidths or levels)", took,
-                                o.window / 2));
-        ++view->looks;
-        std::stable_sort(found.begin(), found.end(), [](const Event& p, const Event& q) { return p.when < q.when; });
-        for (std::size_t i = 0; i < found.size(); ++i) {
-            const double clock = std::isfinite(clock0_) ? clock0_ + found[i].when : std::nan("");
-            lines.push_back(clockText(clock) + "  " + found[i].text);
-            view->events.push_back(found[i]);
-        }
-        if (view->events.size() > VaraView::kMaxEvents)
-            view->events.erase(view->events.begin(), view->events.end() - static_cast<long>(VaraView::kMaxEvents));
-        spectrogram(heard48_, *view);
-        bool proof = false;
-        for (std::size_t i = 0; i < found.size(); ++i) proof = proof || found[i].kind == "data" || found[i].kind == "callsign" || found[i].kind == "control";
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (proof) confirmed_ = true;
-    }
-    std::string text;
-    for (std::size_t i = 0; i < lines.size(); ++i) text += lines[i] + "\n";
-    std::lock_guard<std::mutex> lock(mutex_);
-    text_ += text;
-    view_ = view;
 }
 
 }  // namespace vara

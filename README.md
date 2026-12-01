@@ -105,8 +105,10 @@ radio in USB with the dial where VARA users quote it, the signal centred 1.5 kHz
 * **Phrase list.** Compressed text uses a list of 515 phrases. It is learned once, at first
   use, from the lesson recording shipped in `data/vara` (about 10 s) and kept as
   `vara-phrases.bin` in the settings folder.
-* **Live.** The last 24 s are examined every 12 s on a thread of their own; each frame is
-  reported once, control frames when what follows them is known.
+* **Live, online.** The decoder runs on `modem::LiveReceiver`, the API of
+  [VARA-Modem](https://github.com/solariun/VARA-Modem): the last 8 s are examined every
+  2 s on a thread of their own, and each frame is reported once, about 2 s after it
+  ends (control frames once what follows them is known).
 * **AUTO** recognises a flat block 500, 2300 or 2750 Hz wide with sharp edges alone on the
   noise, tunes to it and starts the decoder; VARA is confirmed when a frame is decoded or the
   seeds are learned (within 90 s, else plain USB).
