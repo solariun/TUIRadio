@@ -28,6 +28,8 @@
 #include "app/DecoderControls.h"
 #include "app/Json.h"
 #include "app/Store.h"
+#include "app/WorldMap.h"
+#include "decoders/Adsb.h"
 #include "decoders/Ax25.h"
 #include "decoders/Cw.h"
 #include "decoders/Fax.h"
@@ -40,12 +42,12 @@ namespace {
 
 int g_pass = 0, g_fail = 0;
 
-void check(bool ok, const std::string& what) {
+void check(bool ok, const std::string& what, const std::string& detail = std::string()) {
     if (ok) {
         ++g_pass;
     } else {
         ++g_fail;
-        std::printf("FAIL  %s\n", what.c_str());
+        std::printf("FAIL  %s%s%s\n", what.c_str(), detail.empty() ? "" : "  -- ", detail.c_str());
     }
 }
 
@@ -321,6 +323,56 @@ void testDecoderControls() {
     check(labelsUnique, "controls: labels and keys unique within each decoder");
 }
 
+// The built-in world map (Natural Earth 1:50m) and the reader's checks.
+void testWorldMap() {
+    std::vector<app::MapLine> lines;
+    std::string error;
+    check(app::loadWorldMap(lines, error), "world map: built in and read", error);
+    size_t points = 0, coast = 0, border = 0, water = 0;
+    bool inside = true;
+    double westernmost = 0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        points += lines[i].lat.size();
+        (lines[i].style == app::MapLine::Coast ? coast : lines[i].style == app::MapLine::Border ? border : water)++;
+        for (size_t k = 0; k < lines[i].lat.size(); ++k) {
+            inside = inside && std::fabs(lines[i].lat[k]) <= 90 && std::fabs(lines[i].lon[k]) <= 180;
+            westernmost = std::min(westernmost, lines[i].lon[k]);
+        }
+    }
+    check(lines.size() == 2287 && points == 98788 && coast == 1429 && border == 393 && water == 465,
+          "world map: 1429 coast, 393 border, 465 lake lines, 98 788 points (data/maps/README.md)",
+          std::to_string(lines.size()) + " lines " + std::to_string(points) + " points");
+    check(inside && westernmost <= -179.9, "world map: every point on the earth, from 180 W");
+    // a damaged map is refused, never read past its end
+    const unsigned char* d = app::kWorldMapFiles[0].data;
+    const size_t n = app::kWorldMapFiles[0].size;
+    bool refused = true;
+    for (size_t cut = 0; cut < 400; cut += 7) refused = refused && !app::parseWorldMap(d, cut, lines, error);
+    refused = refused && !app::parseWorldMap(d, n - 1, lines, error);
+    std::vector<unsigned char> bad(d, d + 64);
+    bad[0] = 'X';
+    refused = refused && !app::parseWorldMap(&bad[0], bad.size(), lines, error);
+    std::vector<unsigned char> huge(d, d + 12);
+    huge[9] = 0;  // coast
+    huge[10] = 0xff, huge[11] = 0xff;  // a line count far past the bytes
+    refused = refused && !app::parseWorldMap(&huge[0], huge.size(), lines, error);
+    check(refused, "world map: cut, wrong header, counts past the end: refused");
+    // the ADS-B decoder's controls parse the receiver's position
+    app::DecoderValues v;
+    v.texts["adsb_lat"] = "52.3086";
+    v.texts["adsb_lon"] = "4.7639";
+    dec::AdsbDecoder a;
+    app::applyDecoderControls(dec::Kind::Adsb, v, a);
+    double la, lo;
+    check(a.home(la, lo) && std::fabs(la - 52.3086) < 1e-9 && std::fabs(lo - 4.7639) < 1e-9, "ADS-B controls: the receiver's position");
+    dec::AdsbDecoder b;
+    v.texts["adsb_lat"] = "52.3x";
+    app::applyDecoderControls(dec::Kind::Adsb, v, b);
+    v.texts["adsb_lat"] = "123";
+    app::applyDecoderControls(dec::Kind::Adsb, v, b);
+    check(!b.home(la, lo), "ADS-B controls: a position that is not one is ignored");
+}
+
 }  // namespace
 
 int main() {
@@ -329,6 +381,7 @@ int main() {
     testBookmarks();
     testBandPlans();
     testDecoderControls();
+    testWorldMap();
     std::printf("%d checks, %d failed\n", g_pass + g_fail, g_fail);
     return g_fail ? 1 : 0;
 }

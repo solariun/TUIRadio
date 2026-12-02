@@ -14,7 +14,7 @@
 #   make                 bin/tuiradio (static on Linux; OS libraries only on macOS)
 #   make libs            only the libraries
 #   make examples        bin/example-* (small programs using one or two libraries)
-#   make tools           bin/rtl-probe, bin/hackrf-probe
+#   make tools           bin/rtl-probe, bin/hackrf-probe, bin/mapgen (the world map's maker)
 #   make screenshots     docs/img/*.png, the README's pictures (demo band, offscreen)
 #   make test            build and run every test
 #   make install         libraries + headers into $(PREFIX) (default /usr/local), VARA data in share/tuiradio
@@ -61,7 +61,11 @@ GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 # The band plans (D37), built into the program by tools/embed.cpp.
 BANDPLAN_JSON := $(sort $(wildcard bandplans/*.json))
 GEN_BANDPLANS := build/gen/BandPlanData.cpp
-APP_OBJS      := $(call obj,$(APP_SRCS)) build/gen/BandPlanData.o
+# The world map (Natural Earth 1:50m, public domain; tools/mapgen.cpp made it),
+# built into the program the same way.
+WORLDMAP      := data/maps/world-50m.bin
+GEN_WORLDMAP  := build/gen/WorldMapData.cpp
+APP_OBJS      := $(call obj,$(APP_SRCS)) build/gen/BandPlanData.o build/gen/WorldMapData.o
 APP_LIB_OBJS  := $(filter-out build/src/app/main.o,$(APP_OBJS))
 
 LIB_USB      := build/lib/libtuiradio-usb.a
@@ -110,7 +114,7 @@ bin/example-%: build/examples/%.o $(LIBS)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(SYSLIBS) -o $@
 
-tools: bin/rtl-probe bin/hackrf-probe
+tools: bin/rtl-probe bin/hackrf-probe bin/mapgen
 
 bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 	@mkdir -p bin
@@ -139,6 +143,18 @@ $(GEN_BANDPLANS): bin/embed $(BANDPLAN_JSON)
 
 build/gen/BandPlanData.o: $(GEN_BANDPLANS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(GEN_WORLDMAP): bin/embed $(WORLDMAP)
+	@mkdir -p build/gen
+	bin/embed app/WorldMap.h kWorldMapFiles $(WORLDMAP) > $@.tmp && mv $@.tmp $@
+
+build/gen/WorldMapData.o: $(GEN_WORLDMAP)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# The world map's maker (run by hand on Natural Earth's GeoJSON; data/maps/README.md).
+bin/mapgen: tools/mapgen.cpp
+	@mkdir -p bin
+	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
 
 # The file readers (JSON, band plans, bookmarks): app code, no screen.
 bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)

@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
+#include "../decoders/Adsb.h"
 #include "../decoders/Ais.h"
 #include "../decoders/Ax25.h"
 #include "../decoders/Cw.h"
@@ -177,6 +179,17 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
         case dec::Kind::Ais:
             c.push_back(onOff("ais_nmea", "NMEA in text"));
             break;
+        case dec::Kind::Adsb:
+            c.push_back(text("adsb_lat", "Receiver lat"));
+            c.push_back(text("adsb_lon", "Receiver lon"));
+            c.push_back(onOff("adsb_home", "Local from home"));
+            c.push_back(number("adsb_thr", "Threshold (dB)", 0, 20, 1, true));
+            c.push_back(onOff("adsb_fix", "Mend one bit"));
+            c.push_back(onOff("adsb_all", "Every message"));
+            c.push_back(onOff("adsb_raw", "Raw AVR lines"));
+            c.push_back(number("adsb_forget", "Forget after (s)", 0, 3600, 30, true));
+            c.push_back(number("adsb_trail", "Trail (points)", 0, 2000, 50, true));
+            break;
         default:  // RTTY (its own), ACARS, DAB, DRM: they find everything themselves
             break;
     }
@@ -270,6 +283,25 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
         case dec::Kind::Ais:
             if (dec::AisDecoder* x = dynamic_cast<dec::AisDecoder*>(&d))
                 if (get(v, "ais_nmea") > 0) x->setNmeaInText(get(v, "ais_nmea") == kOn);
+            break;
+        case dec::Kind::Adsb:
+            if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(&d)) {
+                // the receiver's position, typed as decimal degrees (north and east positive)
+                std::map<std::string, std::string>::const_iterator la = v.texts.find("adsb_lat"), lo = v.texts.find("adsb_lon");
+                if (la != v.texts.end() && lo != v.texts.end() && !la->second.empty() && !lo->second.empty()) {
+                    char* e1 = 0;
+                    char* e2 = 0;
+                    const double lat = std::strtod(la->second.c_str(), &e1), lon = std::strtod(lo->second.c_str(), &e2);
+                    if (e1 && !*e1 && e2 && !*e2) x->setHome(lat, lon);  // (setHome refuses what is not a place)
+                }
+                if (get(v, "adsb_home") > 0) x->setLocalFromHome(get(v, "adsb_home") == kOn);
+                if (get(v, "adsb_thr") > 0) x->setThresholdDb(get(v, "adsb_thr"));
+                if (get(v, "adsb_fix") > 0) x->setFixErrors(get(v, "adsb_fix") == kOn);
+                if (get(v, "adsb_all") > 0) x->setAllMessagesInText(get(v, "adsb_all") == kOn);
+                if (get(v, "adsb_raw") > 0) x->setRawInText(get(v, "adsb_raw") == kOn);
+                if (get(v, "adsb_forget") > 0) x->setForgetSeconds(get(v, "adsb_forget"));
+                if (get(v, "adsb_trail") > 0) x->setTrailLength(static_cast<std::size_t>(get(v, "adsb_trail")));
+            }
             break;
         default:
             break;
