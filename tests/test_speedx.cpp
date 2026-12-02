@@ -180,7 +180,8 @@ int main() {
             if (b[i].kind == 0 && !b[i].isShort) ++data;
             if (b[i].floor && b[i].isShort) ++floorShorts;
         }
-        check(calls >= 1 && accepts >= 1 && floorShorts >= 2, "15 dB: CALL from N0CALL and ACCEPT from N1CALL (floor short bursts)",
+        // (the CALL goes at a floor level; SpeedX answers a CALL heard well at a faster level, here an OFDM short burst)
+        check(calls >= 1 && accepts >= 1 && floorShorts >= 1, "15 dB: CALL from N0CALL (a floor short burst) and ACCEPT from N1CALL",
               std::to_string(calls) + " calls, " + std::to_string(accepts) + " accepts");
         check(data >= 2 && acks >= 2, "15 dB: data bursts and their ACKs", std::to_string(data) + " data, " + std::to_string(acks) + " ACKs");
         std::vector<std::vector<std::uint8_t> > to1, to0;

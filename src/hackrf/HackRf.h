@@ -35,7 +35,7 @@
 //
 //  How it fits in
 //  --------------
-//  Speaks the HackRF firmware's USB vendor requests as libhackrf (GPL-2.0+,
+//  Speaks the HackRF firmware's USB vendor requests as libhackrf (BSD-3-Clause,
 //  Copyright Great Scott Gadgets, Michael Ossmann, Benjamin Vernoux, Jared
 //  Boone) sends them; only the receive side is implemented (this is a
 //  receiver).  The USB layer is the one the RTL-SDR driver uses

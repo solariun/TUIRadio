@@ -9,7 +9,7 @@ system's USB (the same `src/usb` layer the RTL-SDR driver uses):
 - **macOS:** IOKit (part of the OS).
 
 It speaks the HackRF firmware's USB vendor requests as libhackrf sends them
-(GPL-2.0+); only the receive side is implemented. Like `hackrf_transfer`, it sets the
+(BSD-3-Clause); only the receive side is implemented. Like `hackrf_transfer`, it sets the
 frequency, gains, amplifier and antenna power again right after the board starts
 receiving (the firmware sets the RF path up afresh at that moment) — but never the
 sample rate or the baseband filter: sent at that moment they left a HackRF One

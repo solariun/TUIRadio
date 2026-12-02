@@ -65,7 +65,7 @@ APP_SRCS      := $(wildcard src/app/*.cpp)
 GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 # SpeedX (MIT, the submodule external/SpeedX): its physical layer, the link's
 # message formats and the streaming receiver, for the SpeedX decoder.
-SPEEDX_SRCS   := $(wildcard $(SPEEDX)/src/speedx/*.cpp) $(SPEEDX)/src/link/Engine.cpp $(SPEEDX)/src/link/Ladder.cpp \
+SPEEDX_SRCS   := $(wildcard $(SPEEDX)/src/speedx/*.cpp) $(SPEEDX)/src/link/Engine.cpp $(SPEEDX)/src/link/Ladder.cpp $(SPEEDX)/src/link/Auth.cpp \
                  $(SPEEDX)/src/link/Phy.cpp $(SPEEDX)/src/live/StreamReceiver.cpp
 
 # The band plans (D37), built into the program by tools/embed.cpp.

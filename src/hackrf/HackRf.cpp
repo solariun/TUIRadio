@@ -27,7 +27,7 @@
 //
 //  How it fits in
 //  --------------
-//  Follows libhackrf's hackrf.c (GPL-2.0+, Copyright Great Scott Gadgets,
+//  Follows libhackrf's hackrf.c (BSD-3-Clause, Copyright Great Scott Gadgets,
 //  Michael Ossmann, Benjamin Vernoux, Jared Boone): the same requests and
 //  payloads, the same baseband filter table and rounding
 //  (hackrf_compute_baseband_filter_bw), the filter set to 3/4 of the
