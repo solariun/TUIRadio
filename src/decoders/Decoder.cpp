@@ -39,6 +39,7 @@
 #include "Navtex.h"
 #include "Psk.h"
 #include "Rtty.h"
+#include "SpeedX.h"
 #include "Sstv.h"
 #include "Time.h"
 #include "Vdl2.h"
@@ -48,8 +49,8 @@ namespace dec {
 
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
-                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB"};
-const int kCount = 20;
+                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX"};
+const int kCount = 21;
 }  // namespace
 
 const char* kindName(Kind kind) {
@@ -68,6 +69,7 @@ bool parseKind(const std::string& name, Kind& kind) {
     if (up == "DAB+" || up == "DABPLUS") up = "DAB";
     if (up == "VARAHF" || up == "VARA-HF" || up == "VARA HF") up = "VARA";
     if (up == "ADS-B" || up == "MODES" || up == "MODE-S" || up == "MODE S" || up == "1090") up = "ADSB";
+    if (up == "SPEED-X" || up == "SPEED X") up = "SPEEDX";
     for (int i = 0; i < kCount; ++i) {
         if (up == kNames[i]) {
             kind = static_cast<Kind>(i);
@@ -235,6 +237,7 @@ std::unique_ptr<Decoder> makeDecoder(Kind kind) {
         case Kind::Drm: return std::unique_ptr<Decoder>(new DrmDecoder());
         case Kind::Vara: return std::unique_ptr<Decoder>(new vara::VaraDecoder());
         case Kind::Adsb: return std::unique_ptr<Decoder>(new AdsbDecoder());
+        case Kind::SpeedX: return std::unique_ptr<Decoder>(new SpeedxDecoder());
     }
     return std::unique_ptr<Decoder>();
 }

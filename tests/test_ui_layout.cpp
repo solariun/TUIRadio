@@ -736,6 +736,21 @@ int main() {
             run(ui, screen, 0.3);
             check(!screen.contains("on the map"), "decoder off: the radio's view again");
         }
+
+        // ---- SpeedX: the demo's conversation on 14.110 MHz, its datagrams in the panel
+        {
+            radio.tune(14110000);
+            ui.app().trigger("decoder.SPEEDX");
+            bool heard = false;
+            for (int i = 0; i < 50 && !heard; ++i) {
+                run(ui, screen, 1);
+                heard = screen.contains("N0TUI>N1TUI") && screen.contains("Hello from the TUIRadio demo over SpeedX");
+            }
+            check(heard, "SpeedX: the demo conversation decoded, its datagram in the decoder panel", heard ? std::string() : screen.text());
+            check(screen.contains("N0TUI-9>APRS") || !heard, "SpeedX: the APRS frame inside it read as AX.25");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+        }
     }
     radio.stop();
     std::printf("\n%d checks, %d failed\n", checks, failures);

@@ -25,6 +25,7 @@
 #include "../decoders/Hell.h"
 #include "../decoders/Navtex.h"
 #include "../decoders/Psk.h"
+#include "../decoders/SpeedX.h"
 #include "../decoders/Sstv.h"
 #include "../decoders/Time.h"
 #include "../decoders/Vdl2.h"
@@ -179,6 +180,13 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
         case dec::Kind::Ais:
             c.push_back(onOff("ais_nmea", "NMEA in text"));
             break;
+        case dec::Kind::SpeedX:
+            c.push_back(choice("speedx_profile", "Profile", {"Auto", "HF-2750", "FM voice", "FM data", "SDR-25", "SDR-50", "SDR-100"},
+                               {0, 1, 2, 3, 4, 5, 6}));
+            c.push_back(onOff("speedx_floor", "Floor levels"));
+            c.push_back(onOff("speedx_bursts", "Every burst"));
+            c.push_back(onOff("speedx_hex", "Datagrams in hex"));
+            break;
         case dec::Kind::Adsb:
             c.push_back(text("adsb_lat", "Receiver lat"));
             c.push_back(text("adsb_lon", "Receiver lon"));
@@ -283,6 +291,16 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
         case dec::Kind::Ais:
             if (dec::AisDecoder* x = dynamic_cast<dec::AisDecoder*>(&d))
                 if (get(v, "ais_nmea") > 0) x->setNmeaInText(get(v, "ais_nmea") == kOn);
+            break;
+        case dec::Kind::SpeedX:
+            if (dec::SpeedxDecoder* x = dynamic_cast<dec::SpeedxDecoder*>(&d)) {
+                static const char* const kNames[7] = {"", "hf2750", "fm-voice", "fm-data", "sdr-25", "sdr-50", "sdr-100"};
+                const int p = static_cast<int>(get(v, "speedx_profile"));
+                if (p >= 1 && p <= 6) x->setProfile(kNames[p]);
+                if (get(v, "speedx_floor") > 0) x->setFloor(get(v, "speedx_floor") == kOn);
+                if (get(v, "speedx_bursts") > 0) x->setBurstLines(get(v, "speedx_bursts") == kOn);
+                if (get(v, "speedx_hex") > 0) x->setHexDump(get(v, "speedx_hex") == kOn);
+            }
             break;
         case dec::Kind::Adsb:
             if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(&d)) {

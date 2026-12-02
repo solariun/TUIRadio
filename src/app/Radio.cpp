@@ -141,6 +141,7 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       jobsDropped_(0),
       decoderActive_(false),
       decoderIq_(false),
+      decoderBoth_(false),
       decoderOn_(false),
       decoderWanted_(false),
       decoderDirty_(false),
@@ -643,7 +644,9 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderWanted_ = on;
     decoderKind_ = kind;
     decoderSetup_ = setup;
-    decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb;
+    decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb ||
+                 kind == dec::Kind::SpeedX;
+    decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
     decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm);
     decoderActive_ = on;
@@ -1493,7 +1496,7 @@ void Radio::loopOnce() {
         if (decoderActive_) {
             DecoderJob job;
             if (decoderIq_) job.iq = iq;
-            else job.audio = receiver_->decoderAudio();
+            if (!decoderIq_ || decoderBoth_) job.audio = receiver_->decoderAudio();
             job.audioRate = audio_->rate();
             job.iqRate = rate;
             // The computer's clock at this block's first sample: when it

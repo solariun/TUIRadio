@@ -60,6 +60,8 @@
 #include "../decoders/AisEncoders.h"
 #include "../decoders/Adsb.h"
 #include "../decoders/AdsbEncoders.h"
+#include "../decoders/Ax25Encoders.h"
+#include "../decoders/SpeedX.h"
 #include "../decoders/AviationEncoders.h"
 #include "../decoders/DabEncoders.h"
 #include "../decoders/DrmEncoders.h"
@@ -802,6 +804,21 @@ void addDecoderStations(dsp::DemoSource& demo) {
             bursts.push_back(b);
         }
         demo.addWidebandBurstStation(dec::kAdsbFrequency, bursts, br, 60, -6, "ADS-B");
+    }
+    // SpeedX on 20 m (14.110 MHz, USB): a conversation made by SpeedX's own link
+    // engines (CALL, ACCEPT, data both ways with an APRS frame inside, ACKs, a
+    // broadcast, BYE), looped.
+    {
+        const std::vector<unsigned char> aprs = dec::ax25UiFrame("N0TUI-9", "APRS", std::vector<std::string>(1, "WIDE2-1"),
+                                                                 "!5218.60N/00445.60E-SpeedX demo station");
+        const std::string hello = "Hello from the TUIRadio demo over SpeedX", reply = "73 from N1TUI", cq = "CQ SPEEDX DE N0TUI";
+        std::vector<std::vector<std::uint8_t> > ab, ba;
+        ab.push_back(std::vector<std::uint8_t>(aprs.begin(), aprs.end()));
+        ab.push_back(std::vector<std::uint8_t>(hello.begin(), hello.end()));
+        ba.push_back(std::vector<std::uint8_t>(reply.begin(), reply.end()));
+        dec::SpeedxConversation c = dec::speedxConversation("N0TUI", "N1TUI", ab, ba, std::vector<std::uint8_t>(cq.begin(), cq.end()), 8, 5, false);
+        c.audio.resize(c.audio.size() + 20 * 48000, 0.0f);  // (a quiet channel between: SpeedX's receiver needs the time, spec P43)
+        demo.addAudioStation(14110000, c.audio, 48000, -30, dsp::Mode::USB, "SpeedX");
     }
     // WSPR on the 20 m dial (14.0956 MHz): the demo stations every even
     // minute, locked to the clock (the 4-minute buffer starts on an even

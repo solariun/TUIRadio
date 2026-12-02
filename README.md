@@ -47,6 +47,7 @@ again, offscreen, with no hardware).
 | **AX.25 / APRS** | packet radio at 1200 Bd (VHF, e.g. APRS 144.800 / 144.390 MHz in NFM), 300 Bd (HF) and 9600 Bd: every frame with its path, and APRS positions (also Mic-E and compressed), weather, messages, status, objects, items and telemetry in plain words; built on [AX25Toolkit](https://github.com/solariun/AX25Toolkit) |
 | **Aviation** | ACARS (AM, 131.550 / 131.725 MHz …) and VDL2 (every channel 136.6–137 MHz at once): registrations, flights, labels, message text, aircraft countries |
 | **ADS-B / Mode S** | aircraft on 1090 MHz (`--decoder adsb`): every Mode S reply and ADS-B squitter (DF0/4/5/11/16/17/18/20/21), callsigns, positions (CPR, global and from the receiver), altitudes (25 ft and Gillham), speeds, tracks, vertical rates, squawks, emergencies; a **live flight map** (the world's coastlines, borders and lakes built in, from Natural Earth) with the aircraft as arrows, their trails, range rings and a scale, pan and zoom by mouse and keys; an aircraft table; see [ADS-B](#ads-b-flight-map) |
+| **SpeedX** | Gustavo's open HF/VHF data protocol ([SpeedX](https://github.com/solariun/SpeedX), MIT; `--decoder speedx`), heard as a third station: every burst's header (source and destination stations, level, SNR, frequency offset), its codewords, the short bursts (ACKs, CALL / ACCEPT / RESET / BYE with callsigns), and the datagrams the link carries rebuilt from its slots (with IR-HARQ increments), AX.25 frames among them read as AX.25 / APRS; every profile: HF-2750 (USB, floor levels too), FM voice and FM data (an FM radio's audio), SDR-25/50/100 (the stick's IQ); see [SpeedX](#speedx) |
 | **Ships** | AIS on both channels at once (dial 162.000 MHz): positions, names, call signs, destinations, ETAs, sizes; `!AIVDM` sentences |
 | **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band |
 | **DAB / DAB+** | digital radio in Band III, at any sample rate from 1.8 to 20 MS/s (an RTL-SDR's 2.048 or 2.4, a HackRF's 2 to 20; checked live at 2, 8, 10 and 20 MS/s): the ensemble, its stations (choose with **j / k** or a click), the sound (DAB+ HE-AAC and classic DAB MP2), the now-playing text, slideshow pictures and station logos; ← / → step the channels (5A … 13F) |
@@ -85,7 +86,7 @@ Try them with no hardware: `bin/tuiradio --demo -f 7.355M --decoder rtty` (also
 7.312M RTTY, 7.275M CW, 14.071M PSK31, 7.0425M PSK63, 518k NAVTEX, 8414.5k DSC,
 14.0635M Hell, 7.880M fax, 14.230M SSTV, 7.850M CHU and 10M WWV time signals,
 144.800M APRS, 131.55M ACARS, 136.8M VDL2, 162M AIS, 14.074M FT8, 14.080M FT4,
-14.0956M WSPR, 223.936M DAB (channel 12A: "TUIRadio DAB" with a DAB+ and a classic
+14.0956M WSPR, 14.110M SpeedX, 223.936M DAB (channel 12A: "TUIRadio DAB" with a DAB+ and a classic
 station), 11.7M DRM ("TUIRadio" with sound, text, a picture and Journaline) and
 11.75M DRM xHE ("TUIRadio X"), 7.105M VARA HF (a real recording of three stations'
 beacons), 1090M ADS-B (six aircraft around Schiphol on the flight map, one squawking
@@ -203,6 +204,48 @@ frame within 10 s are needed). It is taken from *Settings > Decoder > Receiver l
 `feedAvr()` also reads dump1090's raw lines). How it works — the demodulator, CPR, Gillham
 altitudes, the map's format — is in [docs/ADS-B.md](docs/ADS-B.md).
 
+### SpeedX
+
+[SpeedX](https://github.com/solariun/SpeedX) is an open data protocol and modem for HF and
+VHF (OFDM levels 2–14 from BPSK 1/4 to 256QAM 7/8, floor levels F0–F4 down to −15 dB,
+LDPC with incremental redundancy, a link layer that carries datagrams — AX.25 frames from
+a KISS client — between many stations on one channel). TUIRadio listens to it as a third
+station would: `--decoder speedx` or *Decoder ▾ > SPEEDX*. SpeedX's own receiver code is
+used as it is (the submodule `external/SpeedX`).
+
+| Profile | What to receive | The radio |
+|---|---|---|
+| **HF-2750** (default below 30 MHz) | an SSB transceiver's SpeedX: 54 carriers 200–2900 Hz, OFDM and floor bursts | USB 3 kHz, the dial on the station's dial frequency |
+| **FM voice** (default above 30 MHz) | through an FM radio's microphone: 450–2850 Hz | NFM 12.5 kHz on the channel |
+| **FM data** | through a 9600 data port: 300–5800 Hz | NFM on the channel (wider audio helps) |
+| **SDR-25 / SDR-50 / SDR-100** | a HackRF running SpeedX with no transceiver: complex baseband 2–27, 3–53 or 5–105 kHz above its frequency | any mode: the decoder takes the stick's IQ; the dial on the station's frequency |
+
+The decoder panel prints a line per burst — the time, `SOURCE>DESTINATION`, its kind (data,
+ACK, broadcast, control; short bursts marked), the level (`L7 16QAM 1/2`, `F2 BPSK 1/16`),
+the SNR and frequency offset SpeedX measured, and what it carried — and under it each
+datagram rebuilt (`datagram 300 bytes N0CALL>N1CALL: …`; an AX.25 frame as its monitor line
+and APRS meaning). Stations are named by the callsign their CALL or ACCEPT gave, else by
+their 12-bit hash (`#A3F`).
+
+* **Datagrams** are rebuilt from the start of a session: hear the CALL / ACCEPT (or a
+  stream's slot 0). Data heard in the middle of a session shows its codewords and slots,
+  but its datagrams cannot be cut out of the stream without its beginning.
+* **Increments** (IR-HARQ): a codeword that failed is kept, as SpeedX's own receiver keeps
+  it, and completed by the increments that follow it.
+
+**Settings > Decoder** (while SpeedX runs): **Profile** (Auto: by frequency, or any of the
+six), **Floor levels** (HF-2750: look for F0–F4 bursts too; default on), **Every burst**
+(off: only datagrams and control messages), **Datagrams in hex**.
+
+* **Try it:** `bin/tuiradio --demo -f 14.110M --decoder speedx` — two demo stations, N0TUI
+  and N1TUI, open a session, exchange an APRS position, a text and a reply, broadcast a CQ
+  and say goodbye, every 33 seconds.
+* **Its own pace.** SpeedX's receiver can spend seconds on one burst (a floor burst's
+  search below the noise), so it runs on a thread of its own with up to 30 s of sound
+  queued; on a busy channel the lines come late, and the decoder's status says how far
+  behind it is (`12 s behind`). With *Floor levels* off it keeps up easily, but floor
+  bursts (SpeedX's CALLs at weak signals) are then not heard.
+
 ### Files
 
 | File | Contents |
@@ -221,12 +264,14 @@ altitudes, the map's format — is in [docs/ADS-B.md](docs/ADS-B.md).
 ## Build
 
 ```bash
-git clone --recursive https://github.com/solariun/TUIRadio.git
+git clone https://github.com/solariun/TUIRadio.git
 cd TUIRadio
+git submodule update --init   # Graphicx and SpeedX (SpeedX's own submodules are not needed)
 make
 ```
 
-Only a C++11 compiler and `make` are needed: no libraries.
+Only a C++11 compiler and `make` are needed: no libraries. (`git clone --recursive` works
+too; it also fetches SpeedX's own submodules, which TUIRadio does not use.)
 
 - **Linux:** the binary is **fully static** (`-static`): copy `bin/tuiradio` to any
   Linux of the same CPU architecture. USB uses the kernel's usbfs and sound the
@@ -301,7 +346,7 @@ place of the spectrum in narrow windows):
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
 | **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone. *Line* and *ASCII line* leave the background as it is), hide the DC spike |
-| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
+| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. **SpeedX:** profile, floor levels, every burst, hex ([SpeedX](#speedx)). **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
 | **VARA** | levels, bandwidths, seeds (*Forget seeds*), OFDM receiver, control frames, window, threads, raw bytes, brief, phrase list (*Learn phrases again*), lessons, *Decode a recording…*, save folder (see [VARA HF](#vara-hf)) |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
@@ -364,7 +409,7 @@ second and only changed cells are sent (about 0.5 MB/s at 160x46 in truecolor).
 
 ## Reusable libraries
 
-The program is eight static libraries plus its interface; each library works on its
+The program is eight static libraries (and SpeedX's, from its submodule) plus its interface; each library works on its
 own (no dependency on the program, the terminal or each other, except that the
 decoders use the DSP library's FFT and the codecs, and both drivers use the USB layer). `make libs` builds them, `make install
 PREFIX=…` installs them with their headers, and each directory has a README:
@@ -379,6 +424,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
 | [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
 | [`libtuiradio-sdrconnect`](src/sdrconnect/README.md) | an SDRconnect client (WebSocket, own code) for SDRplay receivers |
+| `libspeedx` | [SpeedX](https://github.com/solariun/SpeedX)'s physical layer, link-layer formats and streaming receiver (MIT), built from `external/SpeedX` |
 
 `make examples` builds two small programs that use them: `example-fm-radio` (an FM
 radio with RDS in ~100 lines: driver + DSP + audio) and `example-decode` (decode a
@@ -394,7 +440,7 @@ src/rtlsdr/   the RTL-SDR driver: Rtl2832u (demodulator chip), Tuner (the tuner 
 src/dsp/      signal processing: FFT, filters, demodulators, RDS, spectrum, demo band; AudioFilters,
               VoiceCleaner (RNNoise), AutoMode, SignalMonitor, Propagation, SpectrumTools
 src/decoders/ decoders: Cw, Rtty, Psk, Navtex (+DSC), Hell, Fax, Sstv, Time (+Clock), Ax25 (+APRS;
-              ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Adsb, Ft8/Ftx, Wspr, Dab, Drm,
+              ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Adsb, SpeedX, Ft8/Ftx, Wspr, Dab, Drm,
               vara/ (VARA HF: VaraCore, VaraFsk, VaraPsk, VaraOfdm, VaraControl, VaraPayload,
               VaraPhrases, Vara); encoders for tests and the demo
 src/codecs/   AAC (FAAD2 port) and MP2 (pl_mpeg port)
@@ -406,7 +452,7 @@ src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), 
 tools/        rtl-probe, hackrf-probe, screenshots, embed, mapgen (the world map from Natural Earth)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
-              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara,
+              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara, test_speedx,
               test_ui_layout (the whole screen, offscreen)
 data/vara/    VARA recordings: lessons.flac (the phrase list), sample.flac (the demo's beacons)
 data/maps/    world-50m.bin: the world map (Natural Earth 1:50m coastlines, borders, lakes)
@@ -414,6 +460,7 @@ docs/         VARA-HF.md (the VARA HF protocol, as far as it is known), ADS-B.md
               and the map), img/ (the README's pictures)
 external/Graphicx   the terminal graphics and widget library (git submodule): every widget, layout,
               menu, dialog and picture export TUIRadio shows
+external/SpeedX     the SpeedX protocol (git submodule, MIT): its modem and link, used by the SpeedX decoder
 spec.md       the specification: requirements, design, decisions, evidence, open problems
 CONTRIBUTING.md     how to change TUIRadio
 ```
@@ -460,4 +507,5 @@ port of [vara-by-ear](https://github.com/whatthebaud/vara-by-ear) by whatthebaud
 recordings are also used (`data/vara/lessons.flac`, `data/vara/sample.flac`); their notices are in
 `licenses/`. The ADS-B decoder follows "The 1090 MHz Riddle" by Junzi Sun (its worked
 examples are the tests' vectors). The world map is made with [Natural Earth](https://www.naturalearthdata.com)
-(public domain). Graphicx is MIT.
+(public domain). The SpeedX decoder links [SpeedX](https://github.com/solariun/SpeedX) by Gustavo
+Campos (MIT, `external/SpeedX`). Graphicx is MIT.

@@ -50,6 +50,9 @@
 //    AIS     IQ: both channels, 161.975 and 162.025 MHz (processIq)
 //    ADSB    IQ: 1090 MHz Mode S / ADS-B, 2 MS/s or more, the stick centred
 //            on 1090 MHz (processIq; Adsb.h)
+//    SPEEDX  the SpeedX data protocol: USB audio (HF-2750, the dial on the
+//            station's dial), NFM audio (fm-voice, fm-data), or for the SDR
+//            profiles the IQ with the dial on the station (SpeedX.h)
 //    FT8/FT4 USB audio 200-3000 Hz, dial on the listed FT8/FT4 frequency
 //    WSPR    USB audio 1400-1600 Hz, dial on the listed WSPR dial frequency
 //    DAB     IQ at exactly 2.048 MS/s, the stick on the channel's centre (Dab.h)
@@ -77,7 +80,7 @@
 
 namespace dec {
 
-enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb };
+enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX };
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
 

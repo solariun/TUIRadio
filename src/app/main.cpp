@@ -149,6 +149,7 @@ int headless(app::Radio& radio, const app::Options& o) {
                         snap.overload ? "  OVERLOAD" : "");
             if (!std::isnan(snap.carrierHz))
                 std::printf("  carrier %+.1f Hz (%+.2f ppm)", snap.carrierHz, -snap.carrierHz / radio.settings().frequency * 1e6);
+            if (snap.decoderBlocksDropped) std::printf("  decoder behind %u", snap.decoderBlocksDropped);
             if (snap.decoderOn)
                 std::printf("  %s %s%s", snap.decoder.mode.empty() ? dec::kindName(snap.decoderKind) : snap.decoder.mode.c_str(),
                             snap.decoder.locked ? "locked" : "searching", snap.decoder.info.empty() ? "" : (" " + snap.decoder.info).c_str());

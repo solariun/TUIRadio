@@ -360,6 +360,7 @@ private:
     unsigned jobsDropped_;
     std::atomic<bool> decoderActive_;      // the DSP thread queues jobs only when on
     std::atomic<bool> decoderIq_;          // ... with IQ instead of audio
+    std::atomic<bool> decoderBoth_;        // ... with IQ and audio (SpeedX: its profile picks one)
     dec::Status decStatus_;                // guarded by mutex_
     bool decoderOn_;                       // guarded by mutex_
     std::unique_ptr<dec::Decoder> decoder_;  // decoder thread only

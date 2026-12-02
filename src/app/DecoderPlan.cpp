@@ -14,6 +14,7 @@
 
 #include "../decoders/Ax25.h"
 #include "../decoders/Time.h"
+#include "../decoders/SpeedX.h"
 #include "../decoders/vara/Vara.h"
 
 namespace app {
@@ -82,6 +83,23 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
             p.bandwidth = 0;
             p.centerOnDial = true;
             break;
+        case dec::Kind::SpeedX: {
+            // HF: USB, the dial as SpeedX stations give it (the band 200-2900 Hz above);
+            // VHF / UHF: an FM radio's audio (fm-voice), NFM.  The profile can be set by hand
+            // (Settings > Decoder), the SDR ones taking the IQ with the dial on the station.
+            const bool vhf = hz > 30e6;
+            if (vhf) {
+                p.mode = dsp::Mode::NFM;
+                p.bandwidth = 12500;
+            } else {
+                p.bandwidth = 3000;
+            }
+            const std::string profile = vhf ? "fm-voice" : "hf2750";
+            p.setup = [profile](dec::Decoder& d) {
+                if (dec::SpeedxDecoder* x = dynamic_cast<dec::SpeedxDecoder*>(&d)) x->setProfile(profile);
+            };
+            break;
+        }
         case dec::Kind::Vara:
             // USB, the dial as VARA users give it (the signal centred 1500 Hz
             // above), wide enough for the 2750 Hz levels.
