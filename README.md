@@ -29,6 +29,10 @@ again, offscreen, with no hardware).
 
 **VARA HF:** the timeline of frames (data, callsign, control, tuning tone), what each carried, the selected frame's tones (or its constellation), and the last look's spectrogram.
 
+![The ADS-B flight map: aircraft around the receiver with their trails, the aircraft table and the events](docs/img/adsb.png)
+
+**ADS-B:** aircraft on 1090 MHz placed live on the built-in world map (arrows by track, colour by altitude, trails, range rings round the receiver), the aircraft table and the events; here the demo band's six aircraft around Schiphol.
+
 ## What it does
 
 | | |
@@ -42,6 +46,7 @@ again, offscreen, with no hardware).
 | **Time and clock** | CHU, WWV/WWVH and RWM: the time and the computer clock's error (±2.5 ms); **T** (or *Set clock*) corrects the clock shown in the header (marked •), kept with its learned drift in `clock.txt` |
 | **AX.25 / APRS** | packet radio at 1200 Bd (VHF, e.g. APRS 144.800 / 144.390 MHz in NFM), 300 Bd (HF) and 9600 Bd: every frame with its path, and APRS positions (also Mic-E and compressed), weather, messages, status, objects, items and telemetry in plain words; built on [AX25Toolkit](https://github.com/solariun/AX25Toolkit) |
 | **Aviation** | ACARS (AM, 131.550 / 131.725 MHz …) and VDL2 (every channel 136.6–137 MHz at once): registrations, flights, labels, message text, aircraft countries |
+| **ADS-B / Mode S** | aircraft on 1090 MHz (`--decoder adsb`): every Mode S reply and ADS-B squitter (DF0/4/5/11/16/17/18/20/21), callsigns, positions (CPR, global and from the receiver), altitudes (25 ft and Gillham), speeds, tracks, vertical rates, squawks, emergencies; a **live flight map** (the world's coastlines, borders and lakes built in, from Natural Earth) with the aircraft as arrows, their trails, range rings and a scale, pan and zoom by mouse and keys; an aircraft table; see [ADS-B](#ads-b-flight-map) |
 | **Ships** | AIS on both channels at once (dial 162.000 MHz): positions, names, call signs, destinations, ETAs, sizes; `!AIVDM` sentences |
 | **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band |
 | **DAB / DAB+** | digital radio in Band III, at any sample rate from 1.8 to 20 MS/s (an RTL-SDR's 2.048 or 2.4, a HackRF's 2 to 20; checked live at 2, 8, 10 and 20 MS/s): the ensemble, its stations (choose with **j / k** or a click), the sound (DAB+ HE-AAC and classic DAB MP2), the now-playing text, slideshow pictures and station logos; ← / → step the channels (5A … 13F) |
@@ -83,7 +88,8 @@ Try them with no hardware: `bin/tuiradio --demo -f 7.355M --decoder rtty` (also
 14.0956M WSPR, 223.936M DAB (channel 12A: "TUIRadio DAB" with a DAB+ and a classic
 station), 11.7M DRM ("TUIRadio" with sound, text, a picture and Journaline) and
 11.75M DRM xHE ("TUIRadio X"), 7.105M VARA HF (a real recording of three stations'
-beacons)). Or tune anywhere and press **A**.
+beacons), 1090M ADS-B (six aircraft around Schiphol on the flight map, one squawking
+7700)). Or tune anywhere and press **A**.
 
 Decoders run on a thread of their own, so a heavy decode (an FT8 or WSPR slot,
 up to about a second of work) never interrupts the sound or the display.
@@ -141,6 +147,62 @@ Every option is on the command line, in `settings.ini` and in the Settings panel
 | `--vara-save FOLDER` | Save to | write each connected transmission's data, the files sent in it and the broadcasts |
 | `--vara-decode FILE` | *Decode a recording…* | decode a recording and print it |
 
+### ADS-B flight map
+
+ADS-B is how aircraft say who and where they are: every second or so each one sends its
+callsign, position, altitude and speed on 1090 MHz, and answers the radar with Mode S
+replies. `--decoder adsb` (or *Decoder ▾ > ADSB*) tunes nothing for you: type **1090M**
+(or run `bin/tuiradio -f 1090M --decoder adsb`). The decoder centres the stick exactly on
+1090 MHz and, when the rate is lower, sets **2.4 MS/s** on an RTL-SDR or **4 MS/s** on a
+HackRF; any rate from 2 MS/s works (2 and 2.048 MS/s need a stronger signal: two samples a
+bit are ambiguous half a sample off). Use an antenna for 1090 MHz (a 6.9 cm whip over a
+ground plane does) and the most RF gain that does not light the overload lamp.
+
+The spectrum and waterfall give way to the **flight map** (**P** or *Decoder ▾ > ADS-B
+flight map* switches between it and the usual screen; the events then go to the decoder
+panel):
+
+* **The map**: coastlines, land borders and lakes of the whole world (Natural Earth 1:50m,
+  public domain, built into the program: nothing is downloaded), with each aircraft as an
+  arrow pointing along its track, its callsign and altitude (flight level above 18,000 ft)
+  and speed beside it, coloured by altitude (blue low to red high, grey on the ground, red
+  and bold in an emergency), and its trail. Range rings every round distance around the
+  receiver (**+**) and a scale bar at the bottom left.
+  **Mouse:** the wheel zooms where the pointer is, a drag pans, a click on an aircraft
+  selects it (its row too). **Keys** (after a click on the map): arrows pan, **+** / **-**
+  zoom, **Home** goes back to the receiver.
+* **The table**: Flight (callsign), ICAO address, squawk, altitude (ft), speed (kt), track,
+  vertical rate (ft/min), distance (km), seconds since last heard, messages; click a column's
+  title to sort, a row to select the aircraft and centre the map on it.
+* **The events**: a line when an aircraft is first heard, gives its callsign or category,
+  its first position (with distance and bearing), changes squawk, or declares an emergency
+  (7500, 7600, 7700, or the emergency status message).
+* **The title** sums up: aircraft, how many are on the map, messages a second, the
+  receiver's position.
+
+**The receiver's position** gives distances, bearings and range rings, and lets one
+position frame place an aircraft at once (CPR local decoding; otherwise an even and an odd
+frame within 10 s are needed). It is taken from *Settings > Decoder > Receiver lat / lon*
+(decimal degrees, north and east positive) or, when those are empty, from your locator
+(*Setup* or `--locator`: the middle of its square).
+
+**Settings > Decoder** (while ADS-B runs; all saved, Auto = the default):
+
+| Setting | What it does |
+|---|---|
+| Receiver lat, Receiver lon | where the antenna is (decimal degrees) |
+| Local from home | decode a single position frame from the receiver's position (default on; valid within 180 NM) |
+| Threshold (dB) | how far the preamble's pulses must stand above the noise (default 6; lower finds weaker aircraft and wastes more time on noise) |
+| Mend one bit | repair one wrong bit in DF17/18 frames by their CRC (default on) |
+| Every message | one line per message in the events instead of only the events |
+| Raw AVR lines | each message also as dump1090's raw line (`*8D4840D6202CC371C32CE0576098;`) |
+| Forget after (s) | an aircraft not heard for this long leaves the table and map (default 300) |
+| Trail (points) | positions kept per aircraft (default 400, one a second at most) |
+
+`--headless` prints the events. The library alone: `dec::AdsbDecoder` (`src/decoders/Adsb.h`;
+`feedAvr()` also reads dump1090's raw lines). How it works — the demodulator, CPR, Gillham
+altitudes, the map's format — is in [docs/ADS-B.md](docs/ADS-B.md).
+
 ### Files
 
 | File | Contents |
@@ -151,6 +213,7 @@ Every option is on the command line, in `settings.ini` and in the Settings panel
 | `tuiradio-FAX-…png`, `tuiradio-SSTV-…png`, `tuiradio-DAB-…png`, `tuiradio-…wav` | pictures and recordings, in the directory tuiradio was started from |
 | `tuiradio-…cu8`, `tuiradio-snapshot-…png`, `tuiradio-monitor-…csv` | saved IQ (*Save IQ*), screen pictures (*Snapshot*), the Signal Monitor's log |
 | `~/.config/tuiradio/vara-phrases.bin` | VARA's text-compression phrase list, learned at first use from `data/vara/lessons.flac` |
+| `data/maps/world-50m.bin` | the world map the ADS-B screen draws (Natural Earth, public domain), built into the program; `tools/mapgen.cpp` makes it ([data/maps/README.md](data/maps/README.md)) |
 | `data/vara/` (installed: `share/tuiradio/vara/`) | the VARA recordings: the lessons the phrase list is learned from, and the demo band's beacons (`TUIRADIO_DATA=dir` points elsewhere) |
 
 `$XDG_CONFIG_HOME` moves them, and `TUIRADIO_CONFIG=dir` overrides the directory.
@@ -238,7 +301,7 @@ place of the spectrum in narrow windows):
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
 | **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone. *Line* and *ASCII line* leave the background as it is), hide the DC spike |
-| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
+| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
 | **VARA** | levels, bandwidths, seeds (*Forget seeds*), OFDM receiver, control frames, window, threads, raw bytes, brief, phrase list (*Learn phrases again*), lessons, *Decode a recording…*, save folder (see [VARA HF](#vara-hf)) |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
@@ -275,6 +338,7 @@ with its key.
 | v | the audio panel (the sound's spectrum, waveform and L/R levels) | *View ▾* |
 | R | record the sound to `tuiradio-DATE-TIME.wav` | *Record* |
 | d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
+| P | ADS-B: the flight map / the usual screen | *Decoder ▾ > ADS-B flight map*; on the map: wheel, drag, click; arrows, + / -, Home |
 | M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
 | l | label this frequency on the spectrum (empty text removes it) | *Label* |
 | L | log what you hear (with your notes) | *Log* |
@@ -311,7 +375,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver: R820T/R820T2/R828D and E4000 tuners behind one tuner interface |
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
-| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, FT8, FT4, WSPR, DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
 | [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
 | [`libtuiradio-sdrconnect`](src/sdrconnect/README.md) | an SDRconnect client (WebSocket, own code) for SDRplay receivers |
@@ -330,7 +394,7 @@ src/rtlsdr/   the RTL-SDR driver: Rtl2832u (demodulator chip), Tuner (the tuner 
 src/dsp/      signal processing: FFT, filters, demodulators, RDS, spectrum, demo band; AudioFilters,
               VoiceCleaner (RNNoise), AutoMode, SignalMonitor, Propagation, SpectrumTools
 src/decoders/ decoders: Cw, Rtty, Psk, Navtex (+DSC), Hell, Fax, Sstv, Time (+Clock), Ax25 (+APRS;
-              ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Ft8/Ftx, Wspr, Dab, Drm,
+              ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Adsb, Ft8/Ftx, Wspr, Dab, Drm,
               vara/ (VARA HF: VaraCore, VaraFsk, VaraPsk, VaraOfdm, VaraControl, VaraPayload,
               VaraPhrases, Vara); encoders for tests and the demo
 src/codecs/   AAC (FAAD2 port) and MP2 (pl_mpeg port)
@@ -338,14 +402,16 @@ src/sdrconnect/  WebSocket and the SDRconnect client
 src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe); AudioFile (WAV, FLAC)
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
-              labels, log), Bands, Options, main
-tools/        rtl-probe
+              labels, log), Bands, Options, WorldMap (the built-in map), main
+tools/        rtl-probe, hackrf-probe, screenshots, embed, mapgen (the world map from Natural Earth)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
-              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,ftx,wspr,dab,drm}, test_vara,
+              test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara,
               test_ui_layout (the whole screen, offscreen)
 data/vara/    VARA recordings: lessons.flac (the phrase list), sample.flac (the demo's beacons)
-docs/         VARA-HF.md (the VARA HF protocol, as far as it is known), img/ (the README's pictures)
+data/maps/    world-50m.bin: the world map (Natural Earth 1:50m coastlines, borders, lakes)
+docs/         VARA-HF.md (the VARA HF protocol, as far as it is known), ADS-B.md (the 1090 MHz receiver
+              and the map), img/ (the README's pictures)
 external/Graphicx   the terminal graphics and widget library (git submodule): every widget, layout,
               menu, dialog and picture export TUIRadio shows
 spec.md       the specification: requirements, design, decisions, evidence, open problems
@@ -392,4 +458,6 @@ which follow librtlsdr (GPL-2.0-or-later). The AAC decoder ports
 [Dream](https://sourceforge.net/projects/drm/) (GPL-2.0-or-later), the VARA HF decoder is a C++11
 port of [vara-by-ear](https://github.com/whatthebaud/vara-by-ear) by whatthebaud (MIT), whose
 recordings are also used (`data/vara/lessons.flac`, `data/vara/sample.flac`); their notices are in
-`licenses/`. Graphicx is MIT.
+`licenses/`. The ADS-B decoder follows "The 1090 MHz Riddle" by Junzi Sun (its worked
+examples are the tests' vectors). The world map is made with [Natural Earth](https://www.naturalearthdata.com)
+(public domain). Graphicx is MIT.

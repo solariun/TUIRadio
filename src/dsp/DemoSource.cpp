@@ -474,6 +474,44 @@ struct EnvelopeStation : Station {
     }
 };
 
+// Wide bursts at the full rate (ADS-B pulses): each burst's samples
+// interpolated to the source's rate, on the carrier `offset` Hz from the
+// centre, looped every `loop` seconds.  TUIRadio: added for the ADS-B demo.
+struct WidebandBurstStation : Station {
+    std::vector<DemoSource::Burst> bursts;
+    double fs, offset, rate, loop;
+    float amp;
+    long long sample;  // samples produced so far
+    WidebandBurstStation(double sampleRate, double off, float a, const std::vector<DemoSource::Burst>& b, double burstRate, double loopSeconds)
+        : bursts(b), fs(sampleRate), offset(off), rate(burstRate), loop(loopSeconds > 0 ? loopSeconds : 1), amp(a), sample(0) {}
+    void add(float* re, float* im, std::size_t n) {
+        const double t0 = std::fmod(sample / fs, loop), d = n / fs;
+        for (std::size_t k = 0; k < bursts.size(); ++k) {
+            const DemoSource::Burst& b = bursts[k];
+            if (b.iq.size() < 2) continue;
+            const double len = b.iq.size() / rate;
+            for (int wrap = 0; wrap < 2; ++wrap) {
+                const double start = b.at + wrap * loop - t0;  // seconds into this block
+                if (start + len < 0 || start > d) continue;
+                const long i0 = std::max(0L, static_cast<long>(std::ceil(start * fs)));
+                const long i1 = std::min(static_cast<long>(n) - 1, static_cast<long>(std::floor((start + len) * fs)));
+                for (long i = i0; i <= i1; ++i) {
+                    const double pos = (i / fs - start) * rate;
+                    const std::size_t j = static_cast<std::size_t>(pos);
+                    if (pos < 0 || j + 1 >= b.iq.size()) continue;
+                    const float f = static_cast<float>(pos - j);
+                    const Complex v = (b.iq[j] * (1.0f - f) + b.iq[j + 1] * f) * amp;
+                    const double ph = 2 * 3.14159265358979323846 * offset * static_cast<double>(sample + i) / fs;
+                    const float c = static_cast<float>(std::cos(ph)), s = static_cast<float>(std::sin(ph));
+                    re[i] += v.real() * c - v.imag() * s;
+                    im[i] += v.real() * s + v.imag() * c;
+                }
+            }
+        }
+        sample += static_cast<long long>(n);
+    }
+};
+
 // Unix time of a civil date (UTC), for the RDS clock's fixed epoch.
 double unixTime(int y, int m, int d, int hh, int mm) {
     // days_from_civil (H. Hinnant)
@@ -507,6 +545,8 @@ struct DemoSource::Impl {
         double wallStart;  // 0, or the Unix time of audio[0] (clock-locked)
         std::vector<DemoSource::Burst> bursts;  // burst stations (audioRate = burst rate)
         double loop;
+        bool wideband;  // the bursts at the full rate (WidebandBurstStation)
+        Extra() : hz(0), audioRate(0), levelDb(0), mode(Mode::USB), wallStart(0), loop(0), wideband(false) {}
     };
     std::vector<Extra> extras;  // added with addAudioStation(); placed by build()
 
@@ -616,7 +656,9 @@ struct DemoSource::Impl {
             if (x.wallStart > 0)
                 startPos = (std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count() - x.wallStart) *
                            x.audioRate;
-            if (!x.bursts.empty())
+            if (!x.bursts.empty() && x.wideband)
+                gens.push_back(new WidebandBurstStation(fs, x.hz - center, dbToLin(x.levelDb), x.bursts, x.audioRate, x.loop));
+            else if (!x.bursts.empty())
                 gens.push_back(new EnvelopeStation(fs, x.hz - center, dbToLin(x.levelDb), dAud,
                                                    new BurstEnvelope(x.bursts, x.audioRate, x.loop, fs / dAud)));
             else if (x.mode == Mode::AM)  // the buffer is the envelope
@@ -681,6 +723,20 @@ void DemoSource::addBurstStation(double hz, const std::vector<Burst>& bursts, do
     x.wallStart = 0;
     x.bursts = bursts;
     x.loop = loopSeconds;
+    impl_->extras.push_back(x);
+    impl_->build();
+}
+
+void DemoSource::addWidebandBurstStation(double hz, const std::vector<Burst>& bursts, double burstRate, double loopSeconds,
+                                         double levelDb, const std::string& name) {
+    Impl::Extra x;
+    x.hz = hz;
+    x.audioRate = burstRate;
+    x.levelDb = levelDb;
+    x.name = name;
+    x.bursts = bursts;
+    x.loop = loopSeconds;
+    x.wideband = true;
     impl_->extras.push_back(x);
     impl_->build();
 }

@@ -245,6 +245,12 @@ public:
     };
     void addBurstStation(double hz, const std::vector<Burst>& bursts, double burstRate, double loopSeconds, double levelDb,
                          const std::string& name);
+    // The same for wide, short bursts (ADS-B's 1 us pulses, ~2 MHz wide):
+    // added at the source's full rate (linear interpolation of the bursts'
+    // samples), not through the 48 kHz envelope the other stations use.
+    // levelDb: the bursts' peak, dBFS.
+    void addWidebandBurstStation(double hz, const std::vector<Burst>& bursts, double burstRate, double loopSeconds, double levelDb,
+                                 const std::string& name);
 
     // Next `n` samples (with noise), as unsigned 8-bit IQ like a stick, so
     // the whole chain is exercised.

@@ -51,6 +51,7 @@
 #include <graphicx/testing.h>
 
 #include "app/Bookmarks.h"
+#include "decoders/Decoder.h"
 #include "app/Options.h"
 #include "app/Radio.h"
 #include "app/Source.h"
@@ -691,6 +692,50 @@ int main() {
         check(confirmed && snap.decoderOn && snap.decoderKind == dec::Kind::Vara, "AUTO: the VARA decoder confirmed it (seeds or a frame)");
         ui.app().trigger("decoder.off");
         run(ui, screen, 0.3);
+
+        // ---- ADS-B: the demo's six aircraft on the flight map, in the table
+        {
+            radio.tune(1090000000);
+            ui.app().trigger("decoder.ADSB");
+            run(ui, screen, 1);
+            app::Snapshot sn;
+            radio.snapshot(sn);
+            check(sn.decoderOn && sn.decoderKind == dec::Kind::Adsb && std::fabs(sn.centerHz - 1090e6) < 1,
+                  "ADS-B: the decoder on, the stick centred on 1090 MHz (the demo keeps its 2.048 MS/s)", std::to_string(sn.centerHz));
+            bool all = false;
+            for (int i = 0; i < 25 && !all; ++i) {
+                run(ui, screen, 1);
+                all = screen.contains("KLM1023") && screen.contains("DLH4XY") && screen.contains("BAW432") && screen.contains("6 on the map");
+            }
+            check(all, "ADS-B: the flight map and table show the demo's six aircraft", all ? std::string() : screen.text());
+            check(screen.contains("ADS-B 1090 MHz") && screen.contains("Flight") && screen.contains("Sqk") && screen.contains("events"),
+                  "ADS-B: the panel's title, the table's columns, the events");
+            bool arrows = false, coast = 0;
+            int dots = 0;
+            for (int y = 0; y < screen.rows(); ++y)
+                for (int x = 0; x < screen.columns(); ++x) {
+                    const std::uint32_t c = screen.at(x, y).ch;
+                    arrows = arrows || (c >= 0x2190 && c <= 0x2199);
+                    dots += c > 0x2800 && c <= 0x28ff ? 1 : 0;
+                }
+            coast = dots > 200;
+            check(arrows && coast, "ADS-B: aircraft drawn as arrows over the built-in coastline", std::to_string(dots) + " braille cells");
+            check(screen.contains("7700"), "ADS-B: the demo's emergency squawk (7700) in the table");
+            int x, y;
+            check(screen.find("BAW432", x, y), "ADS-B: an aircraft in the table");
+            screen.click(x, y);
+            run(ui, screen, 0.6);
+            check(screen.contains("FL"), "ADS-B: a row picked: the aircraft selected on the map (its altitude shown)");
+            screen.key('P');
+            run(ui, screen, 0.5);
+            check(!screen.contains("on the map") && screen.contains("KLM1023"), "P: back to the radio's view, the events in the decoder panel");
+            screen.key('P');
+            run(ui, screen, 0.5);
+            check(screen.contains("on the map"), "P again: the flight map");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(!screen.contains("on the map"), "decoder off: the radio's view again");
+        }
     }
     radio.stop();
     std::printf("\n%d checks, %d failed\n", checks, failures);

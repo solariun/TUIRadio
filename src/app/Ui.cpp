@@ -63,6 +63,7 @@
 #include <graphicx/export.h>
 #include <graphicx/image_io.h>
 #include <graphicx/layout.h>
+#include <graphicx/maps.h>
 #include <graphicx/png.h>
 #include <graphicx/views.h>
 #include <graphicx/terminal.h>
@@ -74,6 +75,7 @@
 #include <sstream>
 #include <sys/time.h>
 
+#include "../decoders/Adsb.h"
 #include "../decoders/Callsign.h"
 #include "../decoders/Clock.h"
 #include "../decoders/Ft8.h"
@@ -87,6 +89,7 @@
 #include "../decoders/vara/Vara.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
+#include "WorldMap.h"
 
 namespace app {
 
@@ -214,6 +217,21 @@ struct Ui::Impl {
     unsigned varaShownLooks = ~0u;
     bool varaSeedsSaved = false;
     void updateVara(const Theme& t);
+    // ADS-B: the flight map, the aircraft table and the events, in place of
+    // the spectrum and waterfall while the decoder runs (P toggles it).
+    Panel adsbPanel;
+    MapView adsbMap;
+    Table adsbTable;
+    TextView adsbLog;
+    bool adsbFull = true;                 // the ADS-B screen shown (else the usual one)
+    bool adsbMapLoaded = false;
+    bool adsbViewSet = false;             // the map was centred once (on the receiver or the traffic)
+    std::uint32_t adsbSelected = 0;       // the aircraft picked (0: none)
+    std::vector<std::uint32_t> adsbMarkerIcao;  // adsbMap.markers[i] -> address
+    std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsbShownTable;
+    bool adsbScreen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Adsb && adsbFull; }
+    void loadAdsbMap();
+    void updateAdsb(const Theme& t);
     ListBox decServices;
     TextView decServiceText;
     ImageView decSlide;
@@ -652,6 +670,22 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
                   : kind == dec::Kind::Dab || kind == dec::Kind::Drm ? PageServices
                   : kind == dec::Kind::Vara                          ? PageVara
                                                                      : PageText;
+    if (kind == dec::Kind::Adsb) {
+        // Mode S needs 2 MS/s at least and reads best from 2.4 (two samples a bit is
+        // ambiguous half a sample off): 2.4 MS/s on an RTL-SDR, 4 MS/s on a HackRF (D44).
+        const bool hackrf = radio.sourceId().compare(0, 7, "hackrf:") == 0;
+        const double want = hackrf ? 4e6 : 2.4e6;
+        if (snap.sampleRate < 2.39e6 && radio.setSampleRate(want)) say("ADS-B: sample rate " + formatShort(want) + "S/s");
+        adsbFull = store.get("adsb_map", "1") == "1";
+        adsbViewSet = false;
+        adsbSelected = 0;
+        adsbShownTable.reset();
+        adsbMap.markers.clear();
+        adsbMarkerIcao.clear();
+        adsbTable.rows.clear();
+        adsbLog.clear();
+        loadAdsbMap();
+    }
     if (kind == dec::Kind::Dab && !dabChannelAt(radio.settings().frequency)) {
         // As the browser version: DAB opens on a channel (the nearest one).
         tune(dabNearest(radio.settings().frequency).hz, false);
@@ -1550,6 +1584,39 @@ void Ui::Impl::build() {
     decServiceText.setMarkup(false);
     decServiceText.setBorder(Border::None);
     decText.setOnTitleClick([this]() { openDecoderMenu(); });
+    // ADS-B: the map, the table, the events
+    adsbPanel.title = "ADS-B";
+    adsbPanel.onTitleClick = [this]() { openDecoderMenu(); };
+    adsbLog.setMarkup(false);
+    adsbLog.title = "events";
+    adsbTable.title = "aircraft";
+    adsbTable.addColumn("Flight", 8);
+    adsbTable.addColumn("ICAO", 6);
+    adsbTable.addColumn("Sqk", 4);
+    adsbTable.addColumn("Alt ft", 6, Align::Right);
+    adsbTable.addColumn("kt", 4, Align::Right);
+    adsbTable.addColumn("Trk", 4, Align::Right);
+    adsbTable.addColumn("V/S", 6, Align::Right);
+    adsbTable.addColumn("km", 5, Align::Right);
+    adsbTable.addColumn("Seen", 4, Align::Right);
+    adsbTable.addColumn("Msgs", 5, Align::Right);
+    adsbTable.onSelect = [this](int row) {  // a row picked: that aircraft, centred on the map
+        if (row < 0 || row >= static_cast<int>(adsbTable.rows.size()) || adsbTable.rows[static_cast<size_t>(row)].size() < 2) return;
+        adsbSelected = static_cast<std::uint32_t>(std::strtoul(adsbTable.rows[static_cast<size_t>(row)][1].c_str(), 0, 16));
+        for (size_t i = 0; i < adsbMarkerIcao.size() && i < adsbMap.markers.size(); ++i)
+            if (adsbMarkerIcao[i] == adsbSelected) {
+                adsbMap.selected = static_cast<int>(i);
+                adsbMap.setCenter(adsbMap.markers[i].lat, adsbMap.markers[i].lon);
+            }
+    };
+    adsbMap.setRings(-1);
+    adsbMap.onSelect = [this](int i) {  // a click on an aircraft on the map: its row
+        if (i < 0 || i >= static_cast<int>(adsbMarkerIcao.size())) return;
+        adsbSelected = adsbMarkerIcao[static_cast<size_t>(i)];
+        const std::string icao = dec::adsbIcaoText(adsbSelected);
+        for (size_t r = 0; r < adsbTable.rows.size(); ++r)
+            if (adsbTable.rows[r].size() > 1 && adsbTable.rows[r][1] == icao) adsbTable.selected = static_cast<int>(r);
+    };
     decStrip.setOnTitleClick([this]() { openDecoderMenu(); });
     decPicture.setOnTitleClick([this]() { openDecoderMenu(); });
     decServicesPanel.onTitleClick = [this]() { openDecoderMenu(); };
@@ -1770,11 +1837,20 @@ void Ui::Impl::buildLayout() {
                                                   flex())))
                              .page([this]() { return static_cast<int>(decoderPage); })
                              .showIf([this]() { return decoderShown; });
-    Layout mainArea = column()
-                          .add(spectrum, flex(2))
-                          .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3))  // under the plot area
-                          .add(audio, fixed(6))
-                          .add(decoderArea, percent(33.4).atLeast(5));
+    Layout radioArea = column()
+                           .add(spectrum, flex(2))
+                           .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3))  // under the plot area
+                           .add(audio, fixed(6))
+                           .add(decoderArea, percent(33.4).atLeast(5));
+    // ADS-B (P): the flight map with the table and the events beside it
+    // (under it in narrow windows), in place of the spectrum and waterfall.
+    Layout adsbArea = framed(adsbPanel, responsive()
+                                            .when(130, row()
+                                                           .add(adsbMap, flex(3))
+                                                           .add(spacer(), fixed(1))
+                                                           .add(column().add(adsbTable, flex(2)).add(adsbLog, flex(1)), percent(42).atLeast(58)))
+                                            .otherwise(column().add(adsbMap, flex(3)).add(adsbTable, flex(2)).add(adsbLog, fixed(5))));
+    Layout mainArea = stack().add(radioArea).add(adsbArea).page([this]() { return adsbScreen() ? 1 : 0; });
     // The side bar: the lists, and the Settings panel (a Graphicx Form with
     // sections; the old Controls sliders are in it).
     Layout side = column()
@@ -1968,7 +2044,18 @@ void Ui::Impl::registerActions() {
             .checked([this, k]() { return snap.decoderOn && snap.decoderKind == k; });
         decoderIds.push_back(id);
     }
+    a.add("adsb.view", "ADS-B flight map", [this]() {
+         adsbFull = !adsbFull;
+         store.set("adsb_map", adsbFull ? "1" : "0");
+         app.relayout();
+     })
+        .key('P')
+        .group("Decoders")
+        .checked([this]() { return adsbFull; })
+        .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Adsb; })
+        .help("ADS-B: the flight map, aircraft table and events in place of the spectrum (again: the radio's view)");
     decoderIds.push_back("-");
+    decoderIds.push_back("adsb.view");
     decoderIds.push_back("decoder.off");
     a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
     a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
@@ -3159,6 +3246,103 @@ void Ui::Impl::fmDeleteList() {
 // the selected frame (its constellation, or for a tone-shift frame its tone
 // per symbol), and the last look's spectrogram, or while the seeds are being
 // learned how the 65,536 candidates scored.
+// The built-in world map (Natural Earth 1:50m) on the ADS-B map, once.
+void Ui::Impl::loadAdsbMap() {
+    if (adsbMapLoaded) return;
+    adsbMapLoaded = true;
+    std::vector<MapLine> lines;
+    std::string error;
+    if (!loadWorldMap(lines, error)) {
+        say("ADS-B: no world map (" + error + ")");
+        return;
+    }
+    std::vector<MapView::Line> out(lines.size());
+    for (size_t i = 0; i < lines.size(); ++i) {
+        out[i].style = lines[i].style == MapLine::Border  ? MapView::LineStyle::Border
+                       : lines[i].style == MapLine::Water ? MapView::LineStyle::Water
+                                                          : MapView::LineStyle::Coast;
+        out[i].points.reserve(lines[i].lat.size());
+        for (size_t k = 0; k < lines[i].lat.size(); ++k) out[i].points.push_back(MapView::Point(lines[i].lat[k], lines[i].lon[k]));
+    }
+    adsbMap.setLines(out);
+}
+
+// The ADS-B screen from the decoder's table (copied twice a second): the
+// aircraft on the map (arrow by track, colour by altitude, trail, red for
+// an emergency), the table, the title.
+void Ui::Impl::updateAdsb(const Theme& t) {
+    std::shared_ptr<const std::vector<dec::AdsbAircraft> > v = radio.adsbAircraft();
+    double hl = 0, ho = 0;
+    const bool home = radio.adsbHome(hl, ho);
+    if (home) adsbMap.setHome(hl, ho);
+    else adsbMap.setHome(std::nan(""), std::nan(""));
+    size_t placed = 0;
+    if (v)
+        for (size_t i = 0; i < v->size(); ++i) placed += dec::adsbHas((*v)[i].lat) ? 1 : 0;
+    if (!adsbViewSet) {  // the first view: the receiver, else the first aircraft placed, else the world
+        if (home) {
+            adsbMap.setCenter(hl, ho).setSpanKm(400);
+            adsbViewSet = true;
+        } else if (placed) {
+            for (size_t i = 0; i < v->size(); ++i)
+                if (dec::adsbHas((*v)[i].lat)) {
+                    adsbMap.setCenter((*v)[i].lat, (*v)[i].lon).setSpanKm(400);
+                    break;
+                }
+            adsbViewSet = true;
+        } else {
+            adsbMap.setCenter(30, 0).setSpanKm(20000);
+        }
+    }
+    adsbPanel.title = std::string("ADS-B 1090 MHz \xC2\xB7 ") + (v ? std::to_string(v->size()) : std::string("0")) + " aircraft \xC2\xB7 " +
+                      std::to_string(placed) + " on the map \xC2\xB7 " + snap.decoder.info.substr(snap.decoder.info.rfind(", ") == std::string::npos ? 0 : snap.decoder.info.rfind(", ") + 2) +
+                      (home ? " \xC2\xB7 receiver " + fmt("%.3f", hl) + " " + fmt("%.3f", ho) : std::string(" \xC2\xB7 receiver unknown (Settings)")) +
+                      "  [P: radio view]";
+    if (!v || v == adsbShownTable) return;
+    adsbShownTable = v;
+    const double now = pcNow();
+    adsbMap.markers.clear();
+    adsbMarkerIcao.clear();
+    adsbMap.selected = -1;
+    std::vector<std::vector<std::string> > rows;
+    int selectedRow = -1;
+    for (size_t i = 0; i < v->size(); ++i) {
+        const dec::AdsbAircraft& a = (*v)[i];
+        const std::string name = printable(a.name(), false, 16);
+        std::string alt = a.onGround ? "ground" : dec::adsbHas(a.altitudeFt) ? fmt("%.0f", a.altitudeFt) : std::string();
+        std::vector<std::string> row;
+        row.push_back(a.callsign.empty() ? std::string() : printable(a.callsign, false, 8));
+        row.push_back(dec::adsbIcaoText(a.icao));
+        row.push_back(a.squawk >= 0 ? fmt("%04.0f", a.squawk) : std::string());
+        row.push_back(alt);
+        row.push_back(dec::adsbHas(a.groundSpeedKt) ? fmt("%.0f", a.groundSpeedKt) : dec::adsbHas(a.airspeedKt) ? fmt("%.0f", a.airspeedKt) : std::string());
+        row.push_back(dec::adsbHas(a.direction()) ? fmt("%.0f", a.direction()) : std::string());
+        row.push_back(dec::adsbHas(a.verticalRateFpm) ? fmt("%+.0f", a.verticalRateFpm) : std::string());
+        row.push_back(dec::adsbHas(a.distanceKm) ? fmt("%.0f", a.distanceKm) : std::string());
+        row.push_back(fmt("%.0f", std::max(0.0, now - a.lastSeen)));
+        row.push_back(fmt("%.0f", a.messages));
+        if (a.icao == adsbSelected) selectedRow = static_cast<int>(rows.size());
+        rows.push_back(row);
+        if (!dec::adsbHas(a.lat) || !dec::adsbHas(a.lon)) continue;
+        MapView::Marker m(a.lat, a.lon, name);
+        m.heading = a.direction();
+        m.detail = a.onGround ? std::string("ground")
+                   : dec::adsbHas(a.altitudeFt) ? (a.altitudeFt >= 18000 ? fmt("FL%03.0f", a.altitudeFt / 100) : fmt("%.0f ft", a.altitudeFt))
+                                                : std::string();
+        if (dec::adsbHas(a.groundSpeedKt)) m.detail += fmt(" %.0f kt", a.groundSpeedKt);
+        // colour by altitude: ground dim, then low (blue) to high (red) up to 45 000 ft
+        m.useColor = true;
+        m.color = a.onGround ? t.dim : dec::adsbHas(a.altitudeFt) ? colormap(Colormap::Turbo, 0.15 + 0.85 * std::max(0.0, std::min(1.0, a.altitudeFt / 45000))) : t.accent;
+        m.highlight = a.emergency > 0;
+        for (size_t k = 0; k < a.trail.size(); ++k) m.trail.push_back(MapView::Point(a.trail[k].lat, a.trail[k].lon));
+        if (a.icao == adsbSelected) adsbMap.selected = static_cast<int>(adsbMap.markers.size());
+        adsbMap.markers.push_back(m);
+        adsbMarkerIcao.push_back(a.icao);
+    }
+    adsbTable.rows = rows;
+    adsbTable.selected = selectedRow;
+}
+
 void Ui::Impl::updateVara(const Theme& t) {
     std::shared_ptr<const dec::vara::VaraView> v = radio.varaView();
     if (!v) return;
@@ -3551,7 +3735,9 @@ void Ui::Impl::update() {
             decSlide.visible = !decSlide.image.empty();
         } else if (!text.empty()) {
             (decoderPage == PageVara ? varaText : decText).append(text);
+            if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) adsbLog.append(text);
         }
+        if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) updateAdsb(t);
         if (decoderPage == PageVara) updateVara(t);
         {
             std::lock_guard<std::mutex> lock(varaFileMutex);

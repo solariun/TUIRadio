@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "../audio/AudioOutput.h"
+#include "../decoders/Adsb.h"
 #include "../decoders/Decoder.h"
 #include "../decoders/Heard.h"
 #include "../dsp/AudioAnalyzer.h"
@@ -211,6 +212,11 @@ public:
     std::shared_ptr<const dec::vara::VaraView> varaView() const;
     // True once the VARA decoder proved a VARA signal (AUTO's confirmation).
     bool varaConfirmed() const;
+    // The ADS-B decoder's aircraft table, copied about twice a second by the
+    // decoder thread (null when another decoder runs), and the receiver's
+    // position it measures distances from (false: none).
+    std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsbAircraft() const;
+    bool adsbHome(double& lat, double& lon) const;
     // Multi-service decoders (DAB, DRM): the services on offer (refreshed
     // about twice a second by the decoder thread).
     std::vector<dec::Service> decoderServices() const;
@@ -366,6 +372,9 @@ private:
     std::vector<dec::Service> services_;                         // mutex_
     std::shared_ptr<const dec::vara::VaraView> varaView_;        // mutex_
     bool varaConfirmed_;                                         // mutex_
+    std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsb_;  // mutex_
+    bool adsbHasHome_;                                           // mutex_
+    double adsbLat_, adsbLon_, adsbCopiedAt_;                    // mutex_ (adsbCopiedAt_: decoder thread)
     std::vector<dec::Decoder::EncodedImage> images_;             // mutex_
     std::atomic<bool> decoderAudio_;   // the decoder's sound replaces the receiver's
     // The decoder's sound waiting for the sound card (decoder thread only):

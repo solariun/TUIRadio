@@ -25,6 +25,7 @@
 //      rtty.png          the RTTY decoder printing text
 //      dab.png           the DAB decoder's station list
 //      vara.png          the VARA HF decoder panel (timeline, text, tones, spectrogram)
+//      adsb.png          the ADS-B flight map, aircraft table and events
 //      narrow.png        an 80 x 30 window (the bar on two rows)
 //
 //    make screenshots          (writes docs/img/*.png)
@@ -99,6 +100,8 @@ int main(int argc, char** argv) {
     std::string err = app::parse(5, const_cast<char**>(args), o);
     app::Store store;
     store.load(err);
+    store.set("dec_adsb_lat", "52.31");  // (the ADS-B picture: the receiver at Schiphol, its range rings)
+    store.set("dec_adsb_lon", "4.76");
     {
         // Bookmarks for the Frequency Manager's picture (and on the spectrum).
         app::Memory a = {"Classic", 99.4e6, dsp::Mode::WFM, 0, "General"};
@@ -176,6 +179,13 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 90 && !screen.contains("beacon from"); ++i) run(ui, screen, 1);
         run(ui, screen, 14);  // a second look: more on the timeline
         shot(ui, "vara", 0, 35, 120, 13);
+        ui.app().trigger("decoder.off");
+
+        radio.tune(1090e6);
+        ui.app().trigger("decoder.ADSB");
+        for (int i = 0; i < 30 && !screen.contains("6 on the map"); ++i) run(ui, screen, 1);
+        run(ui, screen, 20);  // trails
+        shot(ui, "adsb", 0, 6, 160, 43);
         ui.app().trigger("decoder.off");
     }
     {

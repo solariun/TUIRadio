@@ -148,6 +148,10 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       decoderKind_(dec::Kind::Cw),
       clockOffset_(0),
       varaConfirmed_(false),
+      adsbHasHome_(false),
+      adsbLat_(0),
+      adsbLon_(0),
+      adsbCopiedAt_(0),
       decoderAudio_(false),
       decFifoOwner_(0),
       decPlaying_(false),
@@ -536,9 +540,10 @@ void Radio::setBiasTee(bool on) {
 bool Radio::setSampleRate(double hz) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!(hz > 0) || !source_->setSampleRate(hz)) return false;
-    // The dial a quarter span above the centre again, at the new rate.
+    // The dial a quarter span above the centre again, at the new rate (or on
+    // it, for a decoder that wants the stick centred: DAB, ADS-B).
     if (source_->tunable()) {
-        center_ = settings_.frequency - source_->sampleRate() / 4;
+        center_ = settings_.frequency - (centerOnDial_ ? 0 : source_->sampleRate() / 4);
         if (center_ <= 0) center_ = settings_.frequency + source_->sampleRate() / 4;
         source_->setCenterFrequency(center_);
         center_ = source_->centerFrequency();
@@ -638,7 +643,8 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderWanted_ = on;
     decoderKind_ = kind;
     decoderSetup_ = setup;
-    decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm;
+    decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb;
+    adsb_.reset();
     decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm);
     decoderActive_ = on;
     services_.clear();
@@ -718,6 +724,18 @@ std::shared_ptr<const dec::vara::VaraView> Radio::varaView() const {
 bool Radio::varaConfirmed() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return decoderOn_ && decoderKind_ == dec::Kind::Vara && varaConfirmed_;
+}
+
+std::shared_ptr<const std::vector<dec::AdsbAircraft> > Radio::adsbAircraft() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Adsb ? adsb_ : std::shared_ptr<const std::vector<dec::AdsbAircraft> >();
+}
+
+bool Radio::adsbHome(double& lat, double& lon) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lat = adsbLat_;
+    lon = adsbLon_;
+    return decoderOn_ && decoderKind_ == dec::Kind::Adsb && adsbHasHome_;
 }
 
 void Radio::decoderCommand(std::function<void(dec::Decoder&)> command) {
@@ -1148,6 +1166,9 @@ void Radio::decoderLoop() {
                         if (dec::FtxDecoder* f = dynamic_cast<dec::FtxDecoder*>(decoder_.get())) f->setHomeLatLon(lat, lon);
                         if (dec::AisDecoder* a = dynamic_cast<dec::AisDecoder*>(decoder_.get())) a->setHome(lat, lon);
                         if (dec::Ax25Decoder* x = dynamic_cast<dec::Ax25Decoder*>(decoder_.get())) x->setHome(lat, lon);
+                        double hl, ho;  // (ADS-B: a position set in its own settings wins over the locator's square)
+                        if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(decoder_.get()))
+                            if (!x->home(hl, ho)) x->setHome(lat, lon);
                     }
                 }
                 decoderOn_ = decoder_ != 0;
@@ -1214,6 +1235,20 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             std::lock_guard<std::mutex> lock(mutex_);
             varaView_ = view;
             varaConfirmed_ = proof;
+        }
+        if (dec::AdsbDecoder* a = dynamic_cast<dec::AdsbDecoder*>(decoder_.get())) {
+            const double now = steadySeconds();
+            if (now - adsbCopiedAt_ >= 0.5 || now < adsbCopiedAt_) {  // (the table twice a second is plenty)
+                adsbCopiedAt_ = now;
+                std::shared_ptr<const std::vector<dec::AdsbAircraft> > table(new std::vector<dec::AdsbAircraft>(a->aircraft()));
+                double hl = 0, ho = 0;
+                const bool home = a->home(hl, ho);
+                std::lock_guard<std::mutex> lock(mutex_);
+                adsb_ = table;
+                adsbHasHome_ = home;
+                adsbLat_ = hl;
+                adsbLon_ = ho;
+            }
         }
         decoder_->takeText(text);
         if (decoder_->hasImage()) decoder_->takeColumns(columns);

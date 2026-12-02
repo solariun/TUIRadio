@@ -58,6 +58,8 @@
 
 #include "../decoders/Ais.h"
 #include "../decoders/AisEncoders.h"
+#include "../decoders/Adsb.h"
+#include "../decoders/AdsbEncoders.h"
 #include "../decoders/AviationEncoders.h"
 #include "../decoders/DabEncoders.h"
 #include "../decoders/DrmEncoders.h"
@@ -783,6 +785,23 @@ void addDecoderStations(dsp::DemoSource& demo) {
         }
         demo.addBurstStation(dec::kAisChannelA, a, br, 30, -40, "AIS A");
         demo.addBurstStation(dec::kAisChannelB, b, br, 30, -40, "AIS B");
+    }
+    // ADS-B on 1090 MHz: six aircraft around Schiphol (dec::enc::adsbDemoTraffic),
+    // a minute of their squitters and replies as 1 us pulses, looped.
+    {
+        const double br = 4e6;
+        const std::vector<dec::enc::ModeSBurst> air = dec::enc::adsbDemoTraffic(0, 60, 7);
+        std::vector<dsp::DemoSource::Burst> bursts;
+        for (size_t i = 0; i < air.size(); ++i) {
+            std::vector<dec::enc::ModeSBurst> one(1, air[i]);
+            one[0].start = 2e-6;
+            const std::vector<std::complex<float> > iq = dec::enc::modesIq(one, br, 2e-6 + (8 + air[i].frame.size() * 8 + 2) * 1e-6, 0, 1);
+            dsp::DemoSource::Burst b;
+            b.at = air[i].start - 2e-6;
+            b.iq.assign(iq.begin(), iq.end());
+            bursts.push_back(b);
+        }
+        demo.addWidebandBurstStation(dec::kAdsbFrequency, bursts, br, 60, -6, "ADS-B");
     }
     // WSPR on the 20 m dial (14.0956 MHz): the demo stations every even
     // minute, locked to the clock (the 4-minute buffer starts on an even
