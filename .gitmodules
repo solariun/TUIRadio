@@ -1,3 +1,6 @@
 [submodule "external/Graphicx"]
 	path = external/Graphicx
 	url = https://github.com/solariun/Graphicx.git
+[submodule "external/SpeedX"]
+	path = external/SpeedX
+	url = https://github.com/solariun/SpeedX.git

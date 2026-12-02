@@ -10,6 +10,7 @@
 #   build/lib/libtuiradio-dsp.a       src/dsp               demodulators, RDS, spectrum, demo band
 #   build/lib/libtuiradio-decoders.a  src/decoders          CW, RTTY, PSK, NAVTEX, DSC, Hell (+ encoders)
 #   build/lib/libtuiradio-audio.a     src/audio             sound out (AudioQueue / ALSA / pipe)
+#   build/lib/libspeedx.a             external/SpeedX       SpeedX's PHY, link formats, streaming receiver (MIT)
 #
 #   make                 bin/tuiradio (static on Linux; OS libraries only on macOS)
 #   make libs            only the libraries
@@ -21,15 +22,17 @@
 #   make check-static    show what bin/tuiradio links against
 #   make clean
 #
-# Variables: GRAPHICX=path (default external/Graphicx), STATIC=0 (Linux:
+# Variables: GRAPHICX=path (default external/Graphicx), SPEEDX=path (default
+# external/SpeedX), STATIC=0 (Linux:
 # dynamic), PREFIX=..., CXX=...
 
 CXX      ?= c++
 GRAPHICX ?= external/Graphicx
+SPEEDX   ?= external/SpeedX
 STATIC   ?= 1
 PREFIX   ?= /usr/local
 CXXFLAGS ?= -O2
-CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic -MMD -MP -Isrc -I$(GRAPHICX)/include -isystem $(GRAPHICX)/third_party -pthread
+CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic -MMD -MP -Isrc -I$(GRAPHICX)/include -isystem $(GRAPHICX)/third_party -I$(SPEEDX)/src -pthread
 
 UNAME := $(shell uname -s)
 ifeq ($(UNAME),Darwin)
@@ -41,6 +44,9 @@ else
   SYSLIBS := -pthread
 endif
 
+ifeq ($(wildcard $(SPEEDX)/src/speedx/Ofdm.h),)
+  $(error SpeedX not found at $(SPEEDX): run "git submodule update --init" (or set SPEEDX=path))
+endif
 ifeq ($(wildcard $(GRAPHICX)/include/graphicx/widgets.h),)
   $(error Graphicx not found at $(GRAPHICX): run "git submodule update --init" (or set GRAPHICX=path))
 endif
@@ -57,6 +63,10 @@ SDRC_SRCS     := $(wildcard src/sdrconnect/*.cpp)
 CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
 APP_SRCS      := $(wildcard src/app/*.cpp)
 GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
+# SpeedX (MIT, the submodule external/SpeedX): its physical layer, the link's
+# message formats and the streaming receiver, for the SpeedX decoder.
+SPEEDX_SRCS   := $(wildcard $(SPEEDX)/src/speedx/*.cpp) $(SPEEDX)/src/link/Engine.cpp $(SPEEDX)/src/link/Ladder.cpp \
+                 $(SPEEDX)/src/link/Phy.cpp $(SPEEDX)/src/live/StreamReceiver.cpp
 
 # The band plans (D37), built into the program by tools/embed.cpp.
 BANDPLAN_JSON := $(sort $(wildcard bandplans/*.json))
@@ -77,7 +87,8 @@ LIB_AUDIO    := build/lib/libtuiradio-audio.a
 LIB_SDRC     := build/lib/libtuiradio-sdrconnect.a
 LIB_CODECS   := build/lib/libtuiradio-codecs.a
 LIB_GFX      := build/lib/libgraphicx.a
-LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC)
+LIB_SPEEDX   := build/lib/libspeedx.a
+LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC)
 
 TESTS    := $(patsubst tests/%.cpp,bin/%,$(wildcard tests/test_*.cpp))
 EXAMPLES := $(patsubst examples/%.cpp,bin/example-%,$(wildcard examples/*.cpp))
@@ -97,6 +108,7 @@ $(LIB_AUDIO): $(call obj,$(AUDIO_SRCS))
 $(LIB_SDRC): $(call obj,$(SDRC_SRCS))
 $(LIB_CODECS): $(call obj,$(CODECS_SRCS))
 $(LIB_GFX): $(call obj,$(GFX_SRCS))
+$(LIB_SPEEDX): $(call obj,$(SPEEDX_SRCS))
 build/lib/%.a:
 	@mkdir -p $(dir $@)
 	rm -f $@
@@ -104,7 +116,7 @@ build/lib/%.a:
 
 # Link order: users before what they use (decoders need dsp's FFT and the
 # codecs: DAB+ and DRM AAC, DAB MP2).
-bin/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -112,7 +124,7 @@ examples: $(EXAMPLES)
 
 bin/example-%: build/examples/%.o $(LIBS)
 	@mkdir -p bin
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(SYSLIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(SYSLIBS) -o $@
 
 tools: bin/rtl-probe bin/hackrf-probe bin/mapgen
 
@@ -122,13 +134,13 @@ bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 
 # The interface test runs the whole program's screen offscreen (Graphicx
 # TestScreen): it links the app (without main.o) and every library.
-bin/test_ui_layout: build/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_ui_layout: build/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The security test feeds hostile files, peers and text to the app's own
 # code (Store, Source, SafeText, Options): it links the app too.
-bin/test_security_app: build/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_security_app: build/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -157,7 +169,7 @@ bin/mapgen: tools/mapgen.cpp
 	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
 
 # The file readers (JSON, band plans, bookmarks): app code, no screen.
-bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -166,7 +178,7 @@ bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The README's pictures: the real interface offscreen on the demo band.
-bin/screenshots: build/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/screenshots: build/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -176,7 +188,7 @@ screenshots: bin/screenshots
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.
-bin/test_reconnect: build/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+bin/test_reconnect: build/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -190,7 +202,7 @@ bin/test_hackrf: build/tests/test_hackrf.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO)
+bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 

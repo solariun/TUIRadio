@@ -17,6 +17,7 @@ out, the rules every change follows, and how to test your work.
 | SDRconnect | `src/sdrconnect` | libtuiradio-sdrconnect |
 | The program | `src/app` | Source, Radio (the engine, threads), Ui (the screen), Store, Options |
 | The screen's toolkit | `external/Graphicx` | a git submodule (MIT): every widget, layout, menu, dialog and picture export |
+| SpeedX | `external/SpeedX` | a git submodule (MIT): SpeedX's modem, link formats and streaming receiver, built as `libspeedx` for the SpeedX decoder; never changed here (fix it upstream, then move the submodule) |
 
 Every library works without the program; each directory has a README.
 
@@ -59,7 +60,7 @@ Every library works without the program; each directory has a README.
 ## Building and testing
 
 ```bash
-git clone --recursive https://github.com/solariun/TUIRadio.git
+git clone https://github.com/solariun/TUIRadio.git && git submodule update --init
 make            # bin/tuiradio
 make test       # every test program and check-no-render
 make screenshots  # docs/img/*.png for the README (run it when the interface changes)
