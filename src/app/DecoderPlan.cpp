@@ -77,6 +77,11 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
             p.mode = dsp::Mode::AM;
             p.bandwidth = 20000;
             break;
+        case dec::Kind::Adsb:   // IQ: the stick centred on 1090 MHz (the pulses spread ~1 MHz each side)
+            p.mode = dsp::Mode::AM;
+            p.bandwidth = 0;
+            p.centerOnDial = true;
+            break;
         case dec::Kind::Vara:
             // USB, the dial as VARA users give it (the signal centred 1500 Hz
             // above), wide enough for the 2750 Hz levels.

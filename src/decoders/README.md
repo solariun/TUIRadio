@@ -1,8 +1,8 @@
 # libtuiradio-decoders — radio text and picture decoders in C++11
 
-Eighteen decoders behind one interface, each also usable alone through its own
+Twenty decoders behind one interface, each also usable alone through its own
 header. Input: mono demodulated audio (any rate from 8 kHz up), or the stick's IQ
-for VDL2, AIS, DAB and DRM. Output: text (pictures for fax and SSTV, columns for
+for VDL2, AIS, ADS-B, DAB and DRM. Output: text (pictures for fax and SSTV, columns for
 Hellschreiber, the time and the PC clock's error for time signals; for DAB and
 DRM also sound, a station list and slideshow pictures). No threads, no devices,
 no terminal: the standard library, libtuiradio-dsp's FFT and, for DAB and DRM's
@@ -22,6 +22,7 @@ sound, libtuiradio-codecs.
 | Clock | `Clock.h` | `dec::ClockCorrection` | the corrected time: offset, source, history, the PC clock's drift from two readings, save/load |
 | ACARS | `Acars.h` | `dec::AcarsDecoder` | aircraft messages: 2400 bd MSK on AM audio; registration, flight, label (with its meaning), text; the parser is shared with VDL2 |
 | VDL2 | `Vdl2.h` | `dec::Vdl2Decoder` | VHF Data Link Mode 2 from IQ: every channel 136.6–137 MHz at once; D8PSK, Reed-Solomon, AVLC; aircraft and ground addresses with countries, ACARS over AVLC |
+| ADS-B / Mode S | `Adsb.h` | `dec::AdsbDecoder` | aircraft on 1090 MHz from IQ (2 MS/s and up): DF0/4/5/11/16/17/18/20/21, CRC-24 with one-bit repair, callsigns, CPR positions (global pairs, local from the receiver or the last fix), altitudes (25 ft, Gillham), velocities, squawks, emergencies; an aircraft table with trails; `feedAvr` reads dump1090's raw lines |
 | AIS | `Ais.h` | `dec::AisDecoder` | ships from IQ, both channels at once: positions, static/voyage data, class B, aids to navigation, base stations; a vessel table and `!AIVDM` sentences |
 | FT8 / FT4 | `Ft8.h` (`Ftx.h`) | `dec::Ft8Decoder`, `dec::Ft4Decoder` | 15 s / 7.5 s slots by the corrected clock, every 77-bit message type, LDPC, up to three subtract-and-decode passes; country, distance and bearing of the caller; slot timings for the clock |
 | WSPR | `Wspr.h` | `dec::WsprDecoder` | 2-minute slots, Fano decoder, about −28 dB; finds stations with the clock a minute out; measures the clock and the stick's frequency error |
@@ -37,7 +38,7 @@ Signal generators for each (tests, demos, training): `FskEncoders.h` (namespace
 `PictureEncoders.h` (fax and SSTV transmissions, test pictures), `TimeEncoders.h`
 (CHU, WWV, WWVH, RWM at any UTC time), `Ax25Encoders.h` (AX.25 frames, AFSK/G3RUH
 audio, the demo APRS packets), `AviationEncoders.h` (ACARS audio, VDL2 bursts),
-`AisEncoders.h` (AIS messages and GMSK bursts), `Ftx.h` (FT8/FT4 synthesis),
+`AisEncoders.h` (AIS messages and GMSK bursts), `AdsbEncoders.h` (Mode S / ADS-B frames and their 1090 MHz pulses as IQ, the demo traffic), `Ftx.h` (FT8/FT4 synthesis),
 `WsprEncoders.h` (WSPR transmissions), `DabEncoders.h` (the browser version's demo
 multiplex, `dec::DabDemoMultiplex`) and `DrmEncoders.h` (a DRM transmitter for every
 mode and occupancy, and the two demo stations).
@@ -110,7 +111,7 @@ Demodulate in USB with the dial below the signal by the decoder's
 
 Time and slot decoders (TIME, FT8, FT4, WSPR) also need `setTimestamp(unix seconds)`
 before each `process()`: the computer's clock at the block's first sample; slot
-decoders also `setClockOffset()`. IQ decoders (AIS, VDL2, DAB, DRM: `wantsIq()`) take
+decoders also `setClockOffset()`. IQ decoders (AIS, VDL2, ADS-B, DAB, DRM: `wantsIq()`) take
 `processIq(iq, n, rate, centerHz, dialHz)` instead of audio. DAB needs exactly 2.048 MS/s
 with the stick within about 200 kHz of the channel's centre (the dial names the channel);
 DRM any rate from 48 kS/s, the dial within about 1.6 kHz of the station (DRM's carrier 0:
@@ -126,7 +127,7 @@ JPEG/PNG bytes). Slot decoders do about
 `tests/test_decoders_psk.cpp` (PSK, Hell), `tests/test_decoders_picture.cpp` (fax,
 SSTV), `tests/test_decoders_time.cpp` (time signals, clock) and
 `tests/test_decoders_ax25.cpp` (AX.25, APRS), `tests/test_decoders_aviation.cpp`
-(ACARS, VDL2), `tests/test_decoders_ais.cpp`, `tests/test_decoders_ftx.cpp` (FT8, FT4,
+(ACARS, VDL2), `tests/test_decoders_ais.cpp`, `tests/test_decoders_adsb.cpp` (published frames from "The 1090 MHz Riddle", CRC repair, Gillham, CPR, synthetic IQ at 2-20 MS/s), `tests/test_decoders_ftx.cpp` (FT8, FT4,
 callsigns, Heard), `tests/test_decoders_wspr.cpp`, `tests/test_decoders_dab.cpp`
 (the demo multiplex: stations, byte-exact audio units, text, slides, logos, sound;
 noise, frequency error, an echo, lost samples) and `tests/test_decoders_drm.cpp`

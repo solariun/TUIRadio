@@ -28,6 +28,8 @@
 //    DAB               the stick centred on the channel (2.048 MS/s): the
 //                      1.536 MHz ensemble must fit; sound from the decoder
 //    DRM               AM, the dial on the DRM centre; sound from the decoder
+//    ADSB              IQ: the stick centred exactly on 1090 MHz (2.4 MS/s
+//                      or more is set by the interface, Ui::startDecoder)
 //  The interface (Ui) and the headless mode (main) both use it.
 // ============================================================================
 #ifndef TUIRADIO_APP_DECODERPLAN_H
