@@ -43,6 +43,9 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <iterator>
+#include <fstream>
+#include <sys/stat.h>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -615,6 +618,49 @@ int main() {
             check(!screen.contains("FM Broadcast"), "Band plan: and the strip is gone");
             clickField(screen, "Show band plan");
             screen.clickText("\xE2\x96\xBC Band Plan");
+            // ICOM radios: a profile typed in and saved (privately), the
+            // password never on screen, the radio in the Device list, deleted.
+            {
+                check(screen.clickText("\xE2\x96\xB6 ICOM radios") && screen.contains("Radio profile") && screen.contains("New radio") &&
+                          screen.contains("Radio address") && screen.contains("Password"),
+                      "ICOM radios: its section, a new radio's fields", screen.text());
+                auto typeInto = [&](const std::string& label, const std::string& text) {
+                    int x, y;
+                    if (!screen.find(label, x, y)) return false;
+                    screen.click(x + 18, y);
+                    run(ui, screen, 0.05);
+                    screen.type(text);
+                    run(ui, screen, 0.05);
+                    return true;
+                };
+                check(typeInto("Profile name", "Shack") && typeInto("Radio address", "192.168.7.7") && typeInto("User", "ham") &&
+                          typeInto("Password", "s3cretPW"),
+                      "ICOM radios: fields typed in", screen.text());
+                check(!screen.contains("s3cretPW") && screen.contains("\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2"),
+                      "ICOM radios: the password shown as dots", screen.text());
+                check(screen.clickText("Save profile"), "ICOM radios: Save profile");
+                run(ui, screen, 0.2);
+                const std::string ini = std::string(dir) + "/icom.ini";
+                struct stat st;
+                std::ifstream f(ini.c_str());
+                const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                check(stat(ini.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600 && text.find("[Shack]") != std::string::npos &&
+                          text.find("host = 192.168.7.7") != std::string::npos && text.find("password = s3cretPW") != std::string::npos,
+                      "ICOM radios: saved in icom.ini, mode 0600", text);
+                const std::vector<app::DeviceChoice> devs = app::availableDevices(radio.sourceId(), radio.sourceName());
+                bool listed = false;
+                for (size_t i = 0; i < devs.size(); ++i) listed = listed || (devs[i].id == "icom:Shack" && devs[i].label == "ICOM: Shack (network 192.168.7.7)");
+                check(listed, "ICOM radios: in the Device list");
+                check(screen.clickText("Delete profile"), "ICOM radios: Delete profile");
+                run(ui, screen, 0.2);
+                check(screen.contains("Delete the ICOM radio Shack") && screen.clickText("[ Delete ]"), "ICOM radios: asked first", screen.text());
+                run(ui, screen, 0.2);
+                std::ifstream g(ini.c_str());
+                const std::string after((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+                check(after.find("[Shack]") == std::string::npos && after.find("s3cretPW") == std::string::npos, "ICOM radios: deleted", after);
+                screen.clickText("\xE2\x96\xBC ICOM radios");
+                run(ui, screen, 0.1);
+            }
             // Display: Theme, Color map and Trace as choices.
             check(screen.clickText("\xE2\x96\xB6 Display") && screen.contains("Theme") && screen.contains("Color map") &&
                       screen.contains("Trace") && screen.contains("[ Shaded"),

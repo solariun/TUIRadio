@@ -37,6 +37,59 @@ and moved here with their history). **Author:** Gustavo Campos. **License:** GPL
 
 | Date | Change |
 |---|---|
+| 2026-12-05 | **ICOM transceivers over the network and USB, with profiles** (asked by Gustavo: "add ICOM network connection and ICOM usb connection", scope "Control + audio"; "since ICOM needs also user and pass, have a way to add, edit, delete and select to use").
+
+New library `libtuiradio-icom` (`src/icom/`):
+
+* `Civ`: frames, a parser (noise, splits, collisions), BCD, S-meter in dBm, the model table.
+* `IcomLan`: the RS-BA1 network remote client.
+  * One thread with three UDP streams.
+  * Are-you-there / ready, login with the passcode-encoded user name and password, token confirmed and renewed every 60 s.
+  * Capabilities (GUID or MAC), connection info ("in use by"), the stream request (receive only, 16-bit PCM mono at 8 / 16 / 24 / 48 kHz), status with the radio's ports.
+  * CI-V open / close, CI-V data both ways, audio with its byte order detected.
+  * Pings, idles, tracked packets and retransmission both ways.
+  * A polite goodbye; clear errors for no answer (10 s), wrong password, refused, and stopped answering.
+* `Serial`: termios 8N1 with RTS / DTR held low; port lists (macOS `/dev/cu.*`, Linux `/dev/serial/by-id`).
+* `AudioInput`: macOS AudioQueue input with CoreAudio device UIDs (`-framework CoreAudio` added); Linux `arecord`, started with fork + exec.
+* `Profiles`: `icom.ini` in the settings directory, mode 0600, written atomically, names validated, not in `--backup`.
+
+App:
+
+* `IcomSource` (`deviceId` "icom:<name>"):
+  * 20 ms S16 sound blocks;
+  * polls frequency and mode (1 s) and the S-meter (4 Hz), shown in `name()`;
+  * ignores reports within 0.8 s of its own tuning;
+  * a reconnect does not wait for the radio.
+* `Source` gains `audioSource()`, `setRadioMode()` and `takeRadioChange()`.
+* `Radio`, for an audio source:
+  * the sound is made analytic (`dsp::Hilbert`, header-only, 129 taps, mirror more than 70 dB down);
+  * DSB at offset 0 over 20 kHz;
+  * the dial is the centre: `tune` sends CI-V `05`, `setMode` sends CI-V `06`;
+  * the radio's own dial and mode are followed;
+  * the start keeps the radio's dial (it does not send the previous frequency);
+  * no IQ recording, history, server tap, DC removal or DC-spike hiding.
+* `DeviceChoice::Icom`: saved radios appear in Settings > Source > Device and the Device menu.
+* Settings section "ICOM radios":
+  * Radio profile (the saved ones plus "New radio..."), Profile name, Connection (network / USB), Model;
+  * network: Radio address, Control port, User, Password (masked: Graphicx `Form::password`), Audio rate;
+  * USB: Serial port, Baud, Sound input;
+  * CI-V address;
+  * Connect to it, Save profile, Delete profile (confirmed).
+
+Tests:
+
+* `tests/IcomSim.h`: a simulated radio on loopback.
+* test_icom: 73 checks.
+  * CI-V and the passcode.
+  * LAN: wrong password, full session, 1 kHz tone at 16 kHz, goodbye, no radio.
+  * Profiles: 0600, rename, delete, duplicates.
+  * IcomSource.
+  * The whole `Radio`: dial and mode adopted, tone at dial + 1 kHz, tuning sent, the radio's dial followed.
+* test_dsp: +2 Hilbert checks.
+* test_ui_layout: +9 checks (type a profile, password as dots, saved 0600, in the Device list, delete confirmed).
+
+Docs: `docs/ICOM.md` (setup, CI-V, the protocol byte by byte), `src/icom/README.md`, README. Not yet tried against a real radio. |
+| 2026-12-05 | **Network streaming without cracks; network receiver in Settings; DAB logos per station; dashboard scroll bar** (asked by Gustavo: "the station list does not show the scroll", "enhance the server streaming quality, because in the same network, sometimes hiccups and cracks", "when connected via network rtl server, the settings/source still on demo", "on the DAB radio ... when the user changes the station, that logo must be cleaned"). Measured against a server on the LAN: arrival gaps up to 254 ms (7 over 100 ms in 15 s), ping up to 151 ms; the client kept under 0.25 s of sound and threw whole blocks away above it, so each stall was a crack and each burst another. Now: `dsp::AudioPacer` (linear-interpolation rate nudging, the fraction carried across blocks); Radio, for a `tcp:` source: a jitter buffer of 0.4 s laid at the start, held by a ratio of 1 ± 0.5 % from the queue level, laid again and deepened by 0.15 s (at most 1 s) if it runs dry, blocks dropped only past target + 0.8 s; `TcpSource`: SO_RCVBUF 4 MB, a 160-block queue (`SampleQueue::setMaxBlocks`); `IqServer`: SO_SNDBUF 4 MB, 120 blocks per client. Live: 0 underruns in 2 x 30 s (6 before). `TcpSource::deviceId()` "tcp:host:port"; `availableDevices(currentId, name)` adds `DeviceChoice::Network` ("Network: host:port"), so Settings > Source and the Device menu show it. DAB: SPI logos (every station's, "logo <SId> ...") kept per station (at most 64) and only the station heard shown; another station chosen (click, arrows, the decoder's pick): its own logo or nothing, slides queued before the change dropped; `DabDecoder` drops queued pictures on a new station. Graphicx `Table::scrollBar` (default on): ▐ thumb when the rows do not fit, click / drag on it, and the selection no longer pulls the view back on every draw (the wheel can scroll away). Tests: test_dsp (+5 pacer), test_server (+1 Device list), Graphicx test-controls (+4). |
 | 2026-12-05 | **FT8 / FT4 dashboard and plain-language messages** (asked by Gustavo: "create a dashboard for the most users and can be filtered for distance and most users on ft8 ft4", "do not change the map actual size, locate it somewhere else", "also translate what the codes used means on the list when displaying"). `HeardList::activity(now, window, proto, band)` → `HeardActivity` per call (decodes, best / last SNR, first / last, bands in band order, modes, locator given or remembered, country, distance and bearing), most decodes first; `Radio::heardActivity` (printable calls). Ui: the dashboard (action `ftx.dashboard`, key P while FT8 / FT4 runs, saved as `ftx_dash`) in place of the spectrum and waterfall only, so the decoder panel and its map keep their size: Dropdowns Distance (any, <500, 500-2000, 2000-5000, 5000-10000, >10000 km, DX >3000 km), Sort (most heard, farthest, nearest, best signal, latest), Show (all, top 10/25/50/100), Mode (FT8 + FT4, FT8, FT4), Band (the bands heard in 6 h), Last (15 min, 1, 3, 6 h), saved as `ftx_*`; one filter row from 150 columns, two below; a sortable Table; totals, most heard, farthest; BarCharts by distance (all stations in the window) and by direction (those shown); a row picked highlights the station on the decoder panel's map, Enter says it. `ftxMeaning(text)`: CQ / QRZ / CQ DX, POTA, SOTA, WWFF, IOTA, TEST, FD, RU, continents, a frequency; reply with locator; report; R report; RRR; RR73; 73; two calls; "" for free text. `FtxDecoder::setExplain` (default on; *Explain messages* in the Decoder section, `ft_explain`) appends "→ meaning" to each line. Tests: test_decoders_ftx (+10 meanings, +7 activity: 173), test_ui_layout (explained lines; dashboard filters, summary, charts, table, the map kept, P back). |
 | 2026-12-05 | **FT8 / FT4 world map** (asked by Gustavo: "on the FT8 and FT4 put a small world map <zoomable> pointing where the transmissions are coming from"). `HeardList::gridOf` (a call's locator, given or remembered) and `home`; `Radio::heardSpots(now, window, proto)` (one per call, its latest decode, locator to lat/lon by `Locator::toLatLon`, printable calls) and `Radio::heardHome`. Ui: a `MapView` framed beside the decoded text while FT8 or FT4 runs and the window is 100 columns or wider (36 %, 34-90 columns); the built-in world map shared with ADS-B (`world()`, read once); markers remade once a second from the last 30 minutes, coloured by SNR (Turbo, -24 to +10 dB), older slots dimmed, a great-circle line (cut at the 180th meridian) from the receiver's locator to each station of the latest slot and to the one picked; first view the whole world around the receiver; a click says call, locator, SNR, band, distance and bearing. `--discover` (headless): listens 3 s for TUIRadio servers on the network and prints address, name, device, frequency, rate, clients. Test: `test_ui_layout` (demo 20 m FT8 dial: stations on the map, a call drawn inside it, gone with the decoder). |
 | 2026-12-05 | **Network server and discovery** (asked by Gustavo: "a device server ... server mode, it will broadcast on the network on an interval of 2 secs, and the client ... a pop up window with discovery, the client can highlight the one it wants and connect, also have a headless server mode ... leave a server always running"). `src/app/Server.{h,cpp}`: `IqServer` (rtl_tcp protocol: "RTL0" header, tuner type 5, 29 gains; commands 0x01 freq, 0x02 rate, 0x03/0x04 gain, 0x05 ppm, 0x08 AGC, 0x09 direct sampling, 0x0e bias tee; dual-stack listen, at most N clients (default 4, 1-32), per client a reader and a writer thread and a 48-block queue that drops the oldest when the client reads too slowly, 3 s send timeout), `DiscoveryBeacon` (every 2 s: "TUIRADIO-IQ 1" + key=value lines, at most 1 KB, to each IPv4 interface's broadcast address and 127.0.0.1, UDP 41235), `DiscoveryListener` (host from the sender, every value checked and printable, one row per server id, forgotten after 7 s, at most 64). `ServerRadio.{h,cpp}`: `SharedRadio` binds them to a Radio (a client's frequency → `Radio::tuneCenter`, the stick's exact centre; `Radio::setIqTap` hands the bytes over). **Headless**: `--server` (+ `--server-port`, `--server-clients`, `--server-name`, `--server-bind`): `Radio::setDspEnabled(false)` (samples only to the clients), status every 10 s, clients coming and going, Ctrl-C / SIGTERM stop, the Radio's reconnection keeps it alive across unplugging. **Interface**: *Device > Share this receiver on the network* (SHARED in the status bar, remembered as `share=1`; port `server_port`), *Device > Network servers...* (a list refreshed twice a second while open; this computer's own server shown as "(this one)" and not pickable, a full one greyed; Enter connects via `makeTcpSource` with the beacon's range, rate and centre; *Type an address*). `TcpSource` takes the far receiver's top frequency (a HackRF's 6 GHz). Tests: `test_server` (28: beacon round trip, hostile and random beacons, a real client through IqServer (header, IQ in order, frequency / rate / gain reaching the receiver, the client limit, leaving), discovery found and forgotten, a shared demo Radio received), `test_ui_layout` (Share → SHARED; a server on the network listed, this one marked; Esc; unshared). |

@@ -1217,6 +1217,7 @@ struct DabDecoder::Impl {
             c->label = stl[i].label;
             c->format = stl[i].format;
             sel.swap(c);
+            images.clear();  // the last station's slides (its logo) are not this one's
             if (codecs) codecs->reset();
             hasAacFmt = false;
             audioDesc.clear();

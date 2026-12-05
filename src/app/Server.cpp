@@ -56,7 +56,7 @@ double serverClock() {
 
 namespace {
 
-const std::size_t kQueueBlocks = 48;   // per client (~0.6 s at 2.4 MS/s with the usual blocks)
+const std::size_t kQueueBlocks = 120;  // per client (~1.5 s at 2.4 MS/s with the usual blocks: a Wi-Fi stall)
 const int kIoTimeoutMs = 3000;
 const std::size_t kMaxBeacon = 1024;
 
@@ -384,6 +384,8 @@ void IqServer::acceptLoop() {
         }
         int one = 1;
         setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        int big = 4 << 20;  // a big send buffer: the network's stalls absorbed by the kernel first
+        setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, &big, sizeof(big));
         noSigpipe(cfd);
         timeval tv;
         tv.tv_sec = kIoTimeoutMs / 1000;

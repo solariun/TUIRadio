@@ -35,6 +35,8 @@
 #include "Radio.h"
 
 #include "../dsp/AudioFilters.h"
+#include "../dsp/AudioPacer.h"
+#include "../dsp/Hilbert.h"
 
 #include "SafeText.h"
 
@@ -198,9 +200,11 @@ bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
         error = "the source has no usable sample rate";
         return false;
     }
-    center_ = source_->tunable() ? settings_.frequency - rate / 4 : source_->centerFrequency();
-    if (source_->tunable() && center_ <= 0) center_ = settings_.frequency + rate / 4;
-    if (source_->tunable()) source_->setCenterFrequency(center_);
+    // (a transceiver keeps its own dial: TUIRadio follows it, below)
+    const bool transceiver = source_->audioSource();
+    center_ = source_->tunable() && !transceiver ? settings_.frequency - rate / 4 : source_->centerFrequency();
+    if (source_->tunable() && !transceiver && center_ <= 0) center_ = settings_.frequency + rate / 4;
+    if (source_->tunable() && !transceiver) source_->setCenterFrequency(center_);
     sourceDown_ = false;
     sourceStatus_.clear();
     if (!source_->start(error)) {
@@ -215,6 +219,7 @@ bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
     } else {
         applySourceSettings();
         center_ = source_->centerFrequency();
+        if (transceiver && center_ > 0) settings_.frequency = center_;
     }
     lastBlockAt_ = steadySeconds();
     spectrum_.setSize(settings_.fftSize);
@@ -256,7 +261,7 @@ void Radio::applyStages() {
 bool Radio::reopenSource(std::string& error) {
     source_->stop();
     source_->queue().clear();
-    if (source_->tunable() && center_ > 0) source_->setCenterFrequency(center_);
+    if (source_->tunable() && !source_->audioSource() && center_ > 0) source_->setCenterFrequency(center_);
     if (!source_->start(error)) {
         source_->stop();
         return false;
@@ -406,6 +411,14 @@ void Radio::applyReceiver() {
     c.audioHighPass = settings_.audioHighPass;
     c.audioLowPass = settings_.audioLowPass;
     applyFilters(settings_, c);
+    if (source_->audioSource()) {
+        // A transceiver's sound (made analytic, the dial at 0 Hz): its real
+        // part as it is; the mode is the radio's own (setMode).
+        c.offsetHz = 0;
+        c.mode = dsp::Mode::DSB;
+        c.bandwidthHz = 20000;
+        c.stereo = false;
+    }
     receiver_->configure(c);
     receiverDirty_ = false;
 }
@@ -419,6 +432,13 @@ void Radio::tune(double hz) {
         hz = std::max(center_ - half, std::min(center_ + half, hz));
     }
     settings_.frequency = hz;
+    if (source_->audioSource()) {  // a transceiver: its dial is the centre
+        center_ = hz;
+        source_->setCenterFrequency(hz);
+        receiverDirty_ = true;
+        decoderReset_ = true;
+        return;
+    }
     double rate = source_->sampleRate();
     const bool move = centerOnDial_ ? std::fabs(hz - center_) > 1 : std::fabs(hz - center_) > rate * 0.4;
     if (source_->tunable() && move) {
@@ -462,6 +482,7 @@ void Radio::nudge(double hz) {
 
 void Radio::setMode(dsp::Mode m) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (source_->audioSource()) source_->setRadioMode(dsp::modeName(m));  // (the radio demodulates)
     settings_.mode = m;
     settings_.bandwidth = 0;
     receiverDirty_ = true;
@@ -1489,6 +1510,16 @@ void Radio::loopOnce() {
     // everything else sees it, as dsp::DcBlocker's contract asks.
     dsp::DcBlocker dc;
     double dcRate = 0;
+    // a network receiver: the sound paced through a jitter buffer (below)
+    const bool network = source_->deviceId().compare(0, 4, "tcp:") == 0;
+    double netTarget = 0.4;  // seconds of sound kept queued (deepened by 0.15 s each time it runs dry, at most 1 s)
+    bool netStarted = false;
+    dsp::AudioPacer pacer;
+    std::vector<float> paced, netSilence;
+    // a transceiver's sound (ICOM): 16-bit mono, made analytic for the IQ path
+    const bool transceiver = source_->audioSource();
+    dsp::Hilbert hilbert;
+    std::vector<float> pcm;
 
     while (running_) {
         double arrived = 0;
@@ -1497,7 +1528,7 @@ void Radio::loopOnce() {
             // Baseband recording: the bytes as they came; a write error (a
             // full disk) ends it rather than leaving a hole.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (iqRec_) {
+            if (iqRec_ && !transceiver) {
                 if (std::fwrite(&block[0], 1, block.size(), iqRec_) == block.size()) {
                     iqRecBytes_ += block.size();
                 } else {
@@ -1509,7 +1540,7 @@ void Radio::loopOnce() {
         lastBlockAt_ = steadySeconds();
         {
             std::lock_guard<std::mutex> lock(tapMutex_);
-            if (tap_) tap_(&block[0], block.size());  // (the network server copies it into its clients' queues)
+            if (tap_ && !transceiver) tap_(&block[0], block.size());  // (the network server copies it into its clients' queues)
         }
         if (!dspEnabled_) continue;
         Clock::time_point begin = Clock::now();
@@ -1517,6 +1548,20 @@ void Radio::loopOnce() {
         bool iqCorrection = true, invertIq = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (transceiver) {
+                // The radio's own dial or mode turned: TUIRadio follows.
+                double hz = 0;
+                std::string m;
+                if (source_->takeRadioChange(hz, m)) {
+                    if (hz > 0 && std::fabs(hz - center_) >= 1) {
+                        settings_.frequency = center_ = hz;
+                        decoderReset_ = true;
+                    }
+                    dsp::Mode mode;
+                    if (!m.empty() && dsp::parseMode(m, mode)) settings_.mode = mode;
+                    receiverDirty_ = true;
+                }
+            }
             center = center_;
             iqCorrection = settings_.iqCorrection;
             invertIq = settings_.invertIq;
@@ -1530,12 +1575,24 @@ void Radio::loopOnce() {
                 flushAudio_ = false;
             }
         }
-        // Overload: count samples at the very ends of the 8-bit range.
-        for (size_t i = 0; i < block.size(); i += 16) {
-            ++railsTotal;
-            if (block[i] < 2 || block[i] > 253) ++rails;
+        if (transceiver) {
+            pcm.resize(block.size() / 2);
+            for (size_t i = 0; i < pcm.size(); ++i) {
+                const short v = static_cast<short>(block[2 * i] | block[2 * i + 1] << 8);
+                pcm[i] = v / 32768.0f;
+                ++railsTotal;
+                if (v < -32700 || v > 32700) ++rails;  // (the radio's AF output clipping)
+            }
+            hilbert.process(pcm.empty() ? 0 : &pcm[0], pcm.size(), iq);
+        } else {
+            // Overload: count samples at the very ends of the 8-bit range.
+            for (size_t i = 0; i < block.size(); i += 16) {
+                ++railsTotal;
+                if (block[i] < 2 || block[i] > 253) ++rails;
+            }
+            dsp::convertU8(&block[0], block.size(), iq);  // count = bytes
         }
-        dsp::convertU8(&block[0], block.size(), iq);  // count = bytes
+        if (iq.empty()) continue;
         if (source_->sampleRate() != dcRate) {
             dcRate = source_->sampleRate();
             dc.setSampleRate(dcRate > 0 ? dcRate : 2048000);
@@ -1545,7 +1602,7 @@ void Radio::loopOnce() {
         // correction: the DC offset removed (both from the Settings panel).
         if (invertIq)
             for (std::size_t k = 0; k < iq.size(); ++k) iq[k] = dsp::Complex(iq[k].imag(), iq[k].real());
-        if (!iq.empty() && iqCorrection) dc.process(&iq[0], iq.size(), center);
+        if (!iq.empty() && iqCorrection && !transceiver) dc.process(&iq[0], iq.size(), center);
         {
             // AUTO (while listening) and the Signal Monitor see every block.
             std::lock_guard<std::mutex> al(analysisMutex_);
@@ -1561,7 +1618,7 @@ void Radio::loopOnce() {
             std::lock_guard<std::mutex> hl(historyMutex_);
             const double r = source_->sampleRate();
             // (rates are within kMaxSampleRate: at most 800 MB at 20 MS/s; 0 = none kept)
-            const size_t cap = r > 0 && r <= 20e6 ? static_cast<size_t>(r * 2 * kHistorySeconds) : 0;
+            const size_t cap = r > 0 && r <= 20e6 && !transceiver ? static_cast<size_t>(r * 2 * kHistorySeconds) : 0;
             if (history_.size() != cap || historyCenter_ != center || historyRate_ != r) {
                 history_.assign(cap, 127);
                 historyPos_ = historyFill_ = 0;
@@ -1579,8 +1636,32 @@ void Radio::loopOnce() {
         audio.clear();
         receiver_->process(&iq[0], iq.size(), audio);
         size_t frames = audio.size() / 2;
-        // Keep the audio delay bounded (clock drift between stick and card).
-        if (!decoderAudio_ && !replaying_ && audio_->queuedSeconds() < 0.25) {
+        if (!decoderAudio_ && !replaying_ && network) {
+            // A receiver on the network delivers in bursts (Wi-Fi: gaps of 100-250 ms):
+            // a jitter buffer of netTarget seconds, held there by playing a fraction of a
+            // percent faster or slower (no block thrown away, no click).  At the start the
+            // cushion is laid at once; run dry, it is laid again and made deeper (one
+            // short gap rather than a crackle, and the next stall of that size covered).
+            double q = audio_->queuedSeconds();
+            if (q < 0.02 && audio_->rate() > 0) {
+                if (netStarted) netTarget = std::min(1.0, netTarget + 0.15);
+                netStarted = true;
+                netSilence.assign(static_cast<size_t>(audio_->rate() * netTarget) * 2, 0.0f);
+                audio_->write(&netSilence[0], netSilence.size() / 2);
+                pacer.reset();
+                q = audio_->queuedSeconds();
+            }
+            if (q < netTarget + 0.8 && frames > 0) {
+                const double ratio = 1 + std::max(-0.005, std::min(0.005, (q - netTarget) * 0.02));
+                paced.clear();
+                pacer.process(&audio[0], frames, ratio, paced);
+                if (!paced.empty()) audio_->write(&paced[0], paced.size() / 2);
+            } else if (frames > 0) {
+                pacer.reset();  // far too much queued (a long stall's burst): this block goes
+            }
+            tapAudio(audio.empty() ? 0 : &audio[0], frames);
+        } else if (!decoderAudio_ && !replaying_ && audio_->queuedSeconds() < 0.25) {
+            // Keep the audio delay bounded (clock drift between stick and card).
             audio_->write(audio.empty() ? 0 : &audio[0], frames);
             tapAudio(audio.empty() ? 0 : &audio[0], frames);
         }
@@ -1635,7 +1716,7 @@ void Radio::loopOnce() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (frame) {
             snap_.spectrum = spectrum_.powerDb();
-            if (hideCentre_ && !snap_.spectrum.empty())
+            if (hideCentre_ && !transceiver && !snap_.spectrum.empty())  // (a transceiver's sound has no DC spike)
                 flattenCentre(snap_.spectrum, rate / static_cast<double>(snap_.spectrum.size()));
             ++snap_.spectrumSerial;
         }

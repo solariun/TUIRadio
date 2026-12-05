@@ -116,6 +116,13 @@ int main() {
         check(std::fabs(center - 433.92e6) < 1 && std::fabs(rate - 2.4e6) < 1, "the client's frequency and rate reach the receiver",
               std::to_string(center.load()) + " " + std::to_string(rate.load()));
         check(client->maxFrequency() == 6e9, "client: the range from the beacon (6 GHz)");
+        {
+            const std::string id = client->deviceId();
+            const std::vector<DeviceChoice> devs = availableDevices(id, client->name());
+            check(id == "tcp:127.0.0.1:" + std::to_string(port) && !devs.empty() && devs.back().kind == DeviceChoice::Network &&
+                      devs.back().id == id && devs.back().label.find("Network: 127.0.0.1:") == 0,
+                  "client: the Device list shows the network receiver (not the demo band)", id + " / " + (devs.empty() ? "" : devs.back().label));
+        }
         client->setGain(20.7);
         sleepMs(200);
         check(std::fabs(gain - 20.7) < 0.05, "gain in tenths of a dB reaches the receiver");

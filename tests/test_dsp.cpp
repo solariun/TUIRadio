@@ -25,7 +25,9 @@
 //  Build (one-off, from the repository root):
 //    c++ -std=c++11 -O2 src/dsp/*.cpp tests/test_dsp.cpp -o test_dsp
 // ============================================================================
+#include "../src/dsp/AudioPacer.h"
 #include "../src/dsp/Fft.h"
+#include "../src/dsp/Hilbert.h"
 #include "../src/dsp/Receiver.h"
 
 #include <algorithm>
@@ -584,9 +586,74 @@ void testZeroRate() {
     }
 }
 
+// A transceiver's sound made analytic: the real part is the sound itself
+// (delayed), and a tone shows above the dial only (its mirror image below
+// at least 40 dB down), across block joins.
+void testHilbert() {
+    const double fs = 48000, f = 1500, pi = 3.14159265358979323846;
+    Hilbert h;
+    std::vector<float> x(4800);
+    std::vector<Complex> all, part;
+    for (int b = 0; b < 10; ++b) {
+        for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(0.5 * std::sin(2 * pi * f * (b * 4800.0 + i) / fs));
+        h.process(&x[0], 477, part);  // (uneven blocks)
+        all.insert(all.end(), part.begin(), part.end());
+        h.process(&x[477], x.size() - 477, part);
+        all.insert(all.end(), part.begin(), part.end());
+    }
+    double err = 0;
+    for (std::size_t i = 1000; i < all.size(); ++i) {
+        const double want = 0.5 * std::sin(2 * pi * f * (static_cast<double>(i) - h.delay()) / fs);
+        err = std::max(err, std::fabs(all[i].real() - want));
+    }
+    check(err < 1e-5, "Hilbert: the real part is the sound, delayed", std::to_string(err));
+    // Positive and negative frequency content at +-f (a single-bin DFT).
+    Complex pos(0, 0), neg(0, 0);
+    for (std::size_t i = 1000; i < all.size(); ++i) {
+        const double ph = 2 * pi * f * static_cast<double>(i) / fs;
+        pos += all[i] * Complex(static_cast<float>(std::cos(ph)), static_cast<float>(-std::sin(ph)));
+        neg += all[i] * Complex(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)));
+    }
+    const double rej = 20 * std::log10(std::abs(pos) / std::max(1e-12, static_cast<double>(std::abs(neg))));
+    check(rej > 40, "Hilbert: 1.5 kHz above the dial only", std::to_string(rej) + " dB");
+}
+
+// The network jitter buffer's pacer: ratio 1 changes nothing; 1.004 gives 0.4 %
+// fewer frames; a tone stays smooth across the block joins (no click).
+void testAudioPacer() {
+    std::vector<float> in;
+    const size_t n = 48000;
+    for (size_t i = 0; i < n; ++i) {
+        const float v = static_cast<float>(0.5 * std::sin(2 * 3.141592653589793 * 440.0 * i / 48000.0));
+        in.push_back(v);
+        in.push_back(-v);
+    }
+    for (int k = 0; k < 2; ++k) {
+        const double ratio = k == 0 ? 1.0 : 1.004;
+        dsp::AudioPacer p;
+        std::vector<float> out;
+        for (size_t at = 0; at < n; at += 333) p.process(&in[2 * at], std::min<size_t>(333, n - at), ratio, out);
+        const double frames = out.size() / 2.0, want = n / ratio;
+        double worst = 0;
+        for (size_t i = 2; i < out.size(); i += 2) worst = std::max(worst, static_cast<double>(std::fabs(out[i] - out[i - 2])));
+        const double step = 0.5 * 2 * 3.141592653589793 * 440.0 / 48000.0 * ratio;  // the tone's largest step per frame
+        check(std::fabs(frames - want) <= 2, std::string("pacer: ratio ") + (k ? "1.004" : "1") + " frames out",
+              std::to_string(frames) + " want " + std::to_string(want));
+        check(worst <= step * 1.02, std::string("pacer: ratio ") + (k ? "1.004" : "1") + " no jump at the joins",
+              std::to_string(worst) + " vs " + std::to_string(step));
+        if (k == 0) {
+            bool same = out.size() == in.size();
+            for (size_t i = 0; same && i < out.size(); ++i) same = out[i] == in[i];
+            check(same, "pacer: ratio 1 gives the input unchanged");
+        }
+    }
+}
+
 int main() {
     std::printf("OFFgrid-SDR DSP self-test\n");
     testFft();
+    testAudioPacer();
+    testHilbert();
     testConvert();
     testResamplerCount();
     testTinyBlocks();

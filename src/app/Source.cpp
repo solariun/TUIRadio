@@ -76,6 +76,8 @@
 #include "../audio/AudioFile.h"
 #include "../decoders/vara/Vara.h"
 #include "../hackrf/HackRf.h"
+#include "../icom/Profiles.h"
+#include "IcomSource.h"
 #include "../rtlsdr/RtlSdr.h"
 #include "../sdrconnect/SdrConnect.h"
 
@@ -274,6 +276,11 @@ public:
         }
         int one = 1;
         setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        // A big receive buffer and a deeper queue ride out the network's bursts
+        // (Wi-Fi stalls of 100-250 ms; at 2.4 MS/s that is up to 1.2 MB).
+        int big = 4 << 20;
+        setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &big, sizeof(big));
+        queue_.setMaxBlocks(160);  // 160 x 32 KB: about 1 s at 2.4 MS/s
 #ifdef SO_NOSIGPIPE
         setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
@@ -370,6 +377,7 @@ public:
     }
 
     std::string name() const { return "rtl_tcp " + hostPort_; }
+    std::string deviceId() const { return "tcp:" + hostPort_; }
     double sampleRate() const { return rate_; }
     bool setSampleRate(double hz) {
         rate_ = hz;
@@ -1133,6 +1141,28 @@ std::vector<DeviceChoice> availableDevices() {
     return out;
 }
 
+std::vector<DeviceChoice> availableDevices(const std::string& currentId, const std::string& currentName) {
+    std::vector<DeviceChoice> v = availableDevices();
+    // The ICOM radios set up in Settings > ICOM radios.
+    icom::Profiles profiles;
+    std::string err;
+    if (profiles.load(icomProfilesPath(), err))
+        for (std::size_t i = 0; i < profiles.all().size(); ++i) {
+            const icom::Profile& p = profiles.all()[i];
+            DeviceChoice c = {DeviceChoice::Icom, static_cast<int>(i),
+                              "ICOM: " + printable(p.name, false, 32) + " (" +
+                                  (p.network ? "network " + printable(p.host, false, 64) : std::string("USB")) + ")",
+                              "icom:" + p.name};
+            v.push_back(c);
+        }
+    if (currentId.compare(0, 4, "tcp:") == 0) {
+        DeviceChoice c = {DeviceChoice::Network, -1, "Network: " + currentId.substr(4), currentId};
+        if (!currentName.empty() && currentName.find(currentId.substr(4)) == std::string::npos) c.label += " (" + currentName + ")";
+        v.push_back(c);
+    }
+    return v;
+}
+
 bool rememberDevice(const std::string& id) {
     return id.compare(0, kRtlIdPrefix.size(), kRtlIdPrefix) == 0 ||
            id.compare(0, kHackRfIdPrefix.size(), kHackRfIdPrefix) == 0;
@@ -1149,6 +1179,15 @@ std::unique_ptr<Source> makeSource(const DeviceChoice& c, double sampleRate, dou
     switch (c.kind) {
         case DeviceChoice::Rtl: return makeRtlSource(c.index);
         case DeviceChoice::HackRf: return makeHackRfSource(c.index);
+        case DeviceChoice::Network: return makeTcpSource(c.id.substr(4));
+        case DeviceChoice::Icom: {
+            icom::Profiles profiles;
+            std::string err;
+            profiles.load(icomProfilesPath(), err);
+            const int i = profiles.find(c.id.substr(5));
+            if (i >= 0) return makeIcomSource(profiles.all()[static_cast<std::size_t>(i)]);
+            return std::unique_ptr<Source>();  // (deleted since the list was made: "no receiver")
+        }
         default: return makeDemoSource(sampleRate, centerHz);
     }
 }

@@ -75,6 +75,7 @@
 #include <map>
 #include <fstream>
 #include <sstream>
+#include <sys/stat.h>
 #include <sys/time.h>
 
 #include "../decoders/Adsb.h"
@@ -90,6 +91,11 @@
 #include "Bookmarks.h"
 #include "Channels.h"
 #include "../decoders/vara/Vara.h"
+#include "../icom/AudioInput.h"
+#include "../icom/Civ.h"
+#include "../icom/Profiles.h"
+#include "../icom/Serial.h"
+#include "IcomSource.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
 #include "ServerRadio.h"
@@ -276,6 +282,9 @@ struct Ui::Impl {
     ListBox decServices;
     TextView decServiceText;
     ImageView decSlide;
+    unsigned slideService = 0;   // the station the slide (logo) belongs to (0: none chosen yet)
+    bool slideIsLogo = true;     // the picture shown is the station's logo (a SlideShow picture replaces it)
+    std::map<unsigned, Image> stationLogos;  // DAB SPI logos by station ID (the ensemble's, at most 64)
     std::vector<dec::Service> services;
     void setDecoderTitle(const std::string& title);
     void savePictureIfAny();
@@ -291,6 +300,23 @@ struct Ui::Impl {
     bool lastInputMouse = false;    // the last event was the mouse (App::eventFilter)
     std::vector<DeviceChoice> settingsDevices;
     std::vector<double> rateChoices;
+    // Settings > ICOM radios: the profiles (icom.ini, 0600) and the one in
+    // the fields.  The choices' lists are those of the last build.
+    icom::Profiles icomProfiles;
+    bool icomLoaded = false, icomBuilt = false, icomFresh = false, icomBuiltUsb = false;  // fresh: icomForm just loaded (nothing to collect)
+    std::vector<icom::SerialPortInfo> icomSerials;
+    std::vector<icom::AudioDevice> icomAudios;
+    int icomSel = 0;          // "Radio profile": an index, or the last ("New radio")
+    std::string icomEditing;  // the profile's saved name ("" = a new one)
+    icom::Profile icomForm;   // the fields
+    int icomLink = 0, icomRateIdx = 3, icomSerialIdx = 0, icomBaudIdx = 5, icomAudioIdx = 0, icomModelIdx = 0;
+    std::string icomCivText;
+    void icomToForm(int index);
+    void icomCollect();
+    bool icomFromForm(icom::Profile& p);
+    void buildIcomSection();
+    void icomSave(bool connect);
+    void icomDelete();
     int setDevice = 0, setRate = 0, setDirect = 0, setPpm = 0, setOffsetMode = 0, setModeIdx = 0, setStep = 0, setDeemph = 1,
         setNr = 0, setRecType = 0;
     double setOffsetMhz = 0;
@@ -725,6 +751,9 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     pictureId = ~0u;
     decServiceText.clear();
     decSlide.image = Image();
+    slideService = 0;
+    slideIsLogo = true;
+    stationLogos.clear();
     services.clear();
     decoderPage = kind == dec::Kind::Hell ? PageStrip
                   : kind == dec::Kind::Fax || kind == dec::Kind::Sstv ? PagePicture
@@ -868,7 +897,7 @@ void Ui::Impl::openDecoderMenu() { toolbar.activate(1); }
 // ----------------------------------------------------------------- devices --
 
 void Ui::Impl::fillDeviceMenu(Menu& m) {
-    deviceChoices = availableDevices();  // (scanned each time the menu opens: plugged in or out since)
+    deviceChoices = availableDevices(radio.sourceId(), radio.sourceName());  // (scanned each time the menu opens: plugged in or out since)
     const std::string current = radio.sourceId();
     m.items.clear();
     for (size_t i = 0; i < deviceChoices.size(); ++i)
@@ -2643,7 +2672,7 @@ void Ui::Impl::buildSettings() {
     for (size_t i = 0; i < maps.size(); ++i) mapChoices.push_back(colormapName(maps[i]));
     const char* fmDisp[] = {"Top", "Bottom", "Off"};
     const char* planPos[] = {"Top", "Bottom"};
-    settingsDevices = availableDevices();
+    settingsDevices = availableDevices(radio.sourceId(), radio.sourceName());
     std::vector<std::string> devices;
     for (size_t i = 0; i < settingsDevices.size(); ++i) devices.push_back(settingsDevices[i].label);
     const double rate = snap.sampleRate > 0 ? snap.sampleRate : options.sampleRate;
@@ -2729,6 +2758,7 @@ void Ui::Impl::buildSettings() {
         .choice("Position", std::vector<std::string>(planPos, planPos + 2), &setPlanPos)
         .check("Show band plan", &setPlanOn)
         .note(planNote);
+    buildIcomSection();  // (ICOM transceivers: their profiles; each also in Source > Device)
     // Decoder (D39): the running decoder's controls.
     settingsDecoderKey = snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string();
     if (snap.decoderOn && snap.decoderKind == dec::Kind::Rtty) {
@@ -3038,6 +3068,16 @@ void Ui::Impl::applySetting(const std::string& label) {
             }
         }
         applyDecoderValues();
+        return;
+    }
+    if (label == "Radio profile") {
+        icomToForm(icomSel);
+        buildSettings();
+        return;
+    }
+    if (label == "Connection") {
+        icomCollect();
+        buildSettings();  // (its own fields)
         return;
     }
     if (label == "Device") {
@@ -3572,6 +3612,210 @@ void Ui::Impl::fmRenameList() {
         fmList = cleanLead(text);
         buildSettings();
     });
+}
+
+// ------------------------------------------------------------ ICOM radios --
+
+namespace {
+const int kIcomRates[] = {8000, 16000, 24000, 48000};
+const int kIcomBauds[] = {4800, 9600, 19200, 38400, 57600, 115200};
+}  // namespace
+
+// The fields from profile `index` (past the end: a new, empty one).
+void Ui::Impl::icomToForm(int index) {
+    const std::vector<icom::Profile>& all = icomProfiles.all();
+    if (index >= 0 && index < static_cast<int>(all.size())) {
+        icomForm = all[static_cast<size_t>(index)];
+        icomEditing = icomForm.name;
+    } else {
+        icomForm = icom::Profile();
+        icomEditing.clear();
+    }
+    icomLink = icomForm.network ? 0 : 1;
+    icomRateIdx = 3;
+    for (int i = 0; i < 4; ++i)
+        if (kIcomRates[i] == icomForm.rate) icomRateIdx = i;
+    icomBaudIdx = 5;
+    for (int i = 0; i < 6; ++i)
+        if (kIcomBauds[i] == icomForm.baud) icomBaudIdx = i;
+    icomCivText = icomForm.civ ? fmt("%02X", icomForm.civ) : std::string();
+    icomFresh = true;
+}
+
+// The choices (indices into the last build's lists) back into icomForm.
+void Ui::Impl::icomCollect() {
+    if (icomFresh) return;  // (the indices still belong to the profile shown before)
+    icomForm.network = icomLink == 0;
+    if (!icomBuiltUsb) {
+        icomForm.rate = kIcomRates[std::max(0, std::min(3, icomRateIdx))];
+    } else {  // (the USB fields were on screen)
+        icomForm.baud = kIcomBauds[std::max(0, std::min(5, icomBaudIdx))];
+        if (icomSerialIdx >= 0 && icomSerialIdx < static_cast<int>(icomSerials.size()))
+            icomForm.serial = icomSerials[static_cast<size_t>(icomSerialIdx)].path;
+        if (icomAudioIdx == 0) icomForm.audio.clear();
+        else if (icomAudioIdx - 1 < static_cast<int>(icomAudios.size())) icomForm.audio = icomAudios[static_cast<size_t>(icomAudioIdx - 1)].id;
+    }
+    const std::vector<icom::Model>& models = icom::models();
+    if (icomModelIdx == 0) icomForm.model.clear();
+    else if (icomModelIdx - 1 < static_cast<int>(models.size())) icomForm.model = models[static_cast<size_t>(icomModelIdx - 1)].name;
+}
+
+bool Ui::Impl::icomFromForm(icom::Profile& p) {
+    icomCollect();
+    p = icomForm;
+    std::string civ = icomCivText;
+    while (!civ.empty() && civ[0] == ' ') civ.erase(0, 1);
+    while (!civ.empty() && civ[civ.size() - 1] == ' ') civ.erase(civ.size() - 1);
+    if (civ.size() > 2 && (civ[0] == '0') && (civ[1] == 'x' || civ[1] == 'X')) civ = civ.substr(2);
+    p.civ = 0;
+    if (!civ.empty() && civ != "auto") {
+        char* end = 0;
+        const unsigned long v = std::strtoul(civ.c_str(), &end, 16);
+        if (*end || v == 0 || v > 0xDF) {
+            showMessage("ICOM radios", "The CI-V address is two hex digits (the radio's CI-V Address, e.g. 94 or A4), or empty for automatic.");
+            return false;
+        }
+        p.civ = static_cast<unsigned char>(v);
+    }
+    const std::string problem = p.problem();
+    if (!problem.empty()) {
+        showMessage("ICOM radios", "Not saved: " + problem + ".");
+        return false;
+    }
+    return true;
+}
+
+void Ui::Impl::buildIcomSection() {
+    if (!icomLoaded) {
+        icomLoaded = true;
+        std::string err;
+        if (!icomProfiles.load(icomProfilesPath(), err)) say(err);
+        // The radio in use, else the first (none: a new one).
+        int pick = 0;
+        const std::string id = radio.sourceId();
+        if (id.compare(0, 5, "icom:") == 0 && icomProfiles.find(id.substr(5)) >= 0) pick = icomProfiles.find(id.substr(5));
+        icomSel = pick;
+        icomToForm(pick);
+    } else if (icomBuilt) {
+        icomCollect();  // (a rebuild keeps what was chosen)
+    }
+    icomBuilt = true;
+    icomFresh = false;
+    icomBuiltUsb = icomLink != 0;
+    const std::vector<icom::Profile>& all = icomProfiles.all();
+    std::vector<std::string> names;
+    for (size_t i = 0; i < all.size(); ++i) names.push_back(printable(all[i].name, false, 32) + (all[i].network ? "  (network)" : "  (USB)"));
+    names.push_back("New radio...");
+    icomSel = std::max(0, std::min(static_cast<int>(names.size()) - 1, icomSel));
+    const char* links[] = {"Network (LAN / Wi-Fi)", "USB cable"};
+    std::vector<std::string> models(1, "Unknown (ask the radio)");
+    const std::vector<icom::Model>& known = icom::models();
+    icomModelIdx = 0;
+    for (size_t i = 0; i < known.size(); ++i) {
+        models.push_back(known[i].name);
+        if (icomForm.model == known[i].name) icomModelIdx = static_cast<int>(i) + 1;
+    }
+    settings.section("ICOM radios", false)
+        .choice("Radio profile", names, &icomSel)
+        .text("Profile name", &icomForm.name, "IC-705 shack")
+        .choice("Connection", std::vector<std::string>(links, links + 2), &icomLink)
+        .choice("Model", models, &icomModelIdx);
+    if (icomLink == 0) {
+        std::vector<std::string> rates;
+        for (int i = 0; i < 4; ++i) rates.push_back(fmt("%d kHz", kIcomRates[i] / 1000));
+        settings.text("Radio address", &icomForm.host, "192.168.1.50")
+            .number("Control port", &icomForm.port, 1, 65535)
+            .text("User", &icomForm.user, "the radio's Network User")
+            .password("Password", &icomForm.password)
+            .choice("Audio rate", rates, &icomRateIdx);
+    } else {
+        icomSerials = icom::serialPorts();
+        icomSerialIdx = -1;
+        for (size_t i = 0; i < icomSerials.size(); ++i)
+            if (icomSerials[i].path == icomForm.serial) icomSerialIdx = static_cast<int>(i);
+        if (icomSerialIdx < 0 && !icomForm.serial.empty()) {  // saved, but not plugged in now
+            icom::SerialPortInfo saved;
+            saved.path = icomForm.serial;
+            saved.label = icomForm.serial + " (not found now)";
+            icomSerials.push_back(saved);
+            icomSerialIdx = static_cast<int>(icomSerials.size()) - 1;
+        }
+        std::vector<std::string> ports;
+        for (size_t i = 0; i < icomSerials.size(); ++i) ports.push_back(printable(icomSerials[i].label, false, 60));
+        if (ports.empty()) ports.push_back("(no serial port found: plug the radio in, then Refresh devices)");
+        icomSerialIdx = std::max(0, icomSerialIdx);
+        icomAudios = icom::audioInputs();
+        std::vector<std::string> inputs(1, "Automatic (the radio's USB sound)");
+        icomAudioIdx = 0;
+        for (size_t i = 0; i < icomAudios.size(); ++i) {
+            inputs.push_back(printable(icomAudios[i].name, false, 60));
+            if (icomAudios[i].id == icomForm.audio) icomAudioIdx = static_cast<int>(i) + 1;
+        }
+        std::vector<std::string> bauds;
+        for (int i = 0; i < 6; ++i) bauds.push_back(std::to_string(kIcomBauds[i]));
+        settings.choice("Serial port", ports, &icomSerialIdx)
+            .choice("Baud", bauds, &icomBaudIdx)
+            .choice("Sound input", inputs, &icomAudioIdx);
+    }
+    settings.text("CI-V address", &icomCivText, "auto")
+        .button("Connect to it", [this]() { icomSave(true); })
+        .button("Save profile", [this]() { icomSave(false); })
+        .button("Delete profile", [this]() { icomDelete(); })
+        .note(icomLink == 0 ? "The radio's network remote (Menu > Set > Network): its Network User name and password. Kept on "
+                              "this computer only, readable by you alone; sent to the radio in ICOM's weak encoding, so use it on a "
+                              "network you trust."
+                            : "CI-V and sound over the radio's USB cable. Match the radio's CI-V USB Baud Rate; RTS and DTR are "
+                              "held low (TUIRadio never transmits).");
+}
+
+void Ui::Impl::icomSave(bool connect) {
+    icom::Profile p;
+    if (!icomFromForm(p)) return;
+    icom::Profiles next = icomProfiles;
+    std::string err;
+    if (!next.put(icomEditing, p, err)) {
+        showMessage("ICOM radios", "Not saved: " + err + ".");
+        return;
+    }
+    ::mkdir(Store::directory().c_str(), 0700);  // (made on the first save)
+    if (!next.save(icomProfilesPath(), err)) {
+        showMessage("ICOM radios", "Not saved: " + err + ".");
+        return;
+    }
+    icomProfiles = next;
+    icomSel = icomProfiles.find(p.name);
+    icomToForm(icomSel);
+    if (connect) {
+        const int i = icomProfiles.find(p.name);
+        useSource(makeIcomSource(icomProfiles.all()[static_cast<size_t>(i)]), "ICOM " + printable(p.name, false, 32));
+    } else {
+        say("ICOM profile saved: " + printable(p.name, false, 32));
+    }
+    buildSettings();
+}
+
+void Ui::Impl::icomDelete() {
+    if (icomEditing.empty() || icomProfiles.find(icomEditing) < 0) {
+        say("nothing to delete: this radio is not saved");
+        return;
+    }
+    const std::string name = icomEditing;
+    app.confirm("Delete ICOM profile", "Delete the ICOM radio " + printable(name, false, 32) + " (its address, user name and password)?",
+                [this, name]() {
+                    icom::Profiles next = icomProfiles;
+                    next.remove(name);
+                    std::string err;
+                    if (!next.save(icomProfilesPath(), err)) {
+                        showMessage("ICOM radios", "Not deleted: " + err + ".");
+                        return;
+                    }
+                    icomProfiles = next;
+                    icomSel = 0;
+                    icomToForm(0);
+                    buildSettings();
+                    say("ICOM profile deleted: " + printable(name, false, 32));
+                },
+                "Delete", "Cancel");
 }
 
 void Ui::Impl::fmDeleteList() {
@@ -4394,15 +4638,37 @@ void Ui::Impl::update() {
             decServices.selected = selected;
             std::vector<dec::Decoder::EncodedImage> images;
             radio.takeDecoderImages(images);
+            // Pictures: the chosen station's SlideShow, and the ensemble's logos (DAB SPI:
+            // every station's, named "logo <SId> ..."), kept per station so only the one
+            // heard is shown.  Another station chosen (a click, the arrows, the decoder's
+            // own pick): the last one's slide goes, its own logo (if known) comes.
+            const unsigned nowService = selected >= 0 ? services[static_cast<size_t>(selected)].id : 0;
+            if (nowService != 0 && nowService != slideService) {
+                if (slideService != 0)  // slides queued before the change were the last station's
+                    images.erase(std::remove_if(images.begin(), images.end(),
+                                                [](const dec::Decoder::EncodedImage& im) { return im.name.compare(0, 5, "logo ") != 0; }),
+                                 images.end());
+                slideService = nowService;
+                std::map<unsigned, Image>::const_iterator lg = stationLogos.find(nowService);
+                decSlide.image = lg != stationLogos.end() ? lg->second : Image();
+                slideIsLogo = true;
+            }
             for (size_t i = 0; i < images.size(); ++i) {
                 try {
                     // From the air: JPEG / PNG only, at most 4096 x 4096 (Graphicx's limits
                     // for untrusted pictures: no decompression bombs).
                     if (images[i].bytes.empty()) continue;
-                    decSlide.image = loadImageFromMemory(&images[i].bytes[0], images[i].bytes.size(), rgb(0, 0, 0),
-                                                         untrustedImageLimits());
+                    Image im = loadImageFromMemory(&images[i].bytes[0], images[i].bytes.size(), rgb(0, 0, 0), untrustedImageLimits());
+                    if (images[i].name.compare(0, 5, "logo ") == 0) {
+                        const unsigned sid = static_cast<unsigned>(std::strtoul(images[i].name.substr(5, 8).c_str(), 0, 16));
+                        if (stationLogos.size() < 64 || stationLogos.count(sid)) stationLogos[sid] = im;
+                        if (sid == slideService && slideIsLogo) decSlide.image = im;  // (a slide, once one came, stays)
+                    } else {
+                        decSlide.image = im;
+                        slideIsLogo = false;
+                    }
                 } catch (const std::exception&) {
-                    // a broken slide: keep the previous one
+                    // a broken picture: keep the previous one
                 }
             }
             decSlide.visible = !decSlide.image.empty();

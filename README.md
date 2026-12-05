@@ -53,7 +53,7 @@ again, offscreen, with no hardware).
 | **LoRa** | LoRa from the IQ (`--decoder lora`), the dial on the channel: any spreading factor 7–12 found at once (or one set), 7.8–500 kHz, CR 4/5–4/8, explicit header, CRC; **LoRa APRS** (433.775 MHz, SF12/125k, sync 0x12) printed as APRS; LoRaWAN's channels (sync 0x34) — the dial picks the parameters. Decodes to about −18 dB SNR at SF12 |
 | **Meshtastic** | the LoRa mesh (`--decoder meshtastic`): LongFast by default or any preset (or every preset at once), packets **decrypted** with the default key (and your channel keys, base64): text messages, positions (distance and bearing), node names, telemetry, traceroutes, routing; nodes shown by name once heard. The *Meshtastic* channel tab lists the LongFast slot of every region (906.875 MHz US, 869.525 MHz EU …) |
 | **D-STAR** | digital voice (`--decoder dstar`), GMSK 4800 bps from the IQ, the dial on the channel: the header (MY / UR / RPT1 / RPT2, Viterbi-corrected, CRC), the 20-character message, GPS and **D-PRS** positions, the end of each over, a last-heard list; joins mid-over from the slow data. (The voice is AMBE, a closed codec: not played.) |
-| **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band; beside the decoded FT8 / FT4 text a **zoomable world map** (wheel or + / −, drag to pan, Home: your locator) marks every station heard in the last 30 minutes with a locator (given, or remembered from an earlier message), coloured by signal, with a great-circle line from you to the latest slot's stations; a click on one says its locator, SNR, distance and bearing. Every decoded line ends with **what the message means** in plain words (→ G4OGR calls distant stations only (CQ DX), from IO91 · K1OGS to G4OGR: roger (R), you are -8 dB · …: CQ, QRZ, CQ DX / POTA / SOTA / TEST / continents, replies, reports, R, RRR, RR73, 73; *Decoder > Explain messages* turns it off). **P** opens the **FT8 / FT4 dashboard** in place of the spectrum and waterfall (the decoder panel and its map keep their size): every station heard, **most heard first** (or farthest, nearest, best signal, latest), filtered by **distance** (under 500 km … over 10 000 km, DX over 3000 km), top 10 / 25 / 50 / 100, mode, band and the last 15 min … 6 h (all saved); columns call, country, locator, km, bearing, times heard, best and last SNR, bands, mode, last heard (UTC), a header click sorts; beside it the totals, the most heard and the farthest, and charts of the stations by distance and by direction; a row picked is highlighted on the map |
+| **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band; beside the decoded FT8 / FT4 text a **zoomable world map** (wheel or + / −, drag to pan, Home: your locator) marks every station heard in the last 30 minutes with a locator (given, or remembered from an earlier message), coloured by signal, with a great-circle line from you to the latest slot's stations; a click on one says its locator, SNR, distance and bearing. Every decoded line ends with **what the message means** in plain words (→ G4OGR calls distant stations only (CQ DX), from IO91 · K1OGS to G4OGR: roger (R), you are -8 dB · …: CQ, QRZ, CQ DX / POTA / SOTA / TEST / continents, replies, reports, R, RRR, RR73, 73; *Decoder > Explain messages* turns it off). **P** opens the **FT8 / FT4 dashboard** in place of the spectrum and waterfall (the decoder panel and its map keep their size): every station heard, **most heard first** (or farthest, nearest, best signal, latest), filtered by **distance** (under 500 km … over 10 000 km, DX over 3000 km), top 10 / 25 / 50 / 100, mode, band and the last 15 min … 6 h (all saved); columns call, country, locator, km, bearing, times heard, best and last SNR, bands, mode, last heard (UTC), a header click sorts; beside it the totals, the most heard and the farthest, and charts of the stations by distance and by direction; a row picked is highlighted on the map; the list scrolls (wheel, keys, or the scroll bar on its right) |
 | **DAB / DAB+** | digital radio in Band III, at any sample rate from 1.8 to 20 MS/s (an RTL-SDR's 2.048 or 2.4, a HackRF's 2 to 20; checked live at 2, 8, 10 and 20 MS/s): the ensemble, its stations (choose with **j / k** or a click), the sound (DAB+ HE-AAC and classic DAB MP2), the now-playing text, slideshow pictures and station logos; ← / → step the channels (5A … 13F) |
 | **VARA HF** | the Winlink modem's frames read by ear, with no VARA software (a C++11 port of vara-by-ear): every level of the 500, 2300 and 2750 Hz modes (tone-shift, PSK, OFDM), the generator seeds learned from the air, beacons (callsign, grid square, services), CQ callsign frames, control frames named, Morse IDs and the tuning tone, compressed text expanded, connected transmissions and the files sent in them saved; a panel with a timeline, the frames' tones and constellations and a spectrogram; `--vara-decode FILE` decodes a recording. The protocol is written up in [docs/VARA-HF.md](docs/VARA-HF.md) |
 | **DRM** | Digital Radio Mondiale on shortwave and medium wave: every mode and bandwidth, the station's name, language and programme, AAC sound, text messages, slideshow pictures, Journaline (xHE-AAC stations are named but not yet played) |
@@ -408,6 +408,35 @@ The side panel (sliders, lists) needs a window at least 90 columns wide; below
 that the control bar and the menus still have every one of its actions. `--no-mouse` leaves the
 mouse to the terminal (text selection).
 
+### ICOM transceivers
+
+An ICOM radio can be TUIRadio's receiver, over its **network remote** (IC-705, IC-7610,
+IC-9700, IC-R8600, IC-905, IC-7851; the IC-7300 through an RS-BA1 / wfserver server) or its
+**USB cable** (CI-V on the radio's serial port, sound from its USB audio). Add it in
+*Settings > ICOM radios*:
+
+* a name;
+* network or USB;
+* for the network: the address, the radio's Network User name and password (shown as dots);
+* for USB: the serial port and baud rate;
+* the model.
+
+Then press *Connect to it*. Profiles can be edited, saved, deleted and picked again later,
+and each one also appears in *Settings > Source > Device* and the *Device* menu. They are
+kept only on this computer, in `icom.ini` (readable by you alone, not in `--backup`).
+
+The radio demodulates and TUIRadio:
+
+* shows its sound as the spectrum above the dial;
+* plays it;
+* feeds it to the decoders (FT8 straight from the rig);
+* tunes the radio and sets its mode;
+* follows its dial when you turn it;
+* shows its S-meter in the status bar.
+
+TUIRadio never transmits. Details, the protocol and the radio's settings are in
+[docs/ICOM.md](docs/ICOM.md).
+
 ### Network server
 
 Any receiver TUIRadio opens (RTL-SDR, HackRF, SDRconnect, a file, the demo band) can be
@@ -436,7 +465,7 @@ again at the next start until you turn it off.
 network (every 2 s, on UDP 41235): name, receiver, frequency, sample rate and clients; it
 stays fresh while open. Highlight one (↑ ↓) and press Enter (or click it). *Type an
 address* reaches a server the announcements do not (another subnet: `host:1234`), as does
-`--tcp host:1234`. Without the interface, `tuiradio --discover` listens 3 s and prints the servers heard (address, name, receiver, frequency, rate, clients).
+`--tcp host:1234`. While connected, *Settings > Source > Device* shows it as `Network: host:port`. The client rides out a jittery network (Wi-Fi stalls of 100–250 ms are common): a 4 MB socket buffer, a queue of about a second of samples, and a jitter buffer of sound (0.4 s to start) held level by playing a fraction of a percent faster or slower instead of dropping blocks; if it ever runs dry, the cushion is laid again at once and made deeper (up to 1 s). The server keeps up to about 1.5 s per client and a 4 MB send buffer. Without the interface, `tuiradio --discover` listens 3 s and prints the servers heard (address, name, receiver, frequency, rate, clients).
 
 The protocol is rtl_tcp's, so SDR++, GQRX, SDR#, OpenWebRX and `rtl_tcp` clients use a
 TUIRadio server too (as an RTL-SDR on port 1234), and TUIRadio connects to a plain
@@ -451,7 +480,7 @@ second and only changed cells are sent (about 0.5 MB/s at 160x46 in truecolor).
 
 ## Reusable libraries
 
-The program is eight static libraries (and SpeedX's, from its submodule) plus its interface; each library works on its
+The program is nine static libraries (and SpeedX's, from its submodule) plus its interface; each library works on its
 own (no dependency on the program, the terminal or each other, except that the
 decoders use the DSP library's FFT and the codecs, and both drivers use the USB layer). `make libs` builds them, `make install
 PREFIX=…` installs them with their headers, and each directory has a README:
@@ -466,6 +495,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
 | [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
 | [`libtuiradio-sdrconnect`](src/sdrconnect/README.md) | an SDRconnect client (WebSocket, own code) for SDRplay receivers |
+| [`libtuiradio-icom`](src/icom/README.md) | ICOM transceivers: CI-V, the network remote client (login, CI-V and receive audio over UDP), USB serial, sound capture, the profiles file |
 | `libspeedx` | [SpeedX](https://github.com/solariun/SpeedX)'s physical layer, link-layer formats and streaming receiver (MIT), built from `external/SpeedX` |
 
 `make examples` builds two small programs that use them: `example-fm-radio` (an FM
@@ -548,6 +578,7 @@ which follow librtlsdr (GPL-2.0-or-later). The AAC decoder ports
 port of [vara-by-ear](https://github.com/whatthebaud/vara-by-ear) by whatthebaud (MIT), whose
 recordings are also used (`data/vara/lessons.flac`, `data/vara/sample.flac`); their notices are in
 `licenses/`. The ADS-B decoder follows "The 1090 MHz Riddle" by Junzi Sun (its worked
-examples are the tests' vectors). The world map is made with [Natural Earth](https://www.naturalearthdata.com)
+examples are the tests' vectors). The ICOM network remote follows the packet layouts worked out by [wfview](https://wfview.org)
+(GPL-3.0) and [kappanhang](https://github.com/nonoo/kappanhang) (MIT), written again here. The world map is made with [Natural Earth](https://www.naturalearthdata.com)
 (public domain). The SpeedX decoder links [SpeedX](https://github.com/solariun/SpeedX) by Gustavo
 Campos (MIT, `external/SpeedX`). Graphicx is MIT.

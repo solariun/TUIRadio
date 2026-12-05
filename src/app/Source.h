@@ -48,6 +48,11 @@ public:
     bool pop(std::vector<std::uint8_t>& block, int timeoutMs, double* arrived = 0);
     void clear();
     unsigned dropped() const { return dropped_; }
+    // A deeper queue (a network receiver's bursts after a stall).
+    void setMaxBlocks(std::size_t n) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        maxBlocks_ = n > 0 ? n : 1;
+    }
     std::size_t size() const;
 
 private:
@@ -116,12 +121,21 @@ public:
     virtual double minSampleRate() const { return 0; }
     virtual std::string lastError() const { return std::string(); }
     // Which receiver this is, as DeviceChoice::id ("rtl:<serial>",
-    // "hackrf:<serial>", "demo"; "" for the others).
+    // "hackrf:<serial>", "demo", "tcp:<host:port>"; "" for the others).
     virtual std::string deviceId() const { return std::string(); }
     // Whether the Radio should reopen it when it fails or stops sending
     // (RTL-SDR sticks, HackRF boards, SDRconnect, rtl_tcp: yes; files and
     // the demo band never fail).
     virtual bool reconnectable() const { return true; }
+    // A transceiver's receiver (ICOM): the blocks are not IQ but its
+    // demodulated sound, 16-bit little-endian mono at sampleRate(); the
+    // centre frequency is the radio's dial, and the mode is the radio's own
+    // demodulator (setRadioMode: "USB", "LSB", "AM", "CW", "FM", "WFM").
+    virtual bool audioSource() const { return false; }
+    virtual bool setRadioMode(const std::string&) { return false; }
+    // Turned on the radio itself since the last call: true, with hz (0:
+    // unchanged) and mode ("": unchanged).
+    virtual bool takeRadioChange(double&, std::string&) { return false; }
 
     SampleQueue& queue() { return queue_; }
 
@@ -138,17 +152,22 @@ std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz 
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort);
 std::unique_ptr<Source> makeFileSource(const std::string& path, double sampleRate, double centerHz);
 std::unique_ptr<Source> makeDemoSource(double sampleRate, double centerHz);
+// An ICOM transceiver from its profile (IcomSource.h); profiles in icomProfilesPath().
+std::string icomProfilesPath();
 
 // The receivers that can be chosen right now (the Device menu, --list):
 // every RTL-SDR stick and HackRF board on the bus, then the demo band.
 struct DeviceChoice {
-    enum Kind { Rtl, HackRf, Demo };
+    enum Kind { Rtl, HackRf, Demo, Network, Icom };  // Network: an rtl_tcp / TUIRadio server ("tcp:host:port"); Icom: a profile ("icom:<name>")
     Kind kind;
     int index;          // into RtlSdr::find() / HackRf::find()
     std::string label;  // "RTL-SDR: NESDR SMArt XTR (serial 00000001)", printable
     std::string id;     // as Source::deviceId() (to recognise the current one)
 };
 std::vector<DeviceChoice> availableDevices();
+// The same, plus the receiver in use when it is a network one (so the
+// Device list shows it, not the demo band).
+std::vector<DeviceChoice> availableDevices(const std::string& currentId, const std::string& currentName);
 // The setting that holds the receiver used last (its deviceId()).
 const char* const kDeviceKey = "device";
 // The receiver to open at start (D42): the index in `on` of the RTL-SDR stick
