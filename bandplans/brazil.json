@@ -582,6 +582,12 @@
             "name": "33cm Ham Band"
         },
         {
+            "name": "ADS-B",
+            "type": "aviation",
+            "start": 1089000000,
+            "end": 1091000000
+        },
+        {
             "start": 1240000000,
             "end": 1300000000,
             "type": "amateur",

@@ -81,6 +81,8 @@ std::vector<Band> makeBands() {
     v.push_back(band("Air & sea", "AIS", 161950, 162050, 162000, Mode::NFM, 25000));
     v.push_back(band("Air & sea", "ACARS", 129125, 131850, 131725, Mode::AM, 25000));
     v.push_back(band("Air & sea", "VDL2", 136600, 137000, 136800, Mode::AM, 25000));
+    v.push_back(band("Air & sea", "ADS-B", 1089000, 1091000, 1090000, Mode::AM, 25000));
+    v.back().decoder = "ADSB";  // (1090 MHz says nothing without its decoder: the band starts it)
     v.push_back(band("Air & sea", "NOAA weather", 162400, 162550, 162550, Mode::NFM, 25000));
     v.push_back(band("Air & sea", "NAVTEX", 490, 518, 518, Mode::USB, 100));
     // Other

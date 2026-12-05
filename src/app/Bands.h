@@ -37,6 +37,7 @@ struct Band {
     double start;         // Hz: where it opens
     dsp::Mode mode;
     double step;          // Hz
+    std::string decoder;  // a decoder to start with the band (dec::kindName, e.g. "ADSB"), or ""
 };
 
 // The whole plan, in display order.

@@ -614,6 +614,12 @@ void Radio::snapshot(Snapshot& out) const {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         out = snap_;
+        // The decoder as chosen, now: the receiver loop copies it into snap_ only while samples
+        // flow, so with no receiver (or before it starts) the panel showed the previous kind
+        // (CW, the default) and the menu no check.
+        if (out.decoderKind != decoderKind_) out.decoder = dec::Status();
+        out.decoderKind = decoderKind_;
+        out.decoderOn = decoderDirty_ ? decoderWanted_ : decoderOn_;
         out.sourceDown = sourceDown_;
         out.sourceStatus = sourceStatus_;
         out.retryIn = sourceDown_ ? std::max(0.0, nextRetryAt_ - steadySeconds()) : 0;

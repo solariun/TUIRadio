@@ -210,6 +210,12 @@ int main() {
           "the link is down, with the reason (" + sn.sourceStatus + ")");
     check(waitFor(0.7, [&]() { return fake->starts.load() >= 3; }), "it keeps trying, every interval");
     check(snapOf(radio).sourceDown, "still down while the stick is missing");
+    // a decoder chosen while no samples flow shows as chosen (it showed CW, the default, and no check)
+    radio.setDecoder(true, dec::Kind::Adsb, std::function<void(dec::Decoder&)>());
+    sn = snapOf(radio);
+    check(sn.decoderOn && sn.decoderKind == dec::Kind::Adsb, "a decoder chosen with the stick missing shows as chosen (ADSB, not CW)");
+    radio.setDecoder(false, dec::Kind::Adsb, std::function<void(dec::Decoder&)>());
+    check(!snapOf(radio).decoderOn, "and off again when turned off");
 
     fake->plugged = true;
     check(waitFor(1.0, [&]() { return !snapOf(radio).sourceDown; }), "the stick plugged in: the link comes back");

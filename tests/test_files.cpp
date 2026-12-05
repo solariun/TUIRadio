@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "app/BandPlan.h"
+#include "app/Bands.h"
 #include "app/Bookmarks.h"
 #include "app/DecoderControls.h"
 #include "app/Json.h"
@@ -207,6 +208,22 @@ void testBandPlans() {
         fourty = fourty || (gen->bands[i].start <= 7.1e6 && gen->bands[i].end >= 7.1e6 &&
                             app::bandKind(gen->bands[i].type) == "amateur");
     check(fourty, "band plans: General has an amateur band at 7.1 MHz");
+    {  // ADS-B (1090 MHz, worldwide) in every country plan and General (not the mobile networks' or QO-100's)
+        std::string missing;
+        for (std::size_t p = 0; p < plans.size(); ++p) {
+            const app::BandPlan& bp = plans[p];
+            if (bp.name == "German LTE bands" || bp.name == "German Mobile Networks" || bp.name == "QO-100") continue;
+            bool has = false;
+            for (std::size_t i = 0; i < bp.bands.size(); ++i) has = has || (bp.bands[i].start <= 1090e6 && bp.bands[i].end >= 1090e6);
+            if (!has) missing += " " + bp.name;
+        }
+        check(missing.empty(), "band plans: every country plan and General cover ADS-B at 1090 MHz" + (missing.empty() ? std::string() : " (missing:" + missing + ")"));
+    }
+    {
+        const app::Band* b = app::bandAt(1090e6);
+        check(b && b->name == "ADS-B" && b->group == "Air & sea" && b->decoder == "ADSB" && b->start == 1090e6,
+              "bands: ADS-B in Air & sea, 1090 MHz, starts the ADS-B decoder");
+    }
     check(app::bandKind("amateur1") == "amateur" && app::bandKind("Broadcast") == "broadcast" &&
               app::bandKind("LTE.FDD.downlink").empty() && app::bandKind("").empty(),
           "band plans: colour families by the type's leading letters");

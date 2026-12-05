@@ -217,6 +217,12 @@
       "end": 790000000
     },
     {
+      "name": "ADS-B",
+      "type": "aviation",
+      "start": 1089000000,
+      "end": 1091000000
+    },
+    {
       "name": "23cm - Amateur",
       "type": "amateur",
       "start": 1240000000,

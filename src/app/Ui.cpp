@@ -1658,6 +1658,8 @@ void Ui::Impl::build() {
             for (int k = 0; k < kStepCount; ++k)
                 if (std::fabs(kSteps[k] - band.step) < 1) stepIndex = k;
             tune(f, false);
+            dec::Kind kind;
+            if (!band.decoder.empty() && dec::parseKind(band.decoder, kind) && !(snap.decoderOn && snap.decoderKind == kind)) startDecoder(kind);
         } else if (listTabs.selected == 1 && i < static_cast<int>(store.memories.size())) {
             const Memory& m = store.memories[static_cast<size_t>(i)];
             radio.setMode(m.mode);

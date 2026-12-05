@@ -534,6 +534,12 @@
             "end": 960000000
         },
         {
+            "name": "ADS-B",
+            "type": "aviation",
+            "start": 1089000000,
+            "end": 1091000000
+        },
+        {
             "name": "Satellite Mobile Communication",
             "type": "fixed",
             "start": 15250000000,

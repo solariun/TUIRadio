@@ -152,8 +152,11 @@ Every option is on the command line, in `settings.ini` and in the Settings panel
 
 ADS-B is how aircraft say who and where they are: every second or so each one sends its
 callsign, position, altitude and speed on 1090 MHz, and answers the radar with Mode S
-replies. `--decoder adsb` (or *Decoder ▾ > ADSB*) tunes nothing for you: type **1090M**
-(or run `bin/tuiradio -f 1090M --decoder adsb`). The decoder centres the stick exactly on
+replies. The quickest way: the side list's **Bands** tab (**b**) > *ADS-B* (Air & sea) tunes
+1090 MHz and starts the decoder. `--decoder adsb` (or *Decoder ▾ > ADSB*) starts it but tunes
+nothing for you: type **1090M** (or run `bin/tuiradio -f 1090M --decoder adsb`). It needs
+samples: with no receiver ("RECEIVER LOST") the map stays empty — plug in the stick, or pick
+*Demo band* under *Settings > Source > Device*. The decoder centres the stick exactly on
 1090 MHz and, when the rate is lower, sets **2.4 MS/s** on an RTL-SDR or **4 MS/s** on a
 HackRF; any rate from 2 MS/s works (2 and 2.048 MS/s need a stronger signal: two samples a
 bit are ambiguous half a sample off). Use an antenna for 1090 MHz (a 6.9 cm whip over a
