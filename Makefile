@@ -173,6 +173,11 @@ bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_S
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# The network server (rtl_tcp, discovery) against TUIRadio's own rtl_tcp client.
+bin/test_server: build/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@

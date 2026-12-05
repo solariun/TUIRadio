@@ -156,6 +156,15 @@ public:
     // The dial moved a little to follow the signal being decoded (RTTY's lock): as tune(), but
     // the decoder keeps going (it follows its tones) instead of starting again.
     void nudge(double hz);
+    // A network client's tune (Server.h): the stick's centre exactly there (rtl_tcp clients
+    // place their own channel inside the span), the dial with it.
+    void tuneCenter(double hz);
+    // The stick's bytes as they arrive (u8 I, Q ...), for the network server; empty = none.
+    // Called on the DSP thread.
+    void setIqTap(std::function<void(const std::uint8_t*, std::size_t)> tap);
+    // false: the samples are only handed to the tap (the headless server): no spectrum,
+    // demodulation, sound or decoders, so a small computer serves a fast stick.
+    void setDspEnabled(bool on) { dspEnabled_ = on; }
     void setMode(dsp::Mode mode);         // also resets the bandwidth to the mode default
     void setBandwidth(double hz);
     void setVolume(double v);
@@ -321,6 +330,9 @@ private:
     Snapshot snap_;
     bool receiverDirty_, fftDirty_, flushAudio_;
     double center_;  // guarded by mutex_ (the DSP thread copies it per block)
+    std::mutex tapMutex_;
+    std::function<void(const std::uint8_t*, std::size_t)> tap_;  // guarded by tapMutex_
+    std::atomic<bool> dspEnabled_{true};
 
     std::atomic<bool> running_;
     std::atomic<bool> hideCentre_;

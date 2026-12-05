@@ -244,7 +244,11 @@ private:
 
 class TcpSource : public Source {
 public:
-    explicit TcpSource(const std::string& hostPort) : hostPort_(hostPort), fd_(-1), running_(false), rate_(2048000), center_(100e6), gains_(0) {}
+    explicit TcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0)
+        : hostPort_(hostPort), fd_(-1), running_(false), rate_(rate > 0 ? rate : 2048000), center_(center > 0 ? center : 100e6), gains_(0),
+          maxHz_(maxHz) {}
+    // A TUIRadio server's beacon says how far its receiver tunes (a HackRF: 6 GHz).
+    double maxFrequency() const { return maxHz_ > 0 ? maxHz_ : 1.766e9; }
     ~TcpSource() { stop(); }
 
     bool start(std::string& error) {
@@ -455,6 +459,7 @@ private:
     double rate_, center_;
     unsigned tuner_ = 0;
     unsigned gains_;
+    double maxHz_;
 };
 
 // ---------------------------------------------------------- SdrConnectSource --
@@ -1085,7 +1090,9 @@ private:
 
 std::unique_ptr<Source> makeRtlSource(int index) { return std::unique_ptr<Source>(new RtlSource(index)); }
 std::unique_ptr<Source> makeHackRfSource(int index) { return std::unique_ptr<Source>(new HackRfSource(index)); }
-std::unique_ptr<Source> makeTcpSource(const std::string& hostPort) { return std::unique_ptr<Source>(new TcpSource(hostPort)); }
+std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz, double rate, double center) {
+    return std::unique_ptr<Source>(new TcpSource(hostPort, maxHz, rate, center));
+}
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort) {
     return std::unique_ptr<Source>(new SdrConnectSource(hostPort));
 }

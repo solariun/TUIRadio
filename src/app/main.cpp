@@ -47,6 +47,7 @@
 #include "Radio.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
+#include "ServerRadio.h"
 #include "Store.h"
 #include "Ui.h"
 
@@ -191,6 +192,55 @@ int headless(app::Radio& radio, const app::Options& o) {
     app::Snapshot last;
     radio.snapshot(last);
     pictures.save(dec::kindName(last.decoderKind));  // the picture in progress
+    return 0;
+}
+
+// --server: the receiver on the network, no interface, until SIGINT / SIGTERM.  The DSP is
+// off (the samples only go to the clients); one status line every 10 s and on each client
+// coming or going.  The Radio reopens the receiver when it is unplugged and back.
+int serve(app::Radio& radio, const app::Options& o) {
+    signal(SIGINT, onSignal);
+    signal(SIGTERM, onSignal);
+    radio.setDspEnabled(false);
+    app::SharedRadio share(radio);
+    std::string error;
+    if (!share.start(o.serverPort, o.serverClients, o.serverName, o.serverBind, error)) {
+        std::fprintf(stderr, "tuiradio: %s\n", app::printable(error).c_str());
+        return 1;
+    }
+    if (!error.empty()) std::fprintf(stderr, "tuiradio: %s\n", app::printable(error).c_str());
+    std::printf("serving %s on port %d (%s), at most %d clients; announced on UDP %d every %.0f s. Ctrl-C stops.\n",
+                app::printable(radio.sourceName()).c_str(), o.serverPort, o.serverBind.empty() ? "every interface" : o.serverBind.c_str(),
+                o.serverClients, app::kDiscoveryPort, app::kBeaconSeconds);
+    std::fflush(stdout);
+    std::vector<std::string> before;
+    double lastLine = 0, lastBytes = 0;
+    const double t0 = app::serverClock();
+    while (!gStop) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        const double now = app::serverClock();
+        std::vector<std::string> who = share.clientAddresses();
+        std::sort(who.begin(), who.end());
+        for (size_t i = 0; i < who.size(); ++i)
+            if (!std::binary_search(before.begin(), before.end(), who[i])) std::printf("client connected: %s\n", who[i].c_str());
+        for (size_t i = 0; i < before.size(); ++i)
+            if (!std::binary_search(who.begin(), who.end(), before[i])) std::printf("client gone: %s\n", before[i].c_str());
+        before = who;
+        if (now - lastLine >= 10) {
+            app::Snapshot s;
+            radio.snapshot(s);
+            const double bytes = static_cast<double>(share.bytesSent());
+            std::printf("t=%.0fs  %s  %.6f MHz  %.3f MS/s  %d client%s  %.1f MB/s out  %u blocks dropped%s\n", now - t0,
+                        app::printable(radio.sourceName()).c_str(), s.centerHz / 1e6, s.sampleRate / 1e6, share.clients(),
+                        share.clients() == 1 ? "" : "s", lastLine > 0 ? (bytes - lastBytes) / (now - lastLine) / 1e6 : 0.0,
+                        share.blocksDropped(), s.sourceDown ? ("  RECEIVER LOST: " + app::printable(s.sourceStatus)).c_str() : "");
+            lastLine = now;
+            lastBytes = bytes;
+        }
+        std::fflush(stdout);
+    }
+    std::printf("stopping the server\n");
+    share.stop();
     return 0;
 }
 
@@ -341,7 +391,7 @@ int main(int argc, char** argv) {
         }
     }
     source->setSampleRate(o.sampleRate);
-    std::unique_ptr<audio::AudioOutput> out = o.audio ? audio::AudioOutput::create(o.audioDevice) : audio::AudioOutput::createNull();
+    std::unique_ptr<audio::AudioOutput> out = o.audio && !o.server ? audio::AudioOutput::create(o.audioDevice) : audio::AudioOutput::createNull();
 
     app::Radio radio(std::move(source), std::move(out));
     if (!radio.start(o.radio, error)) {
@@ -382,7 +432,9 @@ int main(int argc, char** argv) {
     }
 
     int code = 0;
-    if (o.headlessSeconds > 0) {
+    if (o.server) {
+        code = serve(radio, o);
+    } else if (o.headlessSeconds > 0) {
         code = headless(radio, o);
     } else {
         app::Ui ui(radio, o, store);

@@ -92,6 +92,7 @@
 #include "../decoders/vara/Vara.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
+#include "ServerRadio.h"
 #include "WorldMap.h"
 
 namespace app {
@@ -107,6 +108,8 @@ const int kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
 const dsp::Mode kModes[] = {dsp::Mode::WFM, dsp::Mode::NFM, dsp::Mode::AM,  dsp::Mode::SAM, dsp::Mode::USB,
                             dsp::Mode::LSB, dsp::Mode::CW,  dsp::Mode::DSB, dsp::Mode::RAW};
 const int kModeCount = 9;
+
+std::string clientsText(int n) { return std::to_string(n) + (n == 1 ? " client" : " clients"); }
 
 std::string fmt(const char* f, double v) {
     char b[64];
@@ -411,6 +414,16 @@ struct Ui::Impl {
     bool sawSourceDown = false;       // the receiver link, as last shown
     unsigned sawReconnects = 0;
     void fillDeviceMenu(Menu& m);
+    // The network (Server.h): this receiver shared, and the servers found.
+    std::unique_ptr<SharedRadio> share;
+    void toggleShare();
+    DiscoveryListener discovery;
+    Menu serversMenu;
+    bool serversShown = false;
+    double serversRefreshed = 0;
+    std::vector<FoundServer> serversListed;  // serversMenu's rows (the first ones)
+    void openServers();
+    void refreshServers();
     void useSource(std::unique_ptr<Source> next, const std::string& what);
     void showMessage(const std::string& title, const std::string& text);
     void ask(const std::string& title, const std::string& label, const std::string& initial,
@@ -821,6 +834,11 @@ void Ui::Impl::fillDeviceMenu(Menu& m) {
     m.addSeparator();
     m.addItem("rtl_tcp server...");
     m.addItem("SDRconnect (SDRplay)...");
+    m.addSeparator();
+    m.addItem("Network servers...", "found on the network");
+    m.addItem("Share this receiver on the network",
+              share && share->running() ? ":" + std::to_string(share->port()) + ", " + clientsText(share->clients()) : std::string(),
+              share && share->running());
     const size_t n = deviceChoices.size();
     m.onPick = [this, n](int pick) {
         if (pick < 0) return;
@@ -837,8 +855,95 @@ void Ui::Impl::fillDeviceMenu(Menu& m) {
             ask("SDRconnect", "Host:port", "localhost:5454", [this](const std::string& text) {
                 if (!text.empty()) useSource(makeSdrConnectSource(text), "SDRconnect " + printable(text));
             });
+        } else if (i == n + 4) {
+            openServers();
+        } else if (i == n + 5) {
+            toggleShare();
         }
     };
+}
+
+void Ui::Impl::toggleShare() {
+    if (share && share->running()) {
+        share->stop();
+        store.set("share", "0");
+        say("no longer shared on the network");
+        return;
+    }
+    if (!share) share.reset(new SharedRadio(radio));
+    std::string error;
+    const int port = store.getInt("server_port", 1, 65535, kServerPort), clients = store.getInt("server_clients", 1, 32, 4);
+    if (!share->start(port, clients, store.get("server_name"), store.get("server_bind"), error)) {
+        showMessage("Share this receiver", printable(error) + "\n\n(the port is set by server_port in settings.ini)");
+        return;
+    }
+    store.set("share", "1");  // (shared again at the next start)
+    if (!error.empty()) showMessage("Share this receiver", printable(error));
+    say("shared on the network: port " + std::to_string(port) + ", found by Device > Network servers on the other computers");
+}
+
+// The servers the network announces (every 2 s), in a list to pick from; refreshed while open.
+void Ui::Impl::openServers() {
+    std::string error;
+    if (!discovery.running() && !discovery.start(error)) {
+        showMessage("Network servers", printable(error));
+        return;
+    }
+    serversMenu.title = "Network servers";
+    serversMenu.selected = 0;
+    serversMenu.onPick = [this](int pick) {
+        serversShown = false;
+        discovery.stop();
+        if (pick < 0) return;
+        const size_t i = static_cast<size_t>(pick);
+        if (i < serversListed.size()) {
+            const FoundServer f = serversListed[i];
+            if (share && share->running() && f.info.id == share->id()) return;  // (this one)
+            useSource(makeTcpSource(f.address(), f.info.maxHz, f.info.sampleRate, f.info.centerHz),
+                      printable(f.info.name) + " (" + f.address() + ")");
+        } else if (i == serversMenu.items.size() - 1) {
+            ask("rtl_tcp server", "Host:port", "localhost:1234", [this](const std::string& text) {
+                if (!text.empty()) useSource(makeTcpSource(text), "rtl_tcp " + printable(text));
+            });
+        }
+    };
+    serversShown = true;
+    serversRefreshed = 0;
+    refreshServers();
+    app.openPopup(serversMenu, true);
+}
+
+void Ui::Impl::refreshServers() {
+    const std::vector<FoundServer> found = discovery.servers();
+    const int keep = serversMenu.selected;
+    serversListed.clear();
+    serversMenu.items.clear();
+    const std::string mine = share && share->running() ? share->id() : std::string();
+    for (size_t i = 0; i < found.size() && i < 20; ++i) {
+        const FoundServer& f = found[i];
+        serversListed.push_back(f);
+        const ServerInfo& s = f.info;
+        std::string text = s.name + " \xC2\xB7 " + (s.device.empty() ? std::string("receiver") : s.device);
+        if (s.centerHz > 0) text += " \xC2\xB7 " + formatShort(s.centerHz);
+        if (s.sampleRate > 0) text += fmt(" \xC2\xB7 %.3g MS/s", s.sampleRate / 1e6);
+        text += " \xC2\xB7 " + std::to_string(s.clients) + "/" + std::to_string(s.maxClients);
+        if (!mine.empty() && s.id == mine) text += " (this one)";
+        serversMenu.addItem(printable(text, false, 90), f.address());
+        if ((!mine.empty() && s.id == mine) || (s.maxClients > 0 && s.clients >= s.maxClients)) serversMenu.items.back().disabled = true;
+    }
+    if (found.empty()) {
+        serversMenu.addItem("Looking for servers on the network...", "every 2 s");
+        serversMenu.items.back().disabled = true;
+    }
+    serversMenu.addSeparator();
+    serversMenu.addItem("Type an address (any rtl_tcp server)...");
+    serversMenu.place(0, 0, app.screen());
+    serversMenu.bounds.width = std::max(serversMenu.bounds.width, std::min(72, app.screen().width - 4));
+    serversMenu.bounds.x = std::max(0, (app.screen().width - serversMenu.bounds.width) / 2);
+    serversMenu.bounds.y = std::max(1, app.screen().height / 5);
+    serversMenu.selected = std::max(0, std::min(keep, static_cast<int>(serversMenu.items.size()) - 1));
+    if (serversMenu.items[static_cast<size_t>(serversMenu.selected)].disabled || serversMenu.items[static_cast<size_t>(serversMenu.selected)].separator)
+        serversMenu.selected = static_cast<int>(serversMenu.items.size()) - 1;  // (on something that can be picked)
 }
 
 void Ui::Impl::useSource(std::unique_ptr<Source> next, const std::string& what) {
@@ -2281,6 +2386,13 @@ void Ui::Impl::registerActions() {
         else app.clearFocus();
     });
     a.add("device.menu", "Device", [this]() { toolbar.activate(0); }).key('I').group("Tools").help("the receiver: sticks, boards, servers");
+    a.add("net.servers", "Network servers...", [this]() { openServers(); })
+        .group("Tools")
+        .help("the TUIRadio servers on the network (announced every 2 s): pick one to receive from it");
+    a.add("net.share", "Share this receiver on the network", [this]() { toggleShare(); })
+        .group("Tools")
+        .checked([this]() { return share && share->running(); })
+        .help("serve this receiver to the network (rtl_tcp, port 1234), announced every 2 s");
     // The toolbar: the menus and buttons, from the same actions.  Its item
     // order matters to toolbar.activate(): 0 Device, 1 Decoder, 5 Filters.
     toolbar.menu("Device", [this](Menu& m) { fillDeviceMenu(m); })
@@ -3573,6 +3685,15 @@ void Ui::Impl::updateVara(const Theme& t) {
 void Ui::Impl::update() {
     radio.snapshot(snap);
     syncChannelsTab();
+    if (serversShown) {  // the Network servers list: fresh while open
+        if (!app.popupOpen()) {
+            serversShown = false;
+            discovery.stop();
+        } else if (serverClock() - serversRefreshed > 0.5) {
+            serversRefreshed = serverClock();
+            refreshServers();
+        }
+    }
     rttyLock();
     RadioSettings s = radio.settings();
     // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
@@ -3930,6 +4051,8 @@ void Ui::Impl::update() {
     if (snap.sourceDown)
         status.addLeft(fmt("RECEIVER LOST - retry in %.0f s", std::ceil(snap.retryIn)), t.accentText, t.bad);
     status.addLeft(radio.sourceName(), t.accentText, t.accent);
+    if (share && share->running())
+        status.addLeft("SHARED :" + std::to_string(share->port()) + " " + clientsText(share->clients()), t.accentText, t.good);
     status.addLeft(fmt("%.3f MS/s", snap.sampleRate / 1e6));
     status.addLeft(fmt("DSP %3.0f%%", snap.dspLoad * 100));
     status.addLeft("audio " + radio.audioName() + fmt(" %3.0f ms", snap.audioQueued * 1000) +
@@ -3961,9 +4084,11 @@ int Ui::run() {
         std::string text, ignored;
         if (Store::readConfigFile("clock.txt", text, ignored)) impl_->clock.load(text);
     }
+    if (impl_->store.get("share") == "1") impl_->toggleShare();  // (shared when last closed: shared again)
     terminal::Session session;
     if (impl_->options.mouse) session.enableMouse(true);
     impl_->app.run(session, 30, [this]() { impl_->update(); });
+    if (impl_->share) impl_->share->stop();
     impl_->savePictureIfAny();  // a picture still on screen
     impl_->saveState();
     {

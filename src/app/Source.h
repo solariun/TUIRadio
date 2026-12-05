@@ -132,7 +132,8 @@ protected:
 // Factories.
 std::unique_ptr<Source> makeRtlSource(int index);  // index into RtlSdr::find()
 std::unique_ptr<Source> makeHackRfSource(int index);  // index into HackRf::find()
-std::unique_ptr<Source> makeTcpSource(const std::string& hostPort);
+// rtl_tcp (or a TUIRadio server): maxHz / rate / center from its beacon (0 = the defaults).
+std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0);
 // An SDRplay RSP through SDRplay's SDRconnect (WebSocket API, port 5454).
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort);
 std::unique_ptr<Source> makeFileSource(const std::string& path, double sampleRate, double centerHz);

@@ -53,6 +53,7 @@
 #include "app/Bookmarks.h"
 #include "decoders/Decoder.h"
 #include "app/Options.h"
+#include "app/Server.h"
 #include "app/Radio.h"
 #include "app/Source.h"
 #include "app/Store.h"
@@ -685,6 +686,40 @@ int main() {
         }
         ui.app().trigger("decoder.off");
         run(ui, screen, 0.3);
+
+        // ---- the network: this receiver shared; a server found and listed
+        {
+            store.setNumber("server_port", 41394);
+            ui.app().trigger("net.share");
+            run(ui, screen, 0.3);
+            check(screen.contains("SHARED :41394"), "Share this receiver: SHARED in the status bar", screen.text());
+            app::DiscoveryBeacon other;
+            app::ServerInfo info;
+            info.id = "0badc0de";
+            info.name = "ui-test-server";
+            info.port = 1299;
+            info.device = "RTL-SDR";
+            info.centerHz = 1090e6;
+            info.maxClients = 4;
+            std::string e;
+            other.start([info]() { return info; }, e);
+            ui.app().trigger("net.servers");
+            bool listed = false, self = false;
+            for (int k = 0; k < 20 && !(listed && self); ++k) {
+                run(ui, screen, 0.25);
+                listed = screen.contains("ui-test-server") && screen.contains(":1299");
+                self = screen.contains("(this one)");
+            }
+            check(listed, "Network servers: a server on the network listed (name, address)", screen.text());
+            check(self, "Network servers: this one shown as itself (not to pick)");
+            screen.key(gfx::terminal::KeyEscape);
+            run(ui, screen, 0.2);
+            check(!ui.app().popupOpen(), "Network servers: Esc closes it");
+            other.stop();
+            ui.app().trigger("net.share");
+            run(ui, screen, 0.2);
+            check(!screen.contains("SHARED :") && store.get("share") == "0", "Share again: no longer shared (saved)");
+        }
 
         // ---- AUTO on the demo VARA station: VARA found, the decoder confirms it
         app::Snapshot snap;

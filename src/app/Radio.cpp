@@ -432,6 +432,24 @@ void Radio::tune(double hz) {
     decoderReset_ = true;  // a new signal: the decoder starts again
 }
 
+void Radio::tuneCenter(double hz) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hz = std::max(24e3, std::min(source_->maxFrequency(), hz));
+    if (!source_->tunable()) return;  // (a recording: its centre is its own)
+    settings_.frequency = hz;
+    center_ = hz;
+    source_->setCenterFrequency(hardwareFrequency(center_));
+    center_ = source_->centerFrequency() - (hardwareFrequency(center_) - center_);
+    flushAudio_ = true;
+    receiverDirty_ = true;
+    decoderReset_ = true;
+}
+
+void Radio::setIqTap(std::function<void(const std::uint8_t*, std::size_t)> tap) {
+    std::lock_guard<std::mutex> lock(tapMutex_);
+    tap_ = tap;
+}
+
 void Radio::nudge(double hz) {
     const bool wasReset = [this]() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -634,6 +652,10 @@ void Radio::snapshot(Snapshot& out) const {
         out.decoderOn = decoderDirty_ ? decoderWanted_ : decoderOn_;
         out.sourceDown = sourceDown_;
         out.sourceStatus = sourceStatus_;
+        if (!dspEnabled_) {  // (the server: the DSP loop publishes nothing, the source is the truth)
+            out.centerHz = center_;
+            out.sampleRate = source_->sampleRate();
+        }
         out.retryIn = sourceDown_ ? std::max(0.0, nextRetryAt_ - steadySeconds()) : 0;
         out.reconnects = reconnects_;
     }
@@ -1435,6 +1457,11 @@ void Radio::loopOnce() {
             }
         }
         lastBlockAt_ = steadySeconds();
+        {
+            std::lock_guard<std::mutex> lock(tapMutex_);
+            if (tap_) tap_(&block[0], block.size());  // (the network server copies it into its clients' queues)
+        }
+        if (!dspEnabled_) continue;
         Clock::time_point begin = Clock::now();
         double center;  // this block's centre (center_ is written by the interface thread)
         bool iqCorrection = true, invertIq = false;

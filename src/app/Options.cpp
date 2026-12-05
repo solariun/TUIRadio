@@ -190,6 +190,21 @@ std::string parse(int argc, char** argv, Options& o) {
         else if (a == "-t" || a == "--truecolor") o.trueColor = true;
         else if (a == "--no-mouse") o.mouse = false;
         else if (a == "--no-audio") o.audio = false;
+        else if (a == "--server") o.server = true;
+        else if (a == "--server-port" && hasValue) {
+            if (!integer(v, o.serverPort) || o.serverPort < 1 || o.serverPort > 65535) return "--server-port: 1-65535: " + v;
+            ++i;
+        } else if (a == "--server-clients" && hasValue) {
+            if (!integer(v, o.serverClients) || o.serverClients < 1 || o.serverClients > 32) return "--server-clients: 1-32: " + v;
+            ++i;
+        } else if (a == "--server-name" && hasValue) {
+            if (v.empty() || v.size() > 64) return "--server-name: 1-64 characters";
+            o.serverName = v;
+            ++i;
+        } else if (a == "--server-bind" && hasValue) {
+            o.serverBind = v;
+            ++i;
+        }
         else if (a == "--audio" && hasValue) {
             o.audioDevice = v;
             ++i;
@@ -302,6 +317,15 @@ std::string usage() {
            "  --no-mouse              don't capture the mouse\n"
            "  --no-audio              no sound\n"
            "  --audio DEV             Linux: hw:CARD,DEV (ALSA) or pipe:COMMAND\n"
+           "\n"
+           "Network server (any receiver above, shared over the network)\n"
+           "  --server                no interface: serve the receiver (rtl_tcp protocol, so SDR++,\n"
+           "                          GQRX, SDR# ... connect too) and announce it every 2 s; runs until\n"
+           "                          stopped (Ctrl-C).  In the interface: Device > Share this receiver\n"
+           "  --server-port N         TCP port (default 1234)\n"
+           "  --server-clients N      at most N clients at once (default 4)\n"
+           "  --server-name NAME      the name clients see (default the computer's name)\n"
+           "  --server-bind ADDRESS   only on this address (default every interface)\n"
            "\n"
            "Other\n"
            "  --headless SECONDS      no interface: print the signal, RDS and status each second\n"

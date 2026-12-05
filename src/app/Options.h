@@ -58,6 +58,12 @@ struct Options {
     // The VARA HF decoder (--vara-...); see decoders/vara/VaraOptions.h.
     dec::vara::VaraOptions vara;
     std::string varaDecode;  // --vara-decode FILE: decode a recording (WAV or FLAC) and exit
+    // The network server (Server.h): --server runs one with no interface (until stopped).
+    bool server = false;
+    int serverPort = 1234;       // --server-port
+    int serverClients = 4;       // --server-clients
+    std::string serverName;      // --server-name ("" = the host's name)
+    std::string serverBind;      // --server-bind ADDRESS ("" = every interface)
 };
 
 // Sample rates any source may be asked for (each source narrows it).

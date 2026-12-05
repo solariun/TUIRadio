@@ -38,6 +38,7 @@ again, offscreen, with no hardware).
 | | |
 |---|---|
 | **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, and the Elonics E4000 of the Nooelec NESDR SMArt XTR) and the **HackRF One** (1 MHz–6 GHz), each through our own driver; the **Device ▾** menu (first in the toolbar, or I) lists what is plugged in and switches while running; a receiver (RTL-SDR, HackRF, SDRconnect, rtl_tcp) that fails, is unplugged or is not there yet is **reopened every 5 seconds** (the program keeps running, the status bar says so, and the radio carries on where it was); `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
+| **Network server** | any receiver shared on the network (*Device > Share this receiver*, or `--server` with no interface, to leave running): rtl_tcp protocol, so TUIRadio **and** SDR++, GQRX, SDR#, OpenWebRX connect to it; announced every 2 s, and *Device > Network servers* lists what it hears (name, receiver, frequency, rate, clients) to pick and connect |
 | **Modes** | WFM with stereo and **RDS** (station name, programme type, radio text, clock), NFM, AM, SAM (synchronous AM), USB, LSB, CW |
 | **Display** | big frequency, mode buttons, status lights (stereo, RDS, squelch, overload, recording, mute), S-meter with peak hold and level history, spectrum (braille plot with the passband shaded), waterfall (half blocks, 9 colormaps), band list (it follows the dial: the band you are in is highlighted), controls, RDS line, status line |
 | **Controls** | tuning by step / typed frequency / mouse click, step sizes 1 Hz to 1 MHz, 41 bands, volume, mute, squelch, RF gain or auto, filter width, zoom x1-x32, waterfall floor and range (auto floor), stereo/mono, bias-tee, direct sampling, ppm correction |
@@ -406,6 +407,41 @@ with its key.
 The side panel (sliders, lists) needs a window at least 90 columns wide; below
 that the control bar and the menus still have every one of its actions. `--no-mouse` leaves the
 mouse to the terminal (text selection).
+
+### Network server
+
+Any receiver TUIRadio opens (RTL-SDR, HackRF, SDRconnect, a file, the demo band) can be
+shared on the local network, and found from other computers.
+
+**Leave a server running** (no interface, no sound, no DSP: a Raspberry Pi serves a HackRF):
+
+```bash
+tuiradio --hackrf 0 --server
+```
+
+```bash
+tuiradio --server --server-name shack-pi --server-port 1234 --server-clients 4
+```
+
+It prints a line every 10 s (receiver, frequency, rate, clients, MB/s) and one when a client
+comes or goes, reopens the receiver when it is unplugged and plugged back, and stops on
+Ctrl-C (or SIGTERM: run it under systemd or launchd). `--server-bind ADDRESS` serves on one
+address only.
+
+**From the interface:** *Device > Share this receiver on the network* serves the receiver you
+are using, as well as showing it (status bar: `SHARED :1234 · N clients`); it is shared
+again at the next start until you turn it off.
+
+**Connect:** *Device > Network servers...* opens a list of the servers announced on the
+network (every 2 s, on UDP 41235): name, receiver, frequency, sample rate and clients; it
+stays fresh while open. Highlight one (↑ ↓) and press Enter (or click it). *Type an
+address* reaches a server the announcements do not (another subnet: `host:1234`), as does
+`--tcp host:1234`.
+
+The protocol is rtl_tcp's, so SDR++, GQRX, SDR#, OpenWebRX and `rtl_tcp` clients use a
+TUIRadio server too (as an RTL-SDR on port 1234), and TUIRadio connects to a plain
+`rtl_tcp`. A client's frequency becomes the receiver's centre; with several clients the
+last one to tune wins. rtl_tcp has no password: serve on a network you trust.
 
 ### Over SSH
 
