@@ -35,7 +35,9 @@
 #include "vara/Vara.h"
 #include "Fax.h"
 #include "Ft8.h"
+#include "Dstar.h"
 #include "Hell.h"
+#include "Lora.h"
 #include "Navtex.h"
 #include "Psk.h"
 #include "Rtty.h"
@@ -49,8 +51,8 @@ namespace dec {
 
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
-                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX"};
-const int kCount = 21;
+                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR"};
+const int kCount = 24;
 }  // namespace
 
 const char* kindName(Kind kind) {
@@ -70,6 +72,9 @@ bool parseKind(const std::string& name, Kind& kind) {
     if (up == "VARAHF" || up == "VARA-HF" || up == "VARA HF") up = "VARA";
     if (up == "ADS-B" || up == "MODES" || up == "MODE-S" || up == "MODE S" || up == "1090") up = "ADSB";
     if (up == "SPEED-X" || up == "SPEED X") up = "SPEEDX";
+    if (up == "MESH" || up == "MESHTASTIC" || up == "LONGFAST") up = "MESHTASTIC";
+    if (up == "D-STAR" || up == "D STAR" || up == "DV") up = "DSTAR";
+    if (up == "AFSK" || up == "AFSK1200") up = "AX25";
     for (int i = 0; i < kCount; ++i) {
         if (up == kNames[i]) {
             kind = static_cast<Kind>(i);
@@ -238,6 +243,14 @@ std::unique_ptr<Decoder> makeDecoder(Kind kind) {
         case Kind::Vara: return std::unique_ptr<Decoder>(new vara::VaraDecoder());
         case Kind::Adsb: return std::unique_ptr<Decoder>(new AdsbDecoder());
         case Kind::SpeedX: return std::unique_ptr<Decoder>(new SpeedxDecoder());
+        case Kind::Lora: return std::unique_ptr<Decoder>(new LoraDecoder(Kind::Lora));
+        case Kind::Meshtastic: {
+            LoraDecoder* m = new LoraDecoder(Kind::Meshtastic);
+            m->setMeshPreset("LongFast");
+            m->addMeshKey("AQ==");
+            return std::unique_ptr<Decoder>(m);
+        }
+        case Kind::Dstar: return std::unique_ptr<Decoder>(new DstarDecoder());
     }
     return std::unique_ptr<Decoder>();
 }

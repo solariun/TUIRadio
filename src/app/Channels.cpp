@@ -96,6 +96,22 @@ const Row kDrm[] = {{"MW (India, Europe)", 1000}, {"75 m", 3950},   {"60 m", 490
 const Row kVara[] = {{"80 m Winlink", 3590},   {"40 m Winlink", 7102},  {"30 m Winlink", 10145},
                      {"20 m Winlink", 14105},  {"17 m Winlink", 18107}, {"15 m Winlink", 21095},
                      {"12 m Winlink", 24927},  {"10 m Winlink", 28150}};
+// Meshtastic: the LongFast default channel's slot in each region (djb2("LongFast") mod
+// the region's 250 kHz channels, as the firmware picks it)
+const Row kMesh[] = {{"US 915", 906875},     {"EU 868", 869525},   {"EU 433", 433875},   {"ANZ 915", 919875},
+                     {"CN 470", 478875},     {"JP 920", 925675},   {"KR 920", 922875},   {"TW / TH 920", 923875},
+                     {"RU 868", 869075},     {"IN 865", 865875},   {"NZ 865", 864875},   {"UA 868", 868375},
+                     {"MY 919", 922875},     {"SG 923", 917875},   {"PH 915", 917875}};
+// LoRa: LoRa APRS and LoRaWAN's common channels (the plan sets SF / sync word for each)
+const Row kLora[] = {{"LoRa APRS (EU) SF12", 433775}, {"LoRaWAN EU 868.1", 868100}, {"LoRaWAN EU 868.3", 868300},
+                     {"LoRaWAN EU 868.5", 868500},    {"LoRaWAN EU 867.1", 867100}, {"LoRaWAN EU 867.3", 867300},
+                     {"LoRaWAN EU 867.5", 867500},    {"LoRaWAN EU RX2", 869525},   {"LoRaWAN EU 433.175", 433175},
+                     {"LoRaWAN US sb2 903.9", 903900}, {"LoRaWAN US sb2 904.1", 904100}, {"LoRaWAN US sb2 904.3", 904300},
+                     {"LoRaWAN US sb2 904.5", 904500}, {"LoRaWAN AU sb2 916.8", 916800}, {"LoRaWAN AS 923.2", 923200},
+                     {"LoRaWAN AS 923.4", 923400},    {"LoRaWAN IN 865.0625", 865062.5}};
+// D-STAR: simplex DV calling frequencies (repeaters: their own outputs)
+const Row kDstar[] = {{"DV calling IARU R1 2 m", 145375}, {"DV calling IARU R1 70 cm", 433450},
+                      {"DV simplex US 2 m", 145670}};
 const Row kAdsb[] = {{"ADS-B / Mode S", 1090000}};
 
 std::vector<Channel> ftx(const std::vector<dec::FtxDial>& d) {
@@ -130,6 +146,9 @@ std::vector<Channel> make(dec::Kind k) {
         case dec::Kind::Hell: return ROWS(kHell);
         case dec::Kind::Drm: return ROWS(kDrm);
         case dec::Kind::Vara: return ROWS(kVara);
+        case dec::Kind::Lora: return ROWS(kLora);
+        case dec::Kind::Meshtastic: return ROWS(kMesh);
+        case dec::Kind::Dstar: return ROWS(kDstar);
         case dec::Kind::Dab: {
             std::vector<Channel> v;
             const std::vector<DabChannel>& d = dabChannels();
@@ -177,6 +196,9 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Vara: return "Winlink segments; gateways list their exact dials";
         case dec::Kind::Adsb: return "aircraft on 1090 MHz";
         case dec::Kind::SpeedX: return "none yet: SpeedX is still being settled";
+        case dec::Kind::Lora: return "LoRa APRS and LoRaWAN channels";
+        case dec::Kind::Meshtastic: return "LongFast default channel, by region";
+        case dec::Kind::Dstar: return "DV simplex calling; repeaters on their outputs";
     }
     return std::string();
 }

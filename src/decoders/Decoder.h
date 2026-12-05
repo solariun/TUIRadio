@@ -59,6 +59,12 @@
 //    DRM     IQ (processIq), 48 kS/s up: the dial on the station's frequency (Drm.h)
 //    TIME    the carrier at 1000 Hz, found anywhere 700-1300 Hz (dial 1 kHz
 //            below the station; CHU's code needs audio to ~3.3 kHz; Time.h)
+//    LORA    IQ: LoRa chirps (any SF 6-12, BW 7.8-500 kHz), the dial on the
+//            channel (processIq; Lora.h)
+//    MESHTASTIC  IQ: LoRa with Meshtastic's presets (LongFast ...), sync word
+//            0x2B, the packets decrypted with the channel key (Lora.h)
+//    DSTAR   IQ: D-STAR GMSK 4800 bps, the dial on the channel: header,
+//            slow data, D-PRS (Dstar.h)
 //    AX25    packet/APRS: 1200 Bd AFSK 1200/2200 Hz in NFM audio, dial on the
 //            channel; 300 Bd 1600/1800 Hz in USB, dial on the listed dial
 //            frequency; 9600 Bd G3RUH needs flat FM discriminator audio (Ax25.h)
@@ -80,7 +86,7 @@
 
 namespace dec {
 
-enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX };
+enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar };
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
 

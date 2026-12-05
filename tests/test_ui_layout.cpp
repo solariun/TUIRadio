@@ -430,6 +430,24 @@ int main() {
             check(screen.contains("Reverse"), "RTTY: the Polarity field shows Reverse", screen.text());
             check(screen.clickText("[ Reset to Auto ]") && store.get("rtty_tones") == "auto" && store.get("rtty_polarity") == "auto",
                   "RTTY: Reset to Auto");
+            // Auto + lock: the pair found, the dial follows it (centred: the dial on the signal)
+            check(clickField(screen, "Tones"), "RTTY: Tones opens again");
+            screen.key(gfx::terminal::KeyDown);
+            screen.key(gfx::terminal::KeyDown);
+            screen.key(gfx::terminal::KeyEnter);
+            run(ui, screen, 0.3);
+            check(store.get("rtty_tones") == "lock", "RTTY: Tones Auto + lock (saved)");
+            const double fBefore = radio.settings().frequency;
+            radio.tune(7312000 + 170);  // the 45/170 station, 170 Hz off
+            double fLock = 0;
+            for (int k = 0; k < 40 && std::fabs(fLock - 7312000) > 15; ++k) {
+                run(ui, screen, 0.25);
+                fLock = radio.settings().frequency;
+            }
+            check(std::fabs(fLock - 7312000) <= 15, "RTTY: Auto + lock brings the dial onto the station (7.312 MHz) from 170 Hz off",
+                  std::to_string(fLock));
+            check(screen.clickText("[ Reset to Auto ]") && store.get("rtty_tones") == "auto", "RTTY: back to Auto");
+            radio.tune(fBefore);  // (back where the later checks expect the dial)
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("Decoder: RTTY"), "RTTY: the Decoder section goes with the decoder", screen.text());

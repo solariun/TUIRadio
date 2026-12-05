@@ -47,6 +47,8 @@
 // ============================================================================
 #include "Ui.h"
 
+#include <chrono>
+
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -166,6 +168,7 @@ struct RttyTuning {
     double shift = 0;                  // Auto: a fixed shift for the search (0 = any)
     double baud = 0;                   // 0 = found
     int polarity = 0;                  // 0 auto, 1 normal, 2 reverse
+    bool lock = false;                 // Auto + lock: the dial follows the pair found (centred on 1500 Hz)
 };
 
 }  // namespace
@@ -281,6 +284,12 @@ struct Ui::Impl {
     void loadDecoderValues();
     std::function<void(dec::Decoder&)> rttySetup() const;
     void applyRtty();                 // to the running decoder, its resets, the store
+    // Auto + lock: the pair the decoder found, centred on 1500 Hz by moving the dial
+    // (so the dial reads the signal's frequency).  Called every frame.
+    void rttyLock();
+    double rttyLockSince = -1;        // when the pair was first seen off centre (s, -1 = not)
+    double rttyLockErr = 0;           // by how much (Hz)
+    double rttyLockLast = -1;         // the last move (s)
     bool rttyTones(double& mark, double& space) const;  // the tones shown (found or set)
     void loadRtty();
     std::string fmList = kDefaultList;  // the Frequency Manager's list being edited (D36)
@@ -1261,6 +1270,7 @@ static std::string channelsTabName(dec::Kind k) {
     std::string n = dec::kindName(k);
     if (k == dec::Kind::Navtex) return "NAVTX";
     if (k == dec::Kind::SpeedX) return "SpdX";
+    if (k == dec::Kind::Meshtastic) return "Mesh";
     return n;
 }
 
@@ -2097,6 +2107,10 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Time: name = "Time signal (CHU/WWV/RWM)"; break;
             case dec::Kind::Dab: name = "DAB / DAB+ (digital radio)"; break;
             case dec::Kind::Drm: name = "DRM (digital shortwave)"; break;
+            case dec::Kind::Ax25: name = "AX.25 / APRS (AFSK packet)"; break;
+            case dec::Kind::Lora: name = "LoRa (LoRaWAN, LoRa APRS)"; break;
+            case dec::Kind::Meshtastic: name = "Meshtastic (LoRa mesh)"; break;
+            case dec::Kind::Dstar: name = "D-STAR (header, messages, D-PRS)"; break;
             default: break;
         }
         dec::Kind k = kinds[i];
@@ -2485,10 +2499,10 @@ void Ui::Impl::buildSettings() {
         std::vector<std::string> shifts(1, "Auto"), bauds(1, "Auto");
         for (int i = 1; i < kRttyShiftCount; ++i) shifts.push_back(fmt("%.0f Hz", kRttyShifts[i]));
         for (int i = 1; i < kRttyBaudCount; ++i) bauds.push_back(fmt("%g baud", kRttyBauds[i]));
-        const char* tones[] = {"Auto", "Manual"};
+        const char* tones[] = {"Auto", "Manual", "Auto + lock"};
         const char* pol[] = {"Auto", "Normal", "Reverse"};
         settings.section("Decoder: RTTY", true)
-            .choice("Tones", std::vector<std::string>(tones, tones + 2), &setRttyTones)
+            .choice("Tones", std::vector<std::string>(tones, tones + 3), &setRttyTones)
             .number("Mark (Hz)", &setRttyMark, static_cast<int>(kRttyMinHz), static_cast<int>(kRttyMaxHz), 5)
             .number("Space (Hz)", &setRttySpace, static_cast<int>(kRttyMinHz), static_cast<int>(kRttyMaxHz), 5)
             .choice("Shift", shifts, &setRttyShift)
@@ -2680,7 +2694,7 @@ void Ui::Impl::syncSettings() {
             setRttyMark = static_cast<int>(rtty.mark + 0.5);
             setRttySpace = static_cast<int>(rtty.space + 0.5);
         }
-        setRttyTones = rtty.manual ? 1 : 0;
+        setRttyTones = rtty.manual ? 1 : rtty.lock ? 2 : 0;
         setRttyPolarity = rtty.polarity;
         setRttyShift = 0;
         for (int i = 1; i < kRttyShiftCount; ++i)
@@ -2837,6 +2851,8 @@ void Ui::Impl::applySetting(const std::string& label) {
             }
         }
         rtty.manual = setRttyTones == 1;
+        rtty.lock = setRttyTones == 2;
+        rttyLockSince = -1;
         applyRtty();
     } else if (label == "Mark (Hz)" || label == "Space (Hz)") {
         const bool wasReversed = rtty.mark < rtty.space;
@@ -3020,7 +3036,7 @@ void Ui::Impl::applyRtty() {
         radio.decoderCommand(f);
         radio.setDecoderSetup(f);
     }
-    store.set("rtty_tones", rtty.manual ? "manual" : "auto");
+    store.set("rtty_tones", rtty.manual ? "manual" : rtty.lock ? "lock" : "auto");
     store.setNumber("rtty_mark", rtty.mark);
     store.setNumber("rtty_space", rtty.space);
     store.setNumber("rtty_shift", rtty.shift);
@@ -3030,6 +3046,7 @@ void Ui::Impl::applyRtty() {
 
 void Ui::Impl::loadRtty() {
     rtty.manual = store.get("rtty_tones", "auto") == "manual";
+    rtty.lock = store.get("rtty_tones", "auto") == "lock";
     const double m = store.getNumber("rtty_mark", rtty.mark), sp = store.getNumber("rtty_space", rtty.space);
     if (m >= kRttyMinHz && m <= kRttyMaxHz && sp >= kRttyMinHz && sp <= kRttyMaxHz && std::fabs(m - sp) >= kRttyMinShift) {
         rtty.mark = m;
@@ -3042,6 +3059,41 @@ void Ui::Impl::loadRtty() {
         if (std::fabs(kRttyBauds[i] - b) < 0.005) rtty.baud = kRttyBauds[i];
     const std::string p = store.get("rtty_polarity", "auto");
     rtty.polarity = p == "normal" ? 1 : p == "reverse" ? 2 : 0;
+}
+
+void Ui::Impl::rttyLock() {
+    // The decoder searches the audio (250-3000 Hz) for two peaks a standard shift apart and
+    // reads them; with the lock the dial then follows them: the pair's centre held at
+    // 1500 Hz in the audio (where RTTY's plan expects it, the dial on the signal), moved
+    // when it has stayed more than 8 Hz off for 0.6 s, at most every 1.5 s.  The decoder
+    // is not reset by these moves (Radio::nudge): it follows its tones.
+    if (!rtty.lock || rtty.manual || !(snap.decoderOn && snap.decoderKind == dec::Kind::Rtty) || !snap.decoder.signal) {
+        rttyLockSince = -1;
+        return;
+    }
+    const double hi = snap.decoder.toneHz, lo = hi - snap.decoder.shiftHz;
+    if (!(hi > 0 && lo > 0 && hi > lo)) {
+        rttyLockSince = -1;
+        return;
+    }
+    const double err = (hi + lo) / 2 - 1500;
+    const double now = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now().time_since_epoch()).count()) / 1000.0;
+    if (std::fabs(err) <= 8) {
+        rttyLockSince = -1;
+        return;
+    }
+    if (rttyLockSince < 0 || std::fabs(err - rttyLockErr) > 15) {  // (a new reading: wait for it to hold)
+        rttyLockSince = now;
+        rttyLockErr = err;
+        return;
+    }
+    if (now - rttyLockSince < 0.6 || (rttyLockLast >= 0 && now - rttyLockLast < 1.5)) return;
+    const RadioSettings s = radio.settings();
+    const double dir = s.mode == dsp::Mode::LSB ? -1 : 1;  // (USB: a tone higher in the audio is higher on air)
+    radio.nudge(s.frequency + dir * std::floor(err + 0.5));
+    rttyLockLast = now;
+    rttyLockSince = -1;
 }
 
 bool Ui::Impl::rttyTones(double& mark, double& space) const {
@@ -3521,6 +3573,7 @@ void Ui::Impl::updateVara(const Theme& t) {
 void Ui::Impl::update() {
     radio.snapshot(snap);
     syncChannelsTab();
+    rttyLock();
     RadioSettings s = radio.settings();
     // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
     if (radio.sourceId() != settingsSourceId && rememberDevice(radio.sourceId()))

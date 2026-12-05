@@ -22,7 +22,9 @@
 #include "../decoders/Cw.h"
 #include "../decoders/Fax.h"
 #include "../decoders/Ft8.h"
+#include "../decoders/Dstar.h"
 #include "../decoders/Hell.h"
+#include "../decoders/Lora.h"
 #include "../decoders/Navtex.h"
 #include "../decoders/Psk.h"
 #include "../decoders/SpeedX.h"
@@ -187,6 +189,32 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
             c.push_back(onOff("speedx_bursts", "Every burst"));
             c.push_back(onOff("speedx_hex", "Datagrams in hex"));
             break;
+        case dec::Kind::Lora:
+            c.push_back(choice("lora_sf", "Spreading factor", {"Auto", "Search 7-12", "SF6", "SF7", "SF8", "SF9", "SF10", "SF11", "SF12"},
+                               {0, 100, 6, 7, 8, 9, 10, 11, 12}));
+            c.push_back(choice("lora_bw", "LoRa bandwidth", {"Auto", "62.5 kHz", "125 kHz", "250 kHz", "500 kHz"}, {0, 62.5e3, 125e3, 250e3, 500e3}));
+            c.push_back(choice("lora_sync", "Sync word", {"Auto", "Any", "0x12 private", "0x34 LoRaWAN", "0x2B Meshtastic"},
+                               {0, 1000, 0x12, 0x34, 0x2B}));
+            c.push_back(onOff("lora_hex", "Payload in hex"));
+            break;
+        case dec::Kind::Meshtastic: {
+            std::vector<std::string> names(1, "Auto (LongFast)");
+            std::vector<double> idx(1, 0);
+            names.push_back("Every preset");
+            idx.push_back(100);
+            const std::vector<dec::MeshPreset>& p = dec::meshPresets();
+            for (size_t i = 0; i < p.size(); ++i) {
+                names.push_back(p[i].name);
+                idx.push_back(static_cast<double>(i + 1));
+            }
+            c.push_back(choice("mesh_preset", "Modem preset", names, idx));
+            c.push_back(text("mesh_key", "Channel key (base64)"));
+            c.push_back(onOff("mesh_hex", "Payload in hex"));
+            break;
+        }
+        case dec::Kind::Dstar:
+            c.push_back(onOff("dstar_raw", "Slow data in hex"));
+            break;
         case dec::Kind::Adsb:
             c.push_back(text("adsb_lat", "Receiver lat"));
             c.push_back(text("adsb_lon", "Receiver lon"));
@@ -301,6 +329,31 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
                 if (get(v, "speedx_bursts") > 0) x->setBurstLines(get(v, "speedx_bursts") == kOn);
                 if (get(v, "speedx_hex") > 0) x->setHexDump(get(v, "speedx_hex") == kOn);
             }
+            break;
+        case dec::Kind::Lora:
+            if (dec::LoraDecoder* x = dynamic_cast<dec::LoraDecoder*>(&d)) {
+                const int sf = static_cast<int>(get(v, "lora_sf"));
+                if (sf > 0) x->setSpreadingFactor(sf == 100 ? 0 : sf);
+                if (get(v, "lora_bw") > 0) x->setBandwidth(get(v, "lora_bw"));
+                const int sync = static_cast<int>(get(v, "lora_sync"));
+                if (sync > 0) x->setSyncWord(sync == 1000 ? -1 : sync);
+                if (get(v, "lora_hex") > 0) x->setHexInText(get(v, "lora_hex") == kOn);
+            }
+            break;
+        case dec::Kind::Meshtastic:
+            if (dec::LoraDecoder* x = dynamic_cast<dec::LoraDecoder*>(&d)) {
+                const int p = static_cast<int>(get(v, "mesh_preset"));
+                const std::vector<dec::MeshPreset>& ps = dec::meshPresets();
+                if (p == 100) x->setMeshPreset("Auto");
+                else if (p >= 1 && p <= static_cast<int>(ps.size())) x->setMeshPreset(ps[static_cast<size_t>(p - 1)].name);
+                std::map<std::string, std::string>::const_iterator k = v.texts.find("mesh_key");
+                if (k != v.texts.end() && !k->second.empty()) x->addMeshKey(k->second);  // (beside the default key)
+                if (get(v, "mesh_hex") > 0) x->setHexInText(get(v, "mesh_hex") == kOn);
+            }
+            break;
+        case dec::Kind::Dstar:
+            if (dec::DstarDecoder* x = dynamic_cast<dec::DstarDecoder*>(&d))
+                if (get(v, "dstar_raw") > 0) x->setSlowDataRaw(get(v, "dstar_raw") == kOn);
             break;
         case dec::Kind::Adsb:
             if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(&d)) {

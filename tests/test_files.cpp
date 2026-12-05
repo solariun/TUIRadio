@@ -228,7 +228,7 @@ void testBandPlans() {
     {
         // Every decoder lists its channels (SpeedX: none yet), each a real frequency with a name.
         std::string empty, bad;
-        for (int k = 0; k <= static_cast<int>(dec::Kind::SpeedX); ++k) {
+        for (int k = 0; k < static_cast<int>(dec::allKinds().size()); ++k) {
             const dec::Kind kind = static_cast<dec::Kind>(k);
             const std::vector<app::Channel>& c = app::channelsFor(kind);
             if (c.empty() && kind != dec::Kind::SpeedX) empty += std::string(" ") + dec::kindName(kind);

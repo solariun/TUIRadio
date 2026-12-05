@@ -153,6 +153,9 @@ public:
 
     // ---- controls (any thread)
     void tune(double hz);                 // dial; may move the stick's centre
+    // The dial moved a little to follow the signal being decoded (RTTY's lock): as tune(), but
+    // the decoder keeps going (it follows its tones) instead of starting again.
+    void nudge(double hz);
     void setMode(dsp::Mode mode);         // also resets the bandwidth to the mode default
     void setBandwidth(double hz);
     void setVolume(double v);

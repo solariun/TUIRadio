@@ -40,6 +40,8 @@
 
 #include "../decoders/Ais.h"
 #include "../decoders/Ax25.h"
+#include "../decoders/Dstar.h"
+#include "../decoders/Lora.h"
 #include "../decoders/Callsign.h"
 #include "../decoders/Ft8.h"
 #include "../decoders/Wspr.h"
@@ -430,6 +432,16 @@ void Radio::tune(double hz) {
     decoderReset_ = true;  // a new signal: the decoder starts again
 }
 
+void Radio::nudge(double hz) {
+    const bool wasReset = [this]() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return decoderReset_;
+    }();
+    tune(hz);
+    std::lock_guard<std::mutex> lock(mutex_);
+    decoderReset_ = wasReset;  // (a reset already asked for stays asked for)
+}
+
 void Radio::setMode(dsp::Mode m) {
     std::lock_guard<std::mutex> lock(mutex_);
     settings_.mode = m;
@@ -651,7 +663,7 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderKind_ = kind;
     decoderSetup_ = setup;
     decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb ||
-                 kind == dec::Kind::SpeedX;
+                 kind == dec::Kind::SpeedX || kind == dec::Kind::Lora || kind == dec::Kind::Meshtastic || kind == dec::Kind::Dstar;
     decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
     decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm);
@@ -1175,6 +1187,8 @@ void Radio::decoderLoop() {
                         if (dec::FtxDecoder* f = dynamic_cast<dec::FtxDecoder*>(decoder_.get())) f->setHomeLatLon(lat, lon);
                         if (dec::AisDecoder* a = dynamic_cast<dec::AisDecoder*>(decoder_.get())) a->setHome(lat, lon);
                         if (dec::Ax25Decoder* x = dynamic_cast<dec::Ax25Decoder*>(decoder_.get())) x->setHome(lat, lon);
+                        if (dec::LoraDecoder* x = dynamic_cast<dec::LoraDecoder*>(decoder_.get())) x->setHome(lat, lon);
+                        if (dec::DstarDecoder* x = dynamic_cast<dec::DstarDecoder*>(decoder_.get())) x->setHome(lat, lon);
                         double hl, ho;  // (ADS-B: a position set in its own settings wins over the locator's square)
                         if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(decoder_.get()))
                             if (!x->home(hl, ho)) x->setHome(lat, lon);

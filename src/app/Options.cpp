@@ -198,7 +198,7 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;
-            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara";
+            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar";
             o.decoder = v;
             ++i;
         } else if (a.compare(0, 7, "--vara-") == 0) {
@@ -308,7 +308,8 @@ std::string usage() {
            "  --wav FILE              record the sound to a WAV file (also R in the interface)\n"
            "  --decoder NAME          start a decoder (d in the interface): cw, rtty, psk, navtex,\n"
            "                          dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4,\n"
-           "                          wspr, dab, drm, vara; with --headless the text is printed\n"
+           "                          wspr, dab, drm, vara, adsb, speedx, lora, meshtastic,\n"
+           "                          dstar; with --headless the text is printed\n"
            "\n"
            "VARA HF decoder (--decoder vara; also the Settings panel's VARA section)\n"
            "  --vara-decode FILE      decode a recording (WAV or FLAC, any rate; USB audio with the\n"
