@@ -374,7 +374,7 @@ with its key.
 | PgUp / PgDn | ±1 MHz | *Tune ▾* |
 | Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) | click the frequency; *Tune ▾* |
 | 1 … 9, m | WFM, NFM, AM, SAM, USB, LSB, CW, DSB (both sidebands), RAW (the channel's I and Q as left and right); next mode | the mode buttons; *Tune ▾* |
-| b | the side list: Bands, Memories, Log, Heard, Monitor tabs (← → change tab, ↑ ↓ Enter) | click a tab or a line; *View ▾* |
+| b | the side list: Bands, Memories, Log, Heard, Monitor tabs, and while a decoder runs a tab named after it with **the channels known to carry it** (FT8 dials, fax and NAVTEX stations, APRS by region, ACARS channels, DRM broadcast bands, Winlink segments for VARA...; Enter tunes there) (← → change tab, ↑ ↓ Enter) | click a tab or a line; *View ▾* |
 | Tab / Esc | move through the side controls / give the keys back to tuning | (keyboard focus only) |
 | + / -, space | volume, mute | *Vol* ◀ ▶, *Mute*; the Volume slider; *Radio ▾* |
 | g / G, a | RF gain down / up, automatic gain | *Gain* ◀ ▶ (below the lowest: auto); the RF gain slider, Auto gain box; *Radio ▾* |

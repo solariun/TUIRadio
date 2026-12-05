@@ -25,6 +25,7 @@
 
 #include "app/BandPlan.h"
 #include "app/Bands.h"
+#include "app/Channels.h"
 #include "app/Bookmarks.h"
 #include "app/DecoderControls.h"
 #include "app/Json.h"
@@ -223,6 +224,27 @@ void testBandPlans() {
         const app::Band* b = app::bandAt(1090e6);
         check(b && b->name == "ADS-B" && b->group == "Air & sea" && b->decoder == "ADSB" && b->start == 1090e6,
               "bands: ADS-B in Air & sea, 1090 MHz, starts the ADS-B decoder");
+    }
+    {
+        // Every decoder lists its channels (SpeedX: none yet), each a real frequency with a name.
+        std::string empty, bad;
+        for (int k = 0; k <= static_cast<int>(dec::Kind::SpeedX); ++k) {
+            const dec::Kind kind = static_cast<dec::Kind>(k);
+            const std::vector<app::Channel>& c = app::channelsFor(kind);
+            if (c.empty() && kind != dec::Kind::SpeedX) empty += std::string(" ") + dec::kindName(kind);
+            if (app::channelsNote(kind).empty()) bad += std::string(" ") + dec::kindName(kind) + "(note)";
+            for (size_t i = 0; i < c.size(); ++i)
+                if (c[i].name.empty() || !(c[i].hz >= 100e3 && c[i].hz <= 1.1e9)) bad += std::string(" ") + dec::kindName(kind) + ":" + c[i].name;
+        }
+        check(empty.empty() && bad.empty() && app::channelsFor(dec::Kind::SpeedX).empty(),
+              "channels: every decoder but SpeedX has named channels" + empty + bad);
+        bool ft8 = false, navtex = false, ais = false;
+        const std::vector<app::Channel>& f = app::channelsFor(dec::Kind::Ft8);
+        for (size_t i = 0; i < f.size(); ++i) ft8 = ft8 || std::fabs(f[i].hz - 14.074e6) < 1;
+        const std::vector<app::Channel>& n = app::channelsFor(dec::Kind::Navtex);
+        for (size_t i = 0; i < n.size(); ++i) navtex = navtex || std::fabs(n[i].hz - 518e3) < 1;
+        ais = app::channelsFor(dec::Kind::Ais).size() == 1 && std::fabs(app::channelsFor(dec::Kind::Ais)[0].hz - 162e6) < 1;
+        check(ft8 && navtex && ais, "channels: FT8 14.074 MHz, NAVTEX 518 kHz, AIS one dial at 162.000 MHz");
     }
     check(app::bandKind("amateur1") == "amateur" && app::bandKind("Broadcast") == "broadcast" &&
               app::bandKind("LTE.FDD.downlink").empty() && app::bandKind("").empty(),

@@ -609,6 +609,8 @@ int main() {
         ui.app().trigger("decoder.RTTY");
         run(ui, screen, 12);
         check(screen.contains("RTTY") && screen.contains("TUIRADIO"), "RTTY decoder panel shows decoded text");
+        check(screen.contains("Monitor RTTY") && screen.contains("DWD weather") && screen.contains("4.583"),
+              "the side list gains an RTTY tab with its channels (DWD weather 4.583 MHz)", screen.text());
 
         // ---- help: from the action table
         screen.key(gfx::terminal::KeyF1);

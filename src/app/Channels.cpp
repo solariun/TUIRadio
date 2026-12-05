@@ -1,0 +1,184 @@
+// ============================================================================
+//  TUIRadio - a terminal software-defined radio receiver, in C++11.
+//  Based on OFFgrid-SDR by diddy-boy (https://github.com/solariun/offgrid-sdr).
+//  SPDX-License-Identifier: GPL-3.0-or-later
+// ----------------------------------------------------------------------------
+//  File:   src/app/Channels.cpp
+//  Layer:  Application (where each decoder's signals are)
+//
+//  What this file does
+//  -------------------
+//  The channel tables of Channels.h.  The frequencies are the ones AUTO
+//  knows (src/dsp/AutoMode.cpp, from the browser version), the FT8 / FT4
+//  dials of src/decoders/Ft8.cpp and the DAB channels of Bands.cpp, with
+//  names; a few more where the decoder reads a well-known service (the DWD's
+//  RTTY weather, the QRP CW frequencies, HF APRS, the ISS).
+// ============================================================================
+#include "Channels.h"
+
+#include <map>
+
+#include "Bands.h"
+#include "../decoders/Ft8.h"
+
+namespace app {
+
+namespace {
+
+struct Row {
+    const char* name;
+    double khz;
+};
+
+std::vector<Channel> rows(const Row* r, std::size_t n) {
+    std::vector<Channel> v;
+    for (std::size_t i = 0; i < n; ++i) {
+        Channel c;
+        c.name = r[i].name;
+        c.hz = r[i].khz * 1e3;
+        v.push_back(c);
+    }
+    return v;
+}
+
+#define ROWS(a) rows(a, sizeof(a) / sizeof((a)[0]))
+
+const Row kCw[] = {{"160 m QRP", 1836},   {"80 m QRP", 3560},    {"40 m QRP", 7030},    {"30 m QRP", 10116},
+                   {"20 m QRP", 14060},   {"17 m QRP", 18086},   {"15 m QRP", 21060},   {"12 m QRP", 24906},
+                   {"10 m QRP", 28060},   {"6 m QRP", 50060}};
+const Row kRtty[] = {{"DWD weather, LW", 147.3},  {"DWD weather", 4583},      {"DWD weather", 7646},
+                     {"DWD weather", 10100.8},     {"DWD weather", 11039},     {"DWD weather", 14467.3},
+                     {"160 m", 1838},              {"80 m", 3590},             {"40 m", 7040},
+                     {"30 m", 10140},              {"20 m", 14080},            {"17 m", 18100},
+                     {"15 m", 21080},              {"12 m", 24920},            {"10 m", 28080}};
+const Row kPsk[] = {{"160 m", 1838}, {"80 m", 3580},   {"40 m", 7040},   {"40 m (R2)", 7070}, {"30 m", 10142},
+                    {"20 m", 14070}, {"17 m", 18100},  {"15 m", 21070},  {"12 m", 24920},     {"10 m", 28120}};
+const Row kNavtex[] = {{"International", 518}, {"National", 490}, {"HF NAVTEX", 4209.5}};
+const Row kDsc[] = {{"2 MHz distress", 2187.5}, {"4 MHz distress", 4207.5},  {"6 MHz distress", 6312},
+                    {"8 MHz distress", 8414.5}, {"12 MHz distress", 12577},  {"16 MHz distress", 16804.5}};
+const Row kFax[] = {{"DWD Hamburg", 3855},       {"DWD Hamburg", 7880},       {"DWD Hamburg", 13882.5},
+                    {"Northwood UK", 2618.5},    {"Northwood UK", 4610},      {"Northwood UK", 8040},
+                    {"Northwood UK", 11086.5},   {"Boston NOAA", 4235},       {"Boston NOAA", 6340.5},
+                    {"Boston NOAA", 9110},       {"Boston NOAA", 12750},      {"New Orleans", 4317.9},
+                    {"New Orleans", 8503.9},     {"New Orleans", 12789.9},    {"New Orleans", 17146.4},
+                    {"Point Reyes", 4346},       {"Point Reyes", 8682},       {"Point Reyes", 12786},
+                    {"Point Reyes", 17151.2},    {"Point Reyes", 22527},      {"Kodiak", 2054},
+                    {"Kodiak", 4298},            {"Kodiak", 8459},            {"Kodiak", 12410.6},
+                    {"Honolulu", 9982.5},        {"Honolulu", 11090},         {"Honolulu", 16135}};
+const Row kSstv[] = {{"80 m", 3845},   {"40 m", 7171},    {"20 m", 14230},  {"20 m", 14233},
+                     {"15 m", 21340},  {"10 m", 28680},   {"ISS", 145800}};
+const Row kTime[] = {{"WWV / WWVH", 2500}, {"CHU Canada", 3330},  {"RWM Russia", 4996},  {"WWV / WWVH", 5000},
+                     {"CHU Canada", 7850}, {"RWM Russia", 9996},  {"WWV / WWVH", 10000}, {"CHU Canada", 14670},
+                     {"RWM Russia", 14996}, {"WWV / WWVH", 15000}, {"WWV", 20000},       {"WWV", 25000}};
+const Row kAx25[] = {{"APRS Europe, Africa", 144800}, {"APRS N. America", 144390}, {"APRS Australia", 145175},
+                     {"APRS New Zealand", 144575},    {"APRS Argentina", 144930},  {"APRS Brazil", 145570},
+                     {"APRS Asia", 144640},           {"APRS Asia", 144660},       {"ISS digipeater", 145825},
+                     {"HF APRS, 300 Bd", 10147.6}};
+const Row kAcars[] = {{"Worldwide primary", 131550}, {"Europe primary", 131725}, {"Europe", 131525},
+                      {"Europe", 131825},            {"Europe", 136900},         {"Europe", 136750},
+                      {"N. America", 130025},        {"N. America", 129125},     {"N. America", 130450},
+                      {"N. America", 136800},        {"Japan", 131450}};
+// VDL2 and AIS read every channel at once from one dial (DecoderPlan.h)
+const Row kVdl2[] = {{"All channels 136.6-137", 136800}};
+const Row kAis[] = {{"AIS 1 + 2 (161.975/162.025)", 162000}};
+const Row kWspr[] = {{"2200 m", 136},     {"630 m", 474.2},   {"160 m", 1836.6},  {"80 m", 3568.6},  {"60 m", 5287.2},
+                     {"40 m", 7038.6},    {"30 m", 10138.7},  {"20 m", 14095.6},  {"17 m", 18104.6}, {"15 m", 21094.6},
+                     {"12 m", 24924.6},   {"10 m", 28124.6},  {"6 m", 50293},     {"2 m", 144489}};
+// the Feld Hell Club's activity frequencies
+const Row kHell[] = {{"160 m", 1837.5},  {"80 m", 3577.5},   {"40 m", 7077.5},   {"30 m", 10137.5},
+                     {"20 m", 14077.5},  {"17 m", 18102.5},  {"15 m", 21077.5},  {"12 m", 24927.5},
+                     {"10 m", 28077.5}};
+// DRM: the broadcast bands it is heard in (stations and schedules change each season)
+const Row kDrm[] = {{"MW (India, Europe)", 1000}, {"75 m", 3950},   {"60 m", 4900},   {"49 m", 6050},
+                    {"41 m", 7400},              {"31 m", 9600},   {"25 m", 11800},  {"22 m", 13700},
+                    {"19 m", 15400},             {"16 m", 17700},  {"13 m", 21600},  {"11 m", 25800}};
+// VARA HF: the Winlink (automatic) segments, a dial in each; gateways' own lists are exact
+const Row kVara[] = {{"80 m Winlink", 3590},   {"40 m Winlink", 7102},  {"30 m Winlink", 10145},
+                     {"20 m Winlink", 14105},  {"17 m Winlink", 18107}, {"15 m Winlink", 21095},
+                     {"12 m Winlink", 24927},  {"10 m Winlink", 28150}};
+const Row kAdsb[] = {{"ADS-B / Mode S", 1090000}};
+
+std::vector<Channel> ftx(const std::vector<dec::FtxDial>& d) {
+    std::vector<Channel> v;
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        Channel c;
+        c.name = d[i].band;
+        c.hz = d[i].hz;
+        v.push_back(c);
+    }
+    return v;
+}
+
+std::vector<Channel> make(dec::Kind k) {
+    switch (k) {
+        case dec::Kind::Cw: return ROWS(kCw);
+        case dec::Kind::Rtty: return ROWS(kRtty);
+        case dec::Kind::Psk: return ROWS(kPsk);
+        case dec::Kind::Navtex: return ROWS(kNavtex);
+        case dec::Kind::Dsc: return ROWS(kDsc);
+        case dec::Kind::Fax: return ROWS(kFax);
+        case dec::Kind::Sstv: return ROWS(kSstv);
+        case dec::Kind::Time: return ROWS(kTime);
+        case dec::Kind::Ax25: return ROWS(kAx25);
+        case dec::Kind::Acars: return ROWS(kAcars);
+        case dec::Kind::Vdl2: return ROWS(kVdl2);
+        case dec::Kind::Ais: return ROWS(kAis);
+        case dec::Kind::Ft8: return ftx(dec::ft8Dials());
+        case dec::Kind::Ft4: return ftx(dec::ft4Dials());
+        case dec::Kind::Wspr: return ROWS(kWspr);
+        case dec::Kind::Adsb: return ROWS(kAdsb);
+        case dec::Kind::Hell: return ROWS(kHell);
+        case dec::Kind::Drm: return ROWS(kDrm);
+        case dec::Kind::Vara: return ROWS(kVara);
+        case dec::Kind::Dab: {
+            std::vector<Channel> v;
+            const std::vector<DabChannel>& d = dabChannels();
+            for (std::size_t i = 0; i < d.size(); ++i) {
+                Channel c;
+                c.name = d[i].name;
+                c.hz = d[i].hz;
+                v.push_back(c);
+            }
+            return v;
+        }
+        default: return std::vector<Channel>();  // SpeedX: none yet (the protocol is still being settled)
+    }
+}
+
+}  // namespace
+
+const std::vector<Channel>& channelsFor(dec::Kind kind) {
+    static std::map<int, std::vector<Channel> > cache;  // (built once, from the interface's thread)
+    std::map<int, std::vector<Channel> >::iterator i = cache.find(static_cast<int>(kind));
+    if (i == cache.end()) i = cache.insert(std::make_pair(static_cast<int>(kind), make(kind))).first;
+    return i->second;
+}
+
+std::string channelsNote(dec::Kind kind) {
+    switch (kind) {
+        case dec::Kind::Cw: return "QRP calling frequencies; CW is in the bottom of every band";
+        case dec::Kind::Rtty: return "DWD (Germany) weather, 50 Bd; amateur RTTY dials";
+        case dec::Kind::Psk: return "PSK31 activity centres";
+        case dec::Kind::Navtex: return "coast stations' broadcasts";
+        case dec::Kind::Dsc: return "ships' calls, MF/HF distress channels";
+        case dec::Kind::Hell: return "Feld Hell activity frequencies";
+        case dec::Kind::Fax: return "weather fax stations";
+        case dec::Kind::Sstv: return "SSTV calling frequencies; the ISS on events";
+        case dec::Kind::Time: return "time stations";
+        case dec::Kind::Ax25: return "APRS (1200 Bd on VHF, 300 Bd on HF)";
+        case dec::Kind::Acars: return "VHF ACARS channels";
+        case dec::Kind::Vdl2: return "VDL2: one dial covers every channel";
+        case dec::Kind::Ais: return "AIS: one dial covers both channels";
+        case dec::Kind::Ft8: return "FT8 dials";
+        case dec::Kind::Ft4: return "FT4 dials";
+        case dec::Kind::Wspr: return "WSPR dials";
+        case dec::Kind::Dab: return "DAB Band III channels";
+        case dec::Kind::Drm: return "broadcast bands with DRM; check the stations' schedules";
+        case dec::Kind::Vara: return "Winlink segments; gateways list their exact dials";
+        case dec::Kind::Adsb: return "aircraft on 1090 MHz";
+        case dec::Kind::SpeedX: return "none yet: SpeedX is still being settled";
+    }
+    return std::string();
+}
+
+}  // namespace app

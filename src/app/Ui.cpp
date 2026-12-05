@@ -86,6 +86,7 @@
 #include "DecoderControls.h"
 #include "Bands.h"
 #include "Bookmarks.h"
+#include "Channels.h"
 #include "../decoders/vara/Vara.h"
 #include "DecoderPlan.h"
 #include "SafeText.h"
@@ -409,6 +410,10 @@ struct Ui::Impl {
     double step() const { return kSteps[stepIndex]; }
     void passband(double& lo, double& hi) const;
     void fillList();
+    // The side list's sixth tab, the decoder's channels (Channels.h): there while a decoder runs.
+    void syncChannelsTab();
+    std::string channelsTabFor;    // the decoder it lists ("" = no tab)
+    bool selectChannelsTab = false;  // startDecoder(): show it
     void startDecoder(dec::Kind kind);
     void stopDecoder();
     void startScan(ScanKind kind);
@@ -692,6 +697,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     }
     decoderShown = true;
     store.set("decoder", dec::kindName(kind));
+    selectChannelsTab = true;
     app.relayout();
 }
 
@@ -1250,8 +1256,53 @@ void Ui::Impl::updateAudio() {
 
 // ------------------------------------------------------------------- lists --
 
+// The short name on the decoder's tab (the side bar is 40 columns: six tabs fit with five letters).
+static std::string channelsTabName(dec::Kind k) {
+    std::string n = dec::kindName(k);
+    if (k == dec::Kind::Navtex) return "NAVTX";
+    if (k == dec::Kind::SpeedX) return "SpdX";
+    return n;
+}
+
+void Ui::Impl::syncChannelsTab() {
+    const std::string want = snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string();
+    const bool select = selectChannelsTab && !want.empty();
+    selectChannelsTab = false;
+    if (want == channelsTabFor) {
+        if (select && listTabs.selected != 5) {
+            listTabs.selected = 5;
+            listTabs.onChange(5);
+        }
+        return;
+    }
+    const bool wasShown = listTabs.selected == 5;
+    if (!channelsTabFor.empty() && listTabs.tabs.size() > 5) listTabs.tabs.pop_back();
+    channelsTabFor = want;
+    if (!want.empty()) listTabs.tabs.push_back(channelsTabName(snap.decoderKind));
+    if (select || (wasShown && !want.empty())) {
+        listTabs.selected = 5;
+        listTabs.onChange(5);
+    } else if (wasShown) {
+        listTabs.selected = 0;
+        listTabs.onChange(0);
+    }
+}
+
 void Ui::Impl::fillList() {
     list.items.clear();
+    if (listTabs.selected == 5 && snap.decoderOn) {
+        // The decoder's channels: where what it reads is on the air (Enter tunes and re-plans).
+        ListBox::Item note = {app::channelsNote(snap.decoderKind), std::string(), true, app.theme().dim};
+        list.items.push_back(note);
+        const std::vector<app::Channel>& c = app::channelsFor(snap.decoderKind);
+        const double f = radio.settings().frequency;
+        for (size_t i = 0; i < c.size(); ++i) {
+            const bool here = std::fabs(c[i].hz - f) < 500;
+            ListBox::Item it = {(here ? "\xE2\x96\xB8" : " ") + c[i].name, formatShort(c[i].hz), false, rgb(0, 0, 0)};
+            list.items.push_back(it);
+        }
+        return;
+    }
     if (listTabs.selected == 0) {
         const std::vector<Band>& b = bands();
         for (size_t i = 0; i < b.size(); ++i) {
@@ -1669,6 +1720,15 @@ void Ui::Impl::build() {
             tune(logCache[static_cast<size_t>(i)].hz, false);
         } else if (listTabs.selected == 4 && i / 2 < radio.monitorCount()) {  // two lines a signal
             tune(radio.monitorCentre(i / 2), false);
+        } else if (listTabs.selected == 5 && snap.decoderOn && i >= 1) {  // row 0 is the note
+            const dec::Kind kind = snap.decoderKind;
+            const std::vector<app::Channel>& c = app::channelsFor(kind);
+            if (static_cast<size_t>(i - 1) < c.size()) {
+                tune(c[static_cast<size_t>(i - 1)].hz, false);
+                startDecoder(kind);  // the mode, filter and shift for this frequency (AX.25: 300 Bd on HF)
+                fillList();
+                list.selected = i;
+            }
         }
         syncControls();
         app.clearFocus();
@@ -1883,7 +1943,7 @@ void Ui::Impl::registerActions() {
     // ---- tuning
     a.add("tune.up", "Up one step", [this]() {
          if (app.focused() == &list) {  // the side list: Left/Right change its tab
-             listTabs.selected = (listTabs.selected + 1) % 5;
+             listTabs.selected = (listTabs.selected + 1) % static_cast<int>(listTabs.tabs.size());
              listTabs.onChange(listTabs.selected);
              return;
          }
@@ -1905,7 +1965,7 @@ void Ui::Impl::registerActions() {
         .help("tune one step up (DAB: the next channel)");
     a.add("tune.down", "Down one step", [this]() {
          if (app.focused() == &list) {
-             listTabs.selected = (listTabs.selected + 4) % 5;
+             listTabs.selected = (listTabs.selected + static_cast<int>(listTabs.tabs.size()) - 1) % static_cast<int>(listTabs.tabs.size());
              listTabs.onChange(listTabs.selected);
              return;
          }
@@ -3460,6 +3520,7 @@ void Ui::Impl::updateVara(const Theme& t) {
 
 void Ui::Impl::update() {
     radio.snapshot(snap);
+    syncChannelsTab();
     RadioSettings s = radio.settings();
     // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
     if (radio.sourceId() != settingsSourceId && rememberDevice(radio.sourceId()))
