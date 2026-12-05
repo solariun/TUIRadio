@@ -255,6 +255,10 @@ public:
     };
     std::vector<HeardSpot> heardSpots(double now, double windowSeconds, const std::string& proto) const;
     bool heardHome(double& lat, double& lon) const;
+    // Every station heard in the window, one each, most decodes first (the
+    // FT8 / FT4 dashboard; `proto` / `band` "" = any), calls made printable.
+    std::vector<dec::HeardActivity> heardActivity(double now, double windowSeconds, const std::string& proto,
+                                                  const std::string& band) const;
     void resetDecoder();
     // New decoded text / Hell columns since the last call (UI thread).
     void takeDecoderText(std::string& out);

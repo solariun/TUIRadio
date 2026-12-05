@@ -755,6 +755,20 @@ std::vector<Radio::HeardSpot> Radio::heardSpots(double now, double windowSeconds
     return out;
 }
 
+std::vector<dec::HeardActivity> Radio::heardActivity(double now, double windowSeconds, const std::string& proto,
+                                                     const std::string& band) const {
+    std::vector<dec::HeardActivity> v;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        v = heard_.activity(now, windowSeconds, proto, band);
+    }
+    for (size_t i = 0; i < v.size(); ++i) {  // (from the air)
+        v[i].call = printable(v[i].call, false, 16);
+        v[i].grid = printable(v[i].grid, false, 8);
+    }
+    return v;
+}
+
 bool Radio::heardHome(double& lat, double& lon) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return heard_.home(lat, lon);

@@ -170,6 +170,7 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
             c.push_back(number("ft_lo", "Band low (Hz)", 0, 3000, 50, true));
             c.push_back(number("ft_hi", "Band high (Hz)", 0, 3000, 50, true));
             c.push_back(text("ft_mycall", "My call"));
+            c.push_back(onOff("ft_explain", "Explain messages"));
             break;
         case dec::Kind::Wspr:
             c.push_back(number("wspr_lo", "Search low (Hz)", 0, 2900, 50, true));
@@ -298,6 +299,7 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
         case dec::Kind::Ft4:
             if (dec::FtxDecoder* x = dynamic_cast<dec::FtxDecoder*>(&d)) {
                 if (get(v, "ft_deep") > 0) x->setDeep(get(v, "ft_deep") == kOn);
+                if (get(v, "ft_explain") > 0) x->setExplain(get(v, "ft_explain") == kOn);
                 if (get(v, "ft_passes") > 0) x->setMaxPasses(static_cast<int>(get(v, "ft_passes")));
                 if (get(v, "ft_lo") > 0 && get(v, "ft_hi") > get(v, "ft_lo")) x->setBand(get(v, "ft_lo"), get(v, "ft_hi"));
                 std::map<std::string, std::string>::const_iterator call = v.texts.find("ft_mycall");

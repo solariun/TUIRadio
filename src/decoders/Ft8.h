@@ -105,6 +105,12 @@ struct FtxInfo {
     int report;          // dB
 };
 FtxInfo ftxInfo(const std::string& text);
+// What a message means, in plain words (Addition to the JS), e.g.
+// "CQ DX G4OGR IO91" -> "G4OGR calls distant stations only (CQ DX), from IO91";
+// "K1OGS G4OGR R-08" -> "G4OGR to K1OGS: roger (R), you are -8 dB";
+// "G4OGR K1OGS RR73" -> "K1OGS to G4OGR: all received (RR), goodbye (73)".
+// "" for free text.
+std::string ftxMeaning(const std::string& text);
 
 // One decode, worked out (a row of the browser's FT8 box).
 struct FtxDecode {
@@ -174,6 +180,8 @@ public:
     // Deeper decoding (decode, subtract, decode again) on/off; and its most
     // passes (1-3; the browser: 3, or 2 in low-power mode).
     void setDeep(bool on) { deep_ = on; }
+    // Each line ends with what the message means (ftxMeaning; default on).
+    void setExplain(bool on) { explain_ = on; }
     void setMaxPasses(int n);
 
     // ---- results ----
@@ -218,6 +226,7 @@ private:
     std::string myCall_;
     double dial_, fLo_, fHi_;
     bool deep_;
+    bool explain_ = true;
     int maxPasses_, passes_;
     // timing
     bool tsPending_;

@@ -472,6 +472,57 @@ void FtxDecoder::fillPlace(FtxDecode& d) const {
     }
 }
 
+namespace {
+// "CQ DX", "CQ POTA" ...: who the call is for
+std::string cqAudience(const std::string& to) {
+    static const char* const k[][2] = {
+        {"DX", "distant stations only (CQ DX)"},
+        {"POTA", "from a park (Parks on the Air)"},
+        {"SOTA", "from a summit (Summits on the Air)"},
+        {"WWFF", "from a nature reserve (WWFF)"},
+        {"IOTA", "from an island (Islands on the Air)"},
+        {"TEST", "in a contest (CQ TEST)"},
+        {"FD", "in Field Day"},
+        {"RU", "in the RTTY Roundup"},
+        {"WW", "in a worldwide contest"},
+        {"EU", "stations in Europe"},
+        {"NA", "stations in North America"},
+        {"SA", "stations in South America"},
+        {"AS", "stations in Asia"},
+        {"AF", "stations in Africa"},
+        {"OC", "stations in Oceania"},
+        {"AN", "stations in Antarctica"},
+        {"JA", "stations in Japan"},
+        {"VK", "stations in Australia"},
+        {"USA", "stations in the USA"},
+    };
+    for (std::size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (to == k[i][0]) return k[i][1];
+    bool digits = !to.empty();
+    for (std::size_t i = 0; i < to.size(); ++i) digits = digits && to[i] >= '0' && to[i] <= '9';
+    if (digits) return "a reply on another frequency (" + to + " kHz up)";
+    return "stations of " + to + " (CQ " + to + ")";
+}
+std::string dB(int r) { return (r > 0 ? "+" : "") + std::to_string(r) + " dB"; }
+}  // namespace
+
+std::string ftxMeaning(const std::string& text) {
+    const FtxInfo i = ftxInfo(text);
+    const std::string where = i.grid.empty() ? std::string() : ", from " + i.grid;
+    if (i.type == "CQ") {
+        if (text.compare(0, 3, "QRZ") == 0) return i.from + " asks who called (QRZ)";
+        return i.from + " calls " + (i.cqTo.empty() ? std::string("anyone (CQ)") : cqAudience(i.cqTo)) + where;
+    }
+    if (i.type == "reply") return i.from + " answers " + i.to + where;
+    if (i.type == "report") return i.from + " to " + i.to + ": you are " + dB(i.report) + " here (signal report)";
+    if (i.type == "R report") return i.from + " to " + i.to + ": roger (R), you are " + dB(i.report);
+    if (i.type == "RRR") return i.from + " to " + i.to + ": all received (RRR)";
+    if (i.type == "RR73") return i.from + " to " + i.to + ": all received (RR), goodbye (73)";
+    if (i.type == "73") return i.from + " to " + i.to + ": goodbye, best regards (73)";
+    if (i.type == "call") return i.from + " calls " + i.to;
+    return std::string();
+}
+
 // a row of the FT8 box: time, SNR, DT, frequency, message, country, distance and bearing
 std::string FtxDecoder::line(const FtxDecode& d) const {
     char b[160];
@@ -490,6 +541,10 @@ std::string FtxDecoder::line(const FtxDecode& d) const {
     if (!place.empty()) {
         if (cols < 24) s += std::string(24 - cols, ' ');
         s += "  " + place;
+    }
+    if (explain_) {  // (Addition to the JS) what the message means
+        const std::string m = ftxMeaning(d.text);
+        if (!m.empty()) s += "  \xE2\x86\x92 " + m;  // →
     }
     return s + "\n";
 }

@@ -160,6 +160,65 @@ void HeardList::note(double t, double dialHz, const std::string& proto, const st
     while (log_.size() > kMaxLog) log_.pop_front();
 }
 
+std::vector<HeardActivity> HeardList::activity(double now, double win, const std::string& proto, const std::string& band) const {
+    std::vector<HeardActivity> out;
+    std::map<std::string, std::size_t> idx;
+    std::vector<std::vector<std::string> > bandsOf;
+    for (std::size_t i = 0; i < log_.size(); ++i) {
+        const HeardEntry& h = log_[i];
+        if (now - h.t > win || h.t > now + 60) continue;
+        if ((!proto.empty() && h.proto != proto) || (!band.empty() && h.band != band)) continue;
+        std::map<std::string, std::size_t>::iterator it = idx.find(h.call);
+        if (it == idx.end()) {
+            it = idx.insert(std::make_pair(h.call, out.size())).first;
+            out.push_back(HeardActivity());
+            bandsOf.push_back(std::vector<std::string>());
+            HeardActivity& a = out.back();
+            a.call = h.call;
+            a.first = h.t;
+        }
+        HeardActivity& a = out[it->second];
+        ++a.decodes;
+        a.bestSnr = std::max(a.bestSnr, h.snr);
+        if (h.t >= a.last) {
+            a.last = h.t;
+            a.lastSnr = h.snr;
+        }
+        a.first = std::min(a.first, h.t);
+        if (a.protos.find(h.proto) == std::string::npos) a.protos += (a.protos.empty() ? "" : " ") + h.proto;
+        std::vector<std::string>& bs = bandsOf[it->second];
+        if (std::find(bs.begin(), bs.end(), h.band) == bs.end()) bs.push_back(h.band);
+        if (!h.grid.empty()) a.grid = h.grid;  // the latest given
+    }
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        HeardActivity& a = out[i];
+        std::vector<std::string>& bs = bandsOf[i];
+        std::sort(bs.begin(), bs.end(), [](const std::string& x, const std::string& y) {
+            const int ox = hamBandOrder(x), oy = hamBandOrder(y);
+            return ox != oy ? ox < oy : x < y;
+        });
+        for (std::size_t k = 0; k < bs.size(); ++k) a.bands += (k ? ", " : "") + bs[k];
+        if (a.grid.empty()) a.grid = gridFor(a.call);
+        const Country c = countryOf(a.call);
+        a.country = c.found ? c.name : "?";
+        a.continent = c.continent;
+        if (!a.grid.empty() && Locator::toLatLon(a.grid, a.lat, a.lon)) {
+            a.hasPosition = true;
+            if (homeSet_) {
+                double km = 0, deg = 0;
+                Locator::distanceBearing(homeLat_, homeLon_, a.lat, a.lon, km, deg);
+                a.hasDistance = true;
+                a.km = static_cast<int>(std::lround(km));
+                a.bearing = static_cast<int>(std::lround(deg)) % 360;
+            }
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const HeardActivity& x, const HeardActivity& y) {
+        return x.decodes != y.decodes ? x.decodes > y.decodes : x.last > y.last;
+    });
+    return out;
+}
+
 int HeardList::stationCount(double now, double win) const {
     std::set<std::string> calls;
     for (std::size_t i = 0; i < log_.size(); ++i)

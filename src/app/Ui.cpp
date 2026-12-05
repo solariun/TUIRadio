@@ -257,6 +257,22 @@ struct Ui::Impl {
         return decoderShown && snap.decoderOn && (snap.decoderKind == dec::Kind::Ft8 || snap.decoderKind == dec::Kind::Ft4);
     }
     void updateFt8Map(const Theme& t, bool force = false);
+    // The FT8 / FT4 dashboard (P): in place of the spectrum and waterfall (the
+    // decoder panel and its map below keep their size): every station heard,
+    // filtered by distance, mode, band and time, sorted by the most heard
+    // (or distance, signal, latest), with the distances and directions charted.
+    Panel ftxDashPanel;
+    Dropdown ftxDistance, ftxSort, ftxTop, ftxMode, ftxBand, ftxWindow;
+    std::string ftxBandName;               // the band picked ("" = all)
+    Table ftxTable;
+    gfx::ui::Label ftxSummary;
+    Panel ftxDistPanel, ftxDirPanel;
+    BarChart ftxDistChart, ftxDirChart;
+    bool ftxDashFull = false;
+    double ftxDashAt = -1e9;
+    bool ftxDashScreen() const { return ft8MapOn() && ftxDashFull; }
+    void setupFtxDash();
+    void updateFtxDash();
     ListBox decServices;
     TextView decServiceText;
     ImageView decSlide;
@@ -720,6 +736,8 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         ft8MapAt = -1e9;
         ft8SelectedCall.clear();
         if (ft8Map.lines().empty()) ft8Map.setLines(world());
+        ftxDashFull = store.get("ftx_dash", "0") == "1";
+        ftxDashAt = -1e9;
     }
     if (kind == dec::Kind::Adsb) {
         // Mode S needs 2 MS/s at least and reads best from 2.4 (two samples a bit is
@@ -1807,6 +1825,7 @@ void Ui::Impl::build() {
         for (size_t r = 0; r < adsbTable.rows.size(); ++r)
             if (adsbTable.rows[r].size() > 1 && adsbTable.rows[r][1] == icao) adsbTable.selected = static_cast<int>(r);
     };
+    setupFtxDash();
     ft8Panel.title = "map";
     ft8Map.setRings(-1);
     ft8Map.onSelect = [this](int i) {  // a click on a station: what is known of it
@@ -2059,9 +2078,57 @@ void Ui::Impl::buildLayout() {
                                                   flex())))
                              .page([this]() { return static_cast<int>(decoderPage); })
                              .showIf([this]() { return decoderShown; });
+    // The FT8 / FT4 dashboard (P), in place of the spectrum and waterfall only.
+    Layout ftxFilters1 = row()
+                             .add(ftxDistance, fit())
+                             .add(spacer(), fixed(2))
+                             .add(ftxSort, fit())
+                             .add(spacer(), fixed(2))
+                             .add(ftxTop, fit())
+                             .add(spacer(), fixed(2))
+                             .add(ftxMode, fit())
+                             .add(spacer(), fixed(2))
+                             .add(ftxBand, fit())
+                             .add(spacer(), fixed(2))
+                             .add(ftxWindow, fit())
+                             .add(spacer(), flex());
+    Layout ftxFilters2 = column()
+                             .add(row()
+                                      .add(ftxDistance, fit())
+                                      .add(spacer(), fixed(2))
+                                      .add(ftxSort, fit())
+                                      .add(spacer(), fixed(2))
+                                      .add(ftxTop, fit())
+                                      .add(spacer(), flex()),
+                                  fixed(1))
+                             .add(row()
+                                      .add(ftxMode, fit())
+                                      .add(spacer(), fixed(2))
+                                      .add(ftxBand, fit())
+                                      .add(spacer(), fixed(2))
+                                      .add(ftxWindow, fit())
+                                      .add(spacer(), flex()),
+                                  fixed(1));
+    Layout ftxDashArea = framed(ftxDashPanel,
+                                column()
+                                    .add(responsive().when(150, column().add(ftxFilters1, fixed(1))).otherwise(ftxFilters2), fit())
+                                    .add(row()
+                                             .add(ftxTable, flex(3))
+                                             .add(spacer(), fixed(1))
+                                             .add(column()
+                                                      .add(ftxSummary, fixed(5))
+                                                      .add(framed(ftxDistPanel, Layout(ftxDistChart)), flex())
+                                                      .add(framed(ftxDirPanel, Layout(ftxDirChart)), flex()),
+                                                  percent(27).atLeast(34).atMost(56)),
+                                         flex()));
     Layout radioArea = column()
-                           .add(spectrum, flex(2))
-                           .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3))  // under the plot area
+                           .add(stack()
+                                    .add(column()
+                                             .add(spectrum, flex(2))
+                                             .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3)))  // under the plot area
+                                    .add(ftxDashArea)
+                                    .page([this]() { return ftxDashScreen() ? 1 : 0; }),
+                                flex(5))
                            .add(audio, fixed(6))
                            .add(decoderArea, percent(33.4).atLeast(5));
     // ADS-B (P): the flight map with the table and the events beside it
@@ -2280,8 +2347,20 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return adsbFull; })
         .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Adsb; })
         .help("ADS-B: the flight map, aircraft table and events in place of the spectrum (again: the radio's view)");
+    a.add("ftx.dashboard", "FT8 / FT4 dashboard", [this]() {
+         ftxDashFull = !ftxDashFull;
+         store.set("ftx_dash", ftxDashFull ? "1" : "0");
+         ftxDashAt = -1e9;
+         app.relayout();
+     })
+        .key('P')
+        .group("Decoders")
+        .checked([this]() { return ftxDashFull; })
+        .enabled([this]() { return ft8MapOn(); })
+        .help("FT8 / FT4: the stations heard, most heard first, filtered by distance, mode, band and time, in place of the spectrum (again: the spectrum)");
     decoderIds.push_back("-");
     decoderIds.push_back("adsb.view");
+    decoderIds.push_back("ftx.dashboard");
     decoderIds.push_back("decoder.off");
     a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
     a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
@@ -3687,6 +3766,245 @@ void Ui::Impl::updateAdsb(const Theme& t) {
     adsbTable.selected = selectedRow;
 }
 
+// The dashboard's filters (saved) and table.
+void Ui::Impl::setupFtxDash() {
+    ftxDashPanel.onTitleClick = [this]() { openDecoderMenu(); };
+    struct Pick {
+        static void set(Dropdown& d, const std::string& label, const std::vector<std::string>& options, int selected) {
+            d.setLabel(label).setOptions(options);
+            d.setSelected(selected >= 0 && selected < static_cast<int>(options.size()) ? selected : 0);
+        }
+    };
+    Pick::set(ftxDistance, "Distance",
+              {"Any", "Under 500 km", "500 - 2000 km", "2000 - 5000 km", "5000 - 10000 km", "Over 10000 km", "Over 3000 km (DX)"},
+              static_cast<int>(store.getNumber("ftx_dist", 0)));
+    Pick::set(ftxSort, "Sort", {"Most heard", "Farthest", "Nearest", "Best signal", "Latest"}, static_cast<int>(store.getNumber("ftx_sort", 0)));
+    Pick::set(ftxTop, "Show", {"All", "Top 10", "Top 25", "Top 50", "Top 100"}, static_cast<int>(store.getNumber("ftx_top", 0)));
+    Pick::set(ftxMode, "Mode", {"FT8 + FT4", "FT8", "FT4"}, static_cast<int>(store.getNumber("ftx_mode", 0)));
+    Pick::set(ftxWindow, "Last", {"15 min", "1 hour", "3 hours", "6 hours"}, static_cast<int>(store.getNumber("ftx_window", 1)));
+    ftxBandName = store.get("ftx_band", "");
+    ftxBand.setLabel("Band").setOptions({"All bands"});
+    ftxBand.setSelected(0);
+    Dropdown* saved[] = {&ftxDistance, &ftxSort, &ftxTop, &ftxMode, &ftxWindow};
+    const char* keys[] = {"ftx_dist", "ftx_sort", "ftx_top", "ftx_mode", "ftx_window"};
+    for (int i = 0; i < 5; ++i) {
+        Dropdown* d = saved[i];
+        const std::string key = keys[i];
+        d->onChange = [this, key, d](int k) {
+            store.setNumber(key, k);
+            if (d == &ftxSort) ftxTable.sortColumn = -1;  // the order chosen here, not a header's
+            ftxDashAt = -1e9;
+        };
+    }
+    ftxBand.onChange = [this](int k) {
+        ftxBandName = k <= 0 ? std::string() : ftxBand.value();
+        store.set("ftx_band", ftxBandName);
+        ftxDashAt = -1e9;
+    };
+    ftxTable.title = "stations";
+    ftxTable.addColumn("#", 3, Align::Right);
+    ftxTable.addColumn("Call", 9);
+    ftxTable.addColumn("Country", 12);
+    ftxTable.addColumn("Grid", 4);
+    ftxTable.addColumn("km", 5, Align::Right);
+    ftxTable.addColumn("Brg", 3, Align::Right);
+    ftxTable.addColumn("Heard", 5, Align::Right);
+    ftxTable.addColumn("Best", 4, Align::Right);
+    ftxTable.addColumn("Last", 4, Align::Right);
+    ftxTable.addColumn("UTC", 5);
+    ftxTable.addColumn("Mode", -1);
+    ftxTable.addColumn("Bands", 0);
+    // a station picked: its line on the decoder panel's map, what is known of it
+    ftxTable.onSelect = [this](int row) {
+        if (row < 0 || row >= static_cast<int>(ftxTable.rows.size()) || ftxTable.rows[static_cast<size_t>(row)].size() < 2) return;
+        ft8SelectedCall = ftxTable.rows[static_cast<size_t>(row)][1];
+        ft8MapAt = -1e9;
+    };
+    ftxTable.onActivate = [this](int row) {
+        if (row < 0 || row >= static_cast<int>(ftxTable.rows.size())) return;
+        const std::vector<std::string>& r = ftxTable.rows[static_cast<size_t>(row)];
+        if (r.size() < 12) return;
+        say(r[1] + " \xC2\xB7 " + r[2] + " " + r[3] + (r[4].empty() ? std::string() : " \xC2\xB7 " + r[4] + " km at " + r[5] + "\xC2\xB0") +
+            " \xC2\xB7 heard " + r[6] + " times, best " + r[7] + " dB, last " + r[8] + " dB at " + r[9] + " UTC \xC2\xB7 " + r[10] + " \xC2\xB7 " + r[11]);
+    };
+    ftxSummary.wrap = true;
+    ftxDistPanel.title = "stations by distance (km)";
+    ftxDirPanel.title = "stations by direction";
+    ftxDistChart.barWidth = 5;
+    ftxDistChart.gap = 1;
+    ftxDirChart.barWidth = 3;
+    ftxDirChart.gap = 1;
+}
+
+namespace {
+bool inDistance(int filter, const dec::HeardActivity& a) {
+    if (filter <= 0) return true;
+    if (!a.hasDistance) return false;
+    switch (filter) {
+        case 1: return a.km < 500;
+        case 2: return a.km >= 500 && a.km < 2000;
+        case 3: return a.km >= 2000 && a.km < 5000;
+        case 4: return a.km >= 5000 && a.km < 10000;
+        case 5: return a.km >= 10000;
+        default: return a.km >= 3000;
+    }
+}
+std::string utcTime(double t) {
+    const long s = static_cast<long>(std::floor(t)) % 86400;
+    char b[8];
+    std::snprintf(b, sizeof b, "%02ld:%02ld", s / 3600, (s / 60) % 60);
+    return b;
+}
+}  // namespace
+
+// The dashboard remade once a second (or at once after a filter changed).
+void Ui::Impl::updateFtxDash() {
+    const double pc = pcNow();
+    if (pc - ftxDashAt < 1) return;
+    ftxDashAt = pc;
+    const double now = pc - clock.offsetAt(pc);
+    const double windows[] = {900, 3600, 10800, 21600};
+    const char* windowNames[] = {"15 min", "1 h", "3 h", "6 h"};
+    const int wi = std::max(0, std::min(3, ftxWindow.selected));
+    const std::string proto = ftxMode.selected == 1 ? "FT8" : ftxMode.selected == 2 ? "FT4" : std::string();
+    // the bands heard in the last 6 hours (FT8 / FT4), for the Band list
+    {
+        const std::vector<dec::HeardActivity> all = radio.heardActivity(now, 21600, proto, std::string());
+        std::vector<std::string> bands;
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (all[i].protos.find("FT") == std::string::npos) continue;
+            std::string b = all[i].bands;
+            for (size_t at = 0; at <= b.size();) {
+                size_t e = b.find(", ", at);
+                if (e == std::string::npos) e = b.size();
+                const std::string one = b.substr(at, e - at);
+                if (!one.empty() && std::find(bands.begin(), bands.end(), one) == bands.end()) bands.push_back(one);
+                at = e + 2;
+            }
+        }
+        if (!ftxBandName.empty() && std::find(bands.begin(), bands.end(), ftxBandName) == bands.end()) bands.push_back(ftxBandName);
+        std::sort(bands.begin(), bands.end(), [](const std::string& x, const std::string& y) {
+            const int ox = dec::hamBandOrder(x), oy = dec::hamBandOrder(y);
+            return ox != oy ? ox < oy : x < y;
+        });
+        std::vector<std::string> options(1, "All bands");
+        int sel = 0;
+        for (size_t i = 0; i < bands.size(); ++i) {
+            if (bands[i] == ftxBandName) sel = static_cast<int>(options.size());
+            options.push_back(bands[i]);
+        }
+        if (!ftxBand.isOpen() && options != ftxBand.options) ftxBand.setOptions(options);
+        if (!ftxBand.isOpen()) ftxBand.setSelected(sel);
+    }
+    std::vector<dec::HeardActivity> heard = radio.heardActivity(now, windows[wi], proto, ftxBandName);
+    {
+        std::vector<dec::HeardActivity> ft;  // FT8 / FT4 only (the Heard list also has WSPR)
+        for (size_t i = 0; i < heard.size(); ++i)
+            if (heard[i].protos.find("FT") != std::string::npos) ft.push_back(heard[i]);
+        heard.swap(ft);
+    }
+    // the charts: every station in the window (the distance chart is the filter's guide)
+    const int edges[] = {0, 500, 1000, 2000, 5000, 10000};
+    const char* edgeNames[] = {"<500", "500+", "1k+", "2k+", "5k+", "10k+"};
+    std::vector<double> byDistance(6, 0.0);
+    int withDistance = 0, decodes = 0;
+    std::vector<std::string> countries;
+    for (size_t i = 0; i < heard.size(); ++i) {
+        decodes += heard[i].decodes;
+        if (heard[i].country != "?" && std::find(countries.begin(), countries.end(), heard[i].country) == countries.end())
+            countries.push_back(heard[i].country);
+        if (!heard[i].hasDistance) continue;
+        ++withDistance;
+        int b = 0;
+        for (int k = 0; k < 6; ++k)
+            if (heard[i].km >= edges[k]) b = k;
+        byDistance[static_cast<size_t>(b)] += 1;
+    }
+    ftxDistChart.bars.clear();
+    for (int k = 0; k < 6; ++k) {
+        BarChart::Bar bar = {edgeNames[k], byDistance[static_cast<size_t>(k)]};
+        ftxDistChart.bars.push_back(bar);
+    }
+    // the filters
+    std::vector<dec::HeardActivity> shown;
+    for (size_t i = 0; i < heard.size(); ++i)
+        if (inDistance(ftxDistance.selected, heard[i])) shown.push_back(heard[i]);
+    switch (ftxSort.selected) {
+        case 1:  // farthest (unknown distances last)
+            std::stable_sort(shown.begin(), shown.end(), [](const dec::HeardActivity& x, const dec::HeardActivity& y) {
+                return x.hasDistance != y.hasDistance ? x.hasDistance : x.km > y.km;
+            });
+            break;
+        case 2:  // nearest
+            std::stable_sort(shown.begin(), shown.end(), [](const dec::HeardActivity& x, const dec::HeardActivity& y) {
+                return x.hasDistance != y.hasDistance ? x.hasDistance : x.km < y.km;
+            });
+            break;
+        case 3:
+            std::stable_sort(shown.begin(), shown.end(),
+                             [](const dec::HeardActivity& x, const dec::HeardActivity& y) { return x.bestSnr > y.bestSnr; });
+            break;
+        case 4:
+            std::stable_sort(shown.begin(), shown.end(), [](const dec::HeardActivity& x, const dec::HeardActivity& y) { return x.last > y.last; });
+            break;
+        default: break;  // most heard (as given)
+    }
+    const size_t tops[] = {0, 10, 25, 50, 100};
+    const size_t top = tops[std::max(0, std::min(4, ftxTop.selected))];
+    const size_t matching = shown.size();
+    if (top && shown.size() > top) shown.resize(top);
+    std::vector<double> sectors(8, 0.0);
+    std::vector<std::vector<std::string> > rows;
+    int selectedRow = -1;
+    for (size_t i = 0; i < shown.size(); ++i) {
+        const dec::HeardActivity& a = shown[i];
+        if (a.hasDistance) sectors[static_cast<size_t>(((a.bearing + 22) % 360) / 45)] += 1;
+        std::vector<std::string> r;
+        r.push_back(std::to_string(i + 1));
+        r.push_back(a.call);
+        r.push_back(a.country == "?" ? std::string() : a.country);
+        r.push_back(a.grid);
+        r.push_back(a.hasDistance ? std::to_string(a.km) : std::string());
+        r.push_back(a.hasDistance ? std::to_string(a.bearing) : std::string());
+        r.push_back(std::to_string(a.decodes));
+        r.push_back(std::to_string(a.bestSnr));
+        r.push_back(std::to_string(a.lastSnr));
+        r.push_back(utcTime(a.last));
+        r.push_back(a.protos);
+        r.push_back(a.bands);
+        if (a.call == ft8SelectedCall) selectedRow = static_cast<int>(rows.size());
+        rows.push_back(r);
+    }
+    ftxTable.rows = rows;
+    if (ftxTable.sortColumn < 0) ftxTable.selected = selectedRow;
+    const char* dirs[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    ftxDirChart.bars.clear();
+    for (int k = 0; k < 8; ++k) {
+        BarChart::Bar bar = {dirs[k], sectors[static_cast<size_t>(k)]};
+        ftxDirChart.bars.push_back(bar);
+    }
+    // the summary
+    double hl = 0, ho = 0;
+    const bool home = radio.heardHome(hl, ho);
+    std::string sum = std::to_string(heard.size()) + (heard.size() == 1 ? " station, " : " stations, ") + std::to_string(countries.size()) +
+                      (countries.size() == 1 ? " country, " : " countries, ") + std::to_string(decodes) + " decodes";
+    if (!heard.empty()) sum += "\nMost heard: " + heard[0].call + " (" + std::to_string(heard[0].decodes) + ")";
+    const dec::HeardActivity* far = 0;
+    for (size_t i = 0; i < heard.size(); ++i)
+        if (heard[i].hasDistance && (!far || heard[i].km > far->km)) far = &heard[i];
+    if (far) sum += "\nFarthest: " + far->call + " " + std::to_string(far->km) + " km";
+    if (!home) sum += "\nSet your locator (Settings) for distances";
+    else if (withDistance < static_cast<int>(heard.size()))
+        sum += "\n" + std::to_string(heard.size() - static_cast<size_t>(withDistance)) + " without a locator yet";
+    ftxSummary.text = sum;
+    ftxDirPanel.title = std::string("stations shown by direction") + (home ? "" : " (locator unset)");
+    ftxTable.title = std::to_string(rows.size()) + (matching > rows.size() ? " of " + std::to_string(matching) : std::string()) + " stations \xC2\xB7 " +
+                     ftxSort.value().substr(0, 1) + (ftxSort.value().size() > 1 ? ftxSort.value().substr(1) : std::string()) + " first";
+    ftxDashPanel.title = std::string(snap.decoderKind == dec::Kind::Ft4 ? "FT4" : "FT8") + " dashboard \xC2\xB7 " +
+                         (ftxBandName.empty() ? std::string("all bands") : ftxBandName) + " \xC2\xB7 last " + windowNames[wi] +
+                         "  [P: spectrum]";
+}
+
 void Ui::Impl::updateVara(const Theme& t) {
     std::shared_ptr<const dec::vara::VaraView> v = radio.varaView();
     if (!v) return;
@@ -4094,6 +4412,7 @@ void Ui::Impl::update() {
         }
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) updateAdsb(t);
         if (ft8MapOn()) updateFt8Map(t);
+        if (ftxDashScreen()) updateFtxDash();
         if (decoderPage == PageVara) updateVara(t);
         {
             std::lock_guard<std::mutex> lock(varaFileMutex);

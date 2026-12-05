@@ -114,6 +114,26 @@ struct HeardBand {
     std::string rose;                  // "N ▂2  NE ·  ..." (with home set)
 };
 
+// One station's activity over a window (the FT8 / FT4 dashboard).
+// (Addition to the JS.)
+struct HeardActivity {
+    HeardActivity()
+        : decodes(0), bestSnr(-99), lastSnr(0), first(0), last(0), hasPosition(false), lat(0), lon(0), hasDistance(false), km(0),
+          bearing(0) {}
+    std::string call, grid;   // grid: given or remembered ("" = unknown)
+    std::string country;      // "?" if unknown
+    std::string continent;
+    std::string protos;       // "FT8", "FT4", "FT8 FT4"
+    std::string bands;        // "20 m", "40 m, 20 m" (band order)
+    int decodes;              // messages heard from it
+    int bestSnr, lastSnr;
+    double first, last;       // first and latest decode (the window's clock)
+    bool hasPosition;         // its locator known
+    double lat, lon;
+    bool hasDistance;         // and home set
+    int km, bearing;
+};
+
 class HeardList {
 public:
     HeardList();
@@ -141,6 +161,10 @@ public:
     // and compass rose when `details`.  "Nothing heard yet in this time." if
     // empty.
     std::string text(double now, double windowSeconds, bool details = false) const;
+    // Every station heard in the window (`proto` / `band` "" = any), one
+    // entry each: most decodes first, then the latest.
+    std::vector<HeardActivity> activity(double now, double windowSeconds, const std::string& proto = std::string(),
+                                        const std::string& band = std::string()) const;
     // Different calls heard in the window, all bands.
     int stationCount(double now, double windowSeconds) const;
 

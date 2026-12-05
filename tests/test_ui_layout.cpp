@@ -528,6 +528,26 @@ int main() {
                 }
             }
             check(callX > mapX && mapX > 0, "FT8: a station's call drawn on the map", screen.text());
+            check(screen.contains("\xE2\x86\x92 ") && (screen.contains("calls anyone (CQ)") || screen.contains("answers") || screen.contains("you are")),
+                  "FT8: each message explained in plain words", screen.text());
+            // P: the dashboard in place of the spectrum, the decoder panel's map kept
+            ui.app().trigger("ftx.dashboard");
+            run(ui, screen, 1.5);
+            check(screen.contains("FT8 dashboard") && screen.contains("Most heard:") && screen.contains("Distance") &&
+                      screen.contains("Sort") && screen.contains("stations by distance"),
+                  "FT8 dashboard: filters, summary, charts", screen.text());
+            check(screen.contains("FT8 map"), "FT8 dashboard: the decoder panel's map still there");
+            check(store.get("ftx_dash", "") == "1", "FT8 dashboard: remembered");
+            bool listed = false;
+            for (int yy = 0; yy < 50 && !listed; ++yy) {
+                const std::string r = screen.row(yy);
+                listed = r.find("Heard") == std::string::npos && (r.find("G4OGR") != std::string::npos || r.find("DL1OGS") != std::string::npos) &&
+                         r.find("Most heard") == std::string::npos && r.find("\xE2\x86\x92") == std::string::npos;
+            }
+            check(listed, "FT8 dashboard: stations in the table", screen.text());
+            ui.app().trigger("ftx.dashboard");
+            run(ui, screen, 0.3);
+            check(!screen.contains("FT8 dashboard") && store.get("ftx_dash", "") == "0", "FT8 dashboard: P again: the spectrum back");
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.2);
             check(!screen.contains("FT8 map"), "FT8 off: the map goes");

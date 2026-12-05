@@ -598,6 +598,20 @@ void testCallsign() {
     check(!findCity("Atlantis"), "an unknown city");
 }
 
+void testMeaning() {
+    std::printf("-- what messages mean\n");
+    check(ftxMeaning("CQ G4OGR IO91") == "G4OGR calls anyone (CQ), from IO91", "CQ: " + ftxMeaning("CQ G4OGR IO91"));
+    check(ftxMeaning("CQ DX G4OGR IO91") == "G4OGR calls distant stations only (CQ DX), from IO91", "CQ DX: " + ftxMeaning("CQ DX G4OGR IO91"));
+    check(ftxMeaning("CQ POTA K1OGS FN42").find("park") != std::string::npos, "CQ POTA: a park");
+    check(ftxMeaning("G4OGR K1OGS FN42") == "K1OGS answers G4OGR, from FN42", "reply: " + ftxMeaning("G4OGR K1OGS FN42"));
+    check(ftxMeaning("K1OGS G4OGR -12") == "G4OGR to K1OGS: you are -12 dB here (signal report)", "report: " + ftxMeaning("K1OGS G4OGR -12"));
+    check(ftxMeaning("G4OGR K1OGS R-08") == "K1OGS to G4OGR: roger (R), you are -8 dB", "R report: " + ftxMeaning("G4OGR K1OGS R-08"));
+    check(ftxMeaning("K1OGS G4OGR RR73") == "G4OGR to K1OGS: all received (RR), goodbye (73)", "RR73");
+    check(ftxMeaning("K1OGS G4OGR RRR") == "G4OGR to K1OGS: all received (RRR)", "RRR");
+    check(ftxMeaning("G4OGR K1OGS 73") == "K1OGS to G4OGR: goodbye, best regards (73)", "73");
+    check(ftxMeaning("TNX FER QSO") == "", "free text: nothing to explain");
+}
+
 void testHeard() {
     std::printf("-- Heard\n");
     HeardList h;
@@ -619,6 +633,25 @@ void testHeard() {
     h.note(t0 + 600, 7.074e6, "FT8", "EI2OGS", "IO63", -3);
     h.note(t0 + 3500, 7.0386e6, "WSPR", "DL1ABC", "JO62", -20);
     const double now = t0 + 3600;
+    // the dashboard's activity: most decodes first, remembered grid, distance, filters
+    {
+        HeardList d = h;  // (a copy: the summary checks below keep their list)
+        d.note(t0 + 2700, 7.074e6, "FT8", "K1OGS", "", -11);  // K1OGS also on 40 m
+        const std::vector<HeardActivity> a = d.activity(now, 3600);
+        check(!a.empty() && a[0].call == "K1OGS" && a[0].decodes == 3 && a[0].bestSnr == -9 && a[0].lastSnr == -11,
+              "activity: the most heard first, best and last reports");
+        check(!a.empty() && a[0].grid == "FN42" && a[0].hasDistance && a[0].km > 5000 && a[0].km < 5500 && a[0].bearing > 270,
+              "activity: its locator remembered, distance and bearing from home");
+        check(!a.empty() && a[0].bands == "40 m, 20 m" && a[0].protos == "FT8", "activity: its bands in band order, its modes");
+        check(!a.empty() && a[0].country != "?", "activity: its country from the call");
+        bool hashed = false, wspr = false;
+        for (size_t i = 0; i < a.size(); ++i) hashed |= a[i].call == "<...>", wspr |= a[i].call == "DL1ABC";
+        check(!hashed && wspr, "activity: hashed calls skipped, every mode when none is asked");
+        const std::vector<HeardActivity> f = d.activity(now, 3600, "FT8", "40 m");
+        check(f.size() == 3, "activity: one mode on one band (EA4XYZ, EI2OGS, K1OGS)");
+        const std::vector<HeardActivity> recent = d.activity(now, 600);
+        check(recent.size() == 1 && recent[0].call == "DL1ABC", "activity: the window");
+    }
     const std::vector<HeardBand> s = h.summary(now, 3600);
     check(s.size() == 2 && s[0].band == "40 m" && s[1].band == "20 m", "bands in band order");
     if (s.size() == 2) {
@@ -680,6 +713,7 @@ int main() {
     testSynthesis();
     testFtxInfo();
     testCallsign();
+    testMeaning();
     testHeard();
     testFt8();
     testFt4();
