@@ -724,6 +724,42 @@ bool Radio::takeFtxTimings(std::string& proto, std::vector<double>& dts) {
     return true;
 }
 
+std::vector<Radio::HeardSpot> Radio::heardSpots(double now, double windowSeconds, const std::string& proto) const {
+    std::vector<HeardSpot> out;
+    std::map<std::string, size_t> at;  // call -> index in out
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::deque<dec::HeardEntry>& log = heard_.log();
+    for (size_t i = 0; i < log.size(); ++i) {
+        const dec::HeardEntry& e = log[i];
+        if (e.t < now - windowSeconds || e.t > now + 60 || (!proto.empty() && e.proto != proto) || e.call.empty()) continue;
+        const std::string grid = e.grid.empty() ? heard_.gridOf(e.call) : e.grid;
+        double lat = 0, lon = 0;
+        if (grid.empty() || !dec::Locator::toLatLon(grid, lat, lon)) continue;
+        HeardSpot s;
+        s.call = printable(e.call, false, 16);  // (from the air)
+        s.grid = printable(grid, false, 8);
+        s.band = e.band;
+        s.proto = e.proto;
+        s.lat = lat;
+        s.lon = lon;
+        s.t = e.t;
+        s.snr = e.snr;
+        std::map<std::string, size_t>::iterator k = at.find(e.call);
+        if (k == at.end()) {
+            at[e.call] = out.size();
+            out.push_back(s);
+        } else if (e.t >= out[k->second].t) {
+            out[k->second] = s;
+        }
+    }
+    return out;
+}
+
+bool Radio::heardHome(double& lat, double& lon) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return heard_.home(lat, lon);
+}
+
 std::string Radio::heardText(double now, double windowSeconds, bool details) const {
     std::string text;
     {

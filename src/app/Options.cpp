@@ -191,6 +191,7 @@ std::string parse(int argc, char** argv, Options& o) {
         else if (a == "--no-mouse") o.mouse = false;
         else if (a == "--no-audio") o.audio = false;
         else if (a == "--server") o.server = true;
+        else if (a == "--discover") o.discover = true;
         else if (a == "--server-port" && hasValue) {
             if (!integer(v, o.serverPort) || o.serverPort < 1 || o.serverPort > 65535) return "--server-port: 1-65535: " + v;
             ++i;
@@ -326,6 +327,7 @@ std::string usage() {
            "  --server-clients N      at most N clients at once (default 4)\n"
            "  --server-name NAME      the name clients see (default the computer's name)\n"
            "  --server-bind ADDRESS   only on this address (default every interface)\n"
+           "  --discover              list the servers announced on the network (listens 3 s) and exit\n"
            "\n"
            "Other\n"
            "  --headless SECONDS      no interface: print the signal, RDS and status each second\n"

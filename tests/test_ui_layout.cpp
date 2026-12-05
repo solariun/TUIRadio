@@ -497,6 +497,40 @@ int main() {
                   "ACARS: nothing to tune, said so", screen.text());
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.2);
+            // FT8: the world map beside the decoded text, a marker on each station heard
+            // with a locator (the demo band's FT8 dial: CQs from IO91, JO62, IL18, ...).
+            radio.setLocator("FN31pr");
+            radio.tune(14.074e6);
+            ui.app().trigger("decoder.FT8");
+            bool mapped = false;
+            for (int k = 0; k < 50 && !mapped; ++k) {  // a slot is 15 s: up to two slots and the decode
+                run(ui, screen, 1.0);
+                mapped = screen.contains("FT8 map \xC2\xB7 ") && !screen.contains("FT8 map \xC2\xB7 0 stations");
+            }
+            check(mapped, "FT8: the map beside the text, stations on it", screen.text());
+            int mapX = -1, callX = -1;
+            struct Col {  // a byte offset in a row as a screen column (UTF-8)
+                static int of(const std::string& r, size_t at) {
+                    int n = 0;
+                    for (size_t i = 0; i < at && i < r.size(); ++i) n += (static_cast<unsigned char>(r[i]) & 0xC0) != 0x80;
+                    return n;
+                }
+            };
+            for (int yy = 0; yy < 50 && callX < 0; ++yy) {
+                const std::string r = screen.row(yy);
+                const size_t m = r.find("FT8 map");
+                if (m != std::string::npos) mapX = Col::of(r, m);
+                if (mapX < 0 || m != std::string::npos) continue;
+                const char* calls[] = {"G4OGR", "DL1OGS", "EA8OGR", "K1OGS", "VK2OGS", "PA3OGR", "JA1OGR"};
+                for (size_t c = 0; c < 7 && callX < 0; ++c) {
+                    const size_t at = r.rfind(calls[c]);
+                    if (at != std::string::npos && Col::of(r, at) > mapX) callX = Col::of(r, at);
+                }
+            }
+            check(callX > mapX && mapX > 0, "FT8: a station's call drawn on the map", screen.text());
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.2);
+            check(!screen.contains("FT8 map"), "FT8 off: the map goes");
             radio.tune(f0);
             screen.clickText("\xE2\x96\xB6 Source");
             screen.clickText("\xE2\x96\xB6 Radio");

@@ -246,6 +246,15 @@ public:
     // The Heard summary (every FT8 / FT4 / WSPR decode, band by band) over
     // the last windowSeconds, as text lines.
     std::string heardText(double now, double windowSeconds, bool details = false) const;
+    // Where the stations heard came from (FT8 / FT4 / WSPR decodes with a locator, given or
+    // remembered): one per call, its latest decode in the window, for `proto` ("" = any).
+    struct HeardSpot {
+        std::string call, grid, band, proto;
+        double lat, lon, t;
+        int snr;
+    };
+    std::vector<HeardSpot> heardSpots(double now, double windowSeconds, const std::string& proto) const;
+    bool heardHome(double& lat, double& lon) const;
     void resetDecoder();
     // New decoded text / Hell columns since the last call (UI thread).
     void takeDecoderText(std::string& out);

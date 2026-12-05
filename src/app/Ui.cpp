@@ -239,6 +239,24 @@ struct Ui::Impl {
     bool adsbScreen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Adsb && adsbFull; }
     void loadAdsbMap();
     void updateAdsb(const Theme& t);
+    // The world map's lines (Natural Earth, built in), read once for both maps.
+    std::vector<MapView::Line> worldLines;
+    bool worldLoaded = false;
+    std::string worldError;
+    const std::vector<MapView::Line>& world();
+    // FT8 / FT4: a small world map beside the decoded text, a marker on every
+    // station heard with a locator (given or remembered) and a great-circle
+    // line from the receiver to it (wheel or + / -: zoom, drag: pan).
+    Panel ft8Panel;
+    MapView ft8Map;
+    bool ft8ViewSet = false;
+    double ft8MapAt = -1e9;                // when the markers were last made (pcNow)
+    std::vector<Radio::HeardSpot> ft8Spots;  // ft8Map.markers[i] -> station
+    std::string ft8SelectedCall;
+    bool ft8MapOn() const {
+        return decoderShown && snap.decoderOn && (snap.decoderKind == dec::Kind::Ft8 || snap.decoderKind == dec::Kind::Ft4);
+    }
+    void updateFt8Map(const Theme& t, bool force = false);
     ListBox decServices;
     TextView decServiceText;
     ImageView decSlide;
@@ -697,6 +715,12 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
                   : kind == dec::Kind::Dab || kind == dec::Kind::Drm ? PageServices
                   : kind == dec::Kind::Vara                          ? PageVara
                                                                      : PageText;
+    if (kind == dec::Kind::Ft8 || kind == dec::Kind::Ft4) {
+        ft8ViewSet = false;
+        ft8MapAt = -1e9;
+        ft8SelectedCall.clear();
+        if (ft8Map.lines().empty()) ft8Map.setLines(world());
+    }
     if (kind == dec::Kind::Adsb) {
         // Mode S needs 2 MS/s at least and reads best from 2.4 (two samples a bit is
         // ambiguous half a sample off): 2.4 MS/s on an RTL-SDR, 4 MS/s on a HackRF (D44).
@@ -923,11 +947,11 @@ void Ui::Impl::refreshServers() {
         const FoundServer& f = found[i];
         serversListed.push_back(f);
         const ServerInfo& s = f.info;
-        std::string text = s.name + " \xC2\xB7 " + (s.device.empty() ? std::string("receiver") : s.device);
+        // "(this one)" first: a long line is cut at its end
+        std::string text = std::string(!mine.empty() && s.id == mine ? "(this one) " : "") + s.name + " \xC2\xB7 " + (s.device.empty() ? std::string("receiver") : s.device);
         if (s.centerHz > 0) text += " \xC2\xB7 " + formatShort(s.centerHz);
         if (s.sampleRate > 0) text += fmt(" \xC2\xB7 %.3g MS/s", s.sampleRate / 1e6);
         text += " \xC2\xB7 " + std::to_string(s.clients) + "/" + std::to_string(s.maxClients);
-        if (!mine.empty() && s.id == mine) text += " (this one)";
         serversMenu.addItem(printable(text, false, 90), f.address());
         if ((!mine.empty() && s.id == mine) || (s.maxClients > 0 && s.clients >= s.maxClients)) serversMenu.items.back().disabled = true;
     }
@@ -1783,6 +1807,22 @@ void Ui::Impl::build() {
         for (size_t r = 0; r < adsbTable.rows.size(); ++r)
             if (adsbTable.rows[r].size() > 1 && adsbTable.rows[r][1] == icao) adsbTable.selected = static_cast<int>(r);
     };
+    ft8Panel.title = "map";
+    ft8Map.setRings(-1);
+    ft8Map.onSelect = [this](int i) {  // a click on a station: what is known of it
+        if (i < 0 || i >= static_cast<int>(ft8Spots.size())) return;
+        const Radio::HeardSpot& s = ft8Spots[static_cast<size_t>(i)];
+        ft8SelectedCall = s.call;
+        ft8Map.selected = i;
+        std::string line = s.call + " " + s.grid + " \xC2\xB7 " + std::to_string(s.snr) + " dB \xC2\xB7 " + s.proto + " " + s.band;
+        double hl = 0, ho = 0;
+        if (radio.heardHome(hl, ho)) {
+            double km = 0, deg = 0;
+            dec::Locator::distanceBearing(hl, ho, s.lat, s.lon, km, deg);
+            line += " \xC2\xB7 " + fmt("%.0f km", km) + " at " + fmt("%.0f\xC2\xB0", deg);
+        }
+        say(line);
+    };
     decStrip.setOnTitleClick([this]() { openDecoderMenu(); });
     decPicture.setOnTitleClick([this]() { openDecoderMenu(); });
     decServicesPanel.onTitleClick = [this]() { openDecoderMenu(); };
@@ -1987,7 +2027,12 @@ void Ui::Impl::buildLayout() {
                        });
     // The decoder panel: the page for the decoder's kind of output.
     Layout decoderArea = stack()
-                             .add(decText)
+                             .add(row()
+                                      .add(decText, flex())
+                                      .add(framed(ft8Panel, Layout(ft8Map)).showIf([this]() {
+                                               return ft8MapOn() && app.screen().width >= 100;
+                                           }),
+                                           percent(36).atLeast(34).atMost(90)))
                              .add(decStrip)
                              .add(decPicture)
                              .add(framed(decServicesPanel, row()
@@ -3473,24 +3518,97 @@ void Ui::Impl::fmDeleteList() {
 // per symbol), and the last look's spectrogram, or while the seeds are being
 // learned how the 65,536 candidates scored.
 // The built-in world map (Natural Earth 1:50m) on the ADS-B map, once.
+const std::vector<MapView::Line>& Ui::Impl::world() {
+    if (worldLoaded) return worldLines;
+    worldLoaded = true;
+    std::vector<MapLine> lines;
+    if (!loadWorldMap(lines, worldError)) {
+        say("no world map (" + worldError + ")");
+        return worldLines;
+    }
+    worldLines.resize(lines.size());
+    for (size_t i = 0; i < lines.size(); ++i) {
+        MapView::Line& out = worldLines[i];
+        out.style = lines[i].style == MapLine::Border  ? MapView::LineStyle::Border
+                    : lines[i].style == MapLine::Water ? MapView::LineStyle::Water
+                                                       : MapView::LineStyle::Coast;
+        out.points.reserve(lines[i].lat.size());
+        for (size_t k = 0; k < lines[i].lat.size(); ++k) out.points.push_back(MapView::Point(lines[i].lat[k], lines[i].lon[k]));
+    }
+    return worldLines;
+}
+
 void Ui::Impl::loadAdsbMap() {
     if (adsbMapLoaded) return;
     adsbMapLoaded = true;
-    std::vector<MapLine> lines;
-    std::string error;
-    if (!loadWorldMap(lines, error)) {
-        say("ADS-B: no world map (" + error + ")");
-        return;
+    adsbMap.setLines(world());
+}
+
+namespace {
+// The great circle from (lat1, lon1) to (lat2, lon2) as `n` + 1 points, cut
+// where it crosses the 180th meridian (the part on the station's side kept),
+// so the line on a flat map does not run across the whole world.
+std::vector<MapView::Point> greatCircle(double lat1, double lon1, double lat2, double lon2, int n) {
+    const double r = 3.14159265358979323846 / 180;
+    const double a1 = lat1 * r, o1 = lon1 * r, a2 = lat2 * r, o2 = lon2 * r;
+    const double x1 = std::cos(a1) * std::cos(o1), y1 = std::cos(a1) * std::sin(o1), z1 = std::sin(a1);
+    const double x2 = std::cos(a2) * std::cos(o2), y2 = std::cos(a2) * std::sin(o2), z2 = std::sin(a2);
+    const double d = std::acos(std::max(-1.0, std::min(1.0, x1 * x2 + y1 * y2 + z1 * z2)));
+    std::vector<MapView::Point> pts;
+    for (int i = 0; i <= n; ++i) {
+        const double f = static_cast<double>(i) / n;
+        double x, y, z;
+        if (d < 1e-9) {
+            x = x1, y = y1, z = z1;
+        } else {
+            const double A = std::sin((1 - f) * d) / std::sin(d), B = std::sin(f * d) / std::sin(d);
+            x = A * x1 + B * x2, y = A * y1 + B * y2, z = A * z1 + B * z2;
+        }
+        const MapView::Point p(std::atan2(z, std::sqrt(x * x + y * y)) / r, std::atan2(y, x) / r);
+        if (!pts.empty() && std::fabs(p.lon - pts.back().lon) > 180) pts.clear();  // the wrap: start again after it
+        pts.push_back(p);
     }
-    std::vector<MapView::Line> out(lines.size());
-    for (size_t i = 0; i < lines.size(); ++i) {
-        out[i].style = lines[i].style == MapLine::Border  ? MapView::LineStyle::Border
-                       : lines[i].style == MapLine::Water ? MapView::LineStyle::Water
-                                                          : MapView::LineStyle::Coast;
-        out[i].points.reserve(lines[i].lat.size());
-        for (size_t k = 0; k < lines[i].lat.size(); ++k) out[i].points.push_back(MapView::Point(lines[i].lat[k], lines[i].lon[k]));
+    return pts;
+}
+}  // namespace
+
+// The FT8 / FT4 map: the stations heard in the last 30 minutes with a
+// locator, coloured by signal (weak blue to strong red), the newest decode's
+// line from the receiver drawn; remade once a second.
+void Ui::Impl::updateFt8Map(const Theme& t, bool force) {
+    const double pc = pcNow();
+    if (!force && pc - ft8MapAt < 1) return;
+    ft8MapAt = pc;
+    if (ft8Map.lines().empty()) ft8Map.setLines(world());
+    const std::string proto = snap.decoderKind == dec::Kind::Ft4 ? "FT4" : "FT8";
+    const double now = pc - clock.offsetAt(pc);
+    ft8Spots = radio.heardSpots(now, 1800, proto);
+    double hl = 0, ho = 0;
+    const bool home = radio.heardHome(hl, ho);
+    if (home) ft8Map.setHome(hl, ho);
+    else ft8Map.setHome(std::nan(""), std::nan(""));
+    if (!ft8ViewSet) {  // the whole world first, around the receiver when it is known
+        ft8Map.setCenter(home ? std::max(-50.0, std::min(50.0, hl)) : 25, home ? ho : 0).setSpanKm(18000);
+        ft8ViewSet = true;
     }
-    adsbMap.setLines(out);
+    double newest = -1e300;
+    for (size_t i = 0; i < ft8Spots.size(); ++i) newest = std::max(newest, ft8Spots[i].t);
+    ft8Map.markers.clear();
+    ft8Map.selected = -1;
+    for (size_t i = 0; i < ft8Spots.size(); ++i) {
+        const Radio::HeardSpot& s = ft8Spots[i];
+        MapView::Marker m(s.lat, s.lon, s.call);
+        m.detail = std::to_string(s.snr) + " dB " + s.band;
+        m.useColor = true;
+        const bool fresh = s.t >= newest - 1;  // heard in the latest slot
+        m.color = colormap(Colormap::Turbo, 0.1 + 0.85 * std::max(0.0, std::min(1.0, (s.snr + 24) / 34.0)));
+        if (!fresh) m.color = blend(m.color, t.background, 0.35);
+        if (home && (fresh || s.call == ft8SelectedCall)) m.trail = greatCircle(hl, ho, s.lat, s.lon, 32);
+        if (s.call == ft8SelectedCall) ft8Map.selected = static_cast<int>(i);
+        ft8Map.markers.push_back(m);
+    }
+    ft8Panel.title = proto + " map \xC2\xB7 " + std::to_string(ft8Spots.size()) + (ft8Spots.size() == 1 ? " station" : " stations") +
+                     " \xC2\xB7 30 min" + (home ? std::string() : std::string(" \xC2\xB7 locator unset"));
 }
 
 // The ADS-B screen from the decoder's table (copied twice a second): the
@@ -3975,6 +4093,7 @@ void Ui::Impl::update() {
             if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) adsbLog.append(text);
         }
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) updateAdsb(t);
+        if (ft8MapOn()) updateFt8Map(t);
         if (decoderPage == PageVara) updateVara(t);
         {
             std::lock_guard<std::mutex> lock(varaFileMutex);

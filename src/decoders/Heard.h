@@ -145,6 +145,14 @@ public:
     int stationCount(double now, double windowSeconds) const;
 
     const std::deque<HeardEntry>& log() const { return log_; }
+    // A call's locator: given in this message or remembered from an earlier one ("" = unknown).
+    std::string gridOf(const std::string& call) const { return gridFor(call); }
+    // The home position (false: none set).
+    bool home(double& lat, double& lon) const {
+        lat = homeLat_;
+        lon = homeLon_;
+        return homeSet_;
+    }
     void clear();
 
 private:

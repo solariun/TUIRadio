@@ -356,6 +356,22 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (o.list) return listSticks();
+    if (o.discover) {  // the servers announced on the network (every 2 s): 3 s of listening
+        app::DiscoveryListener l;
+        std::string e;
+        if (!l.start(e)) {
+            std::fprintf(stderr, "tuiradio: %s\n", app::printable(e).c_str());
+            return 1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        const std::vector<app::FoundServer> s = l.servers();
+        if (s.empty()) std::printf("no TUIRadio server heard on the network (UDP %d)\n", app::kDiscoveryPort);
+        for (size_t i = 0; i < s.size(); ++i)
+            std::printf("%-22s %-16s %-28s %12.6f MHz  %6.3f MS/s  %d/%d clients  (--tcp %s)\n", s[i].address().c_str(),
+                        s[i].info.name.c_str(), s[i].info.device.c_str(), s[i].info.centerHz / 1e6, s[i].info.sampleRate / 1e6,
+                        s[i].info.clients, s[i].info.maxClients, s[i].address().c_str());
+        return s.empty() ? 1 : 0;
+    }
     if (!o.varaDecode.empty()) {
         // A VARA HF recording, decoded and printed, as vara-by-ear prints it.
         std::string e;

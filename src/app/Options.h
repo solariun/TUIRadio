@@ -60,6 +60,7 @@ struct Options {
     std::string varaDecode;  // --vara-decode FILE: decode a recording (WAV or FLAC) and exit
     // The network server (Server.h): --server runs one with no interface (until stopped).
     bool server = false;
+    bool discover = false;       // --discover: list the servers announced on the network, exit
     int serverPort = 1234;       // --server-port
     int serverClients = 4;       // --server-clients
     std::string serverName;      // --server-name ("" = the host's name)
