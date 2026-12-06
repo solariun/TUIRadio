@@ -1087,8 +1087,8 @@ int main() {
             run(ui, screen, 0.3);
         }
 
-        // ---- TV made simple: ISDB-T remembers the channel that locked; on a
-        // silent channel it scans every channel by itself, saying so.
+        // ---- TV made simple: ISDB-T remembers the channel that locked; a
+        // silent channel says so and never scans by itself (only n does).
         {
             check(std::fabs(std::atof(store.get("tv_channel_isdbt", "").c_str()) - (473e6 + 1e6 / 7)) < 2,
                   "ISDB-T: the channel that locked is remembered (channel 14)", store.get("tv_channel_isdbt", "(none)"));
@@ -1096,10 +1096,14 @@ int main() {
             ui.app().trigger("decoder.ISDBT");
             run(ui, screen, 6);
             check(screen.contains("No ISDB-T signal on TV 20"), "ISDB-T: a silent channel: \"No ISDB-T signal on TV 20\"", screen.text());
-            run(ui, screen, 3.5);
-            check(std::fabs(radio.settings().frequency - (509e6 + 1e6 / 7)) > 1e3,
-                  "ISDB-T: after 8 s of nothing it scans every channel for the user (it has moved on)",
+            check(screen.contains("n scans every channel"), "ISDB-T: a silent channel: the screen says n scans", screen.text());
+            run(ui, screen, 4);
+            check(std::fabs(radio.settings().frequency - (509e6 + 1e6 / 7)) < 1e3,
+                  "ISDB-T: after 10 s of nothing it stays on the channel (no scan unless n is pressed)",
                   std::to_string(radio.settings().frequency) + " Hz");
+            screen.key('n');  // the user's scan
+            run(ui, screen, 0.5);
+            check(screen.contains("Scanning the TV channels"), "ISDB-T: n starts the scan", screen.text());
             screen.key('n');  // stops it
             run(ui, screen, 0.3);
             ui.app().trigger("decoder.off");

@@ -10,8 +10,11 @@
 //   locked   each symbol is resampled (the sample clock's error: with a
 //            tuner and an ADC on one crystal, as the HackRF, it follows the
 //            frequency offset; then measured from frame to frame) and
-//            derotated; the channel comes from the scattered pilots of the
-//            last Dy symbols, phase-tracked by the continual pilots; cells
+//            derotated; the channel comes from the scattered pilots, each
+//            carrier's smoothed over time (a raw pilot's noise costs about
+//            1.4 dB), against a phase line over the carriers (the common
+//            phase and the timing drift's slope) tracked by the continual
+//            pilots; cells
 //            are frequency de-interleaved into the frame.  At the frame's end
 //            the chosen PLP is time and cell de-interleaved, demapped (rotated
 //            constellations: the Q delay undone), bit de-interleaved, LDPC and
@@ -67,6 +70,15 @@ public:
     void setWorkers(int n);
     // The PLP to decode (its id); -1: the first carrying TS.
     void selectPlp(int id);
+
+    // The LDPC's most iterations per block (default 30; fewer when the
+    // computer is short of time: near the threshold a few blocks more fail).
+    void setFecIterations(int n);
+    // The samples before the next process() do not follow the last ones
+    // (some were thrown away): the next P1 is searched from them, with the
+    // offset, clock and frame shape kept, so it relocks at the next frame.
+    // Frames being decoded still come out.
+    void restart();
 
     void process(const Cf* x, std::size_t n);
     void takeTs(std::vector<std::uint8_t>& out);   // whole 188-byte packets

@@ -38,14 +38,16 @@
 //      clock; the sound's length and level.
 //      Run from the repository root (it reads tests/data/dtv).
 //    - DVB-T2: BCH + LDPC at every rate of both sizes through noise, BCH's
-//      limit; the frequency, cell and bit interleavers are permutations;
+//      limit, LDPC giving up early on noise; the frequency, cell and bit interleavers are permutations;
 //      L1-pre through its coding and back; the BBHEADER's CRC-8; SI text
 //      in ISO 6937 (Annex A), logical channel numbers, the scrambled
 //      service (SDT, PMT CA, packets), HEVC / AC-3 / subtitles named; the
 //      chain Dvbt2Tx -> impairments -> Dvbt2Rx (2K to 32K, QPSK to
 //      256QAM rotated, 16K and 64K FEC, normal and high-efficiency mode,
 //      offsets of many carriers, a clock error measured or from one
-//      crystal, an echo) with packets back byte for byte; and the TV end to
+//      crystal, an echo, 256QAM 3/5 near its threshold) with packets back
+//      byte for byte; back at the next frame after lost samples or a moment
+//      without the signal; and the TV end to
 //      end: two services (one encrypted) with HE-AAC v2 sound into
 //      dec::makeDecoder(Kind::Dvbt2): names by channel number, now / next,
 //      the clock, the sound's length and level.
@@ -68,6 +70,7 @@
 #include "../src/decoders/Dvbt2Tv.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1342,7 +1345,7 @@ void testT2Fec() {
     for (int sz = 0; sz < 2; ++sz) {
         const FecSize size = sz ? FecSize::Short : FecSize::Normal;
         const int count = sz ? 9 : 6;
-        int ok = 0, exact = 0, itSum = 0, bchOk = 0, bchLimit = 0;
+        int ok = 0, exact = 0, itSum = 0, bchOk = 0, bchLimit = 0, quick = 0, garbageIts = 0;
         for (int r = 0; r < count; ++r) {
             const CodeRate rate = sz ? shortR[r] : normal[r];
             const FecParams fp = fecParams(size, rate);
@@ -1380,6 +1383,14 @@ void testT2Fec() {
             std::vector<std::uint8_t> f(bc);
             for (int k = 0; k < t + 2; ++k) f[static_cast<std::size_t>((k * 7919 + 13) % fp.kldpc)] ^= 1;
             bchLimit += bch.decode(&f[0]) < 0 || f != bc ? 1 : 0;
+            // No signal at all (a frame broken by lost samples): the decoder
+            // gives up once its unsatisfied checks stop falling, not after 50
+            // iterations (a broken frame cost as much as fifteen good ones).
+            std::normal_distribution<double> junk(0.0, 1.0);
+            for (std::size_t i = 0; i < cw.size(); ++i) llr[i] = static_cast<float>(4 * junk(rng));
+            const int gi = code.decode(&llr[0], &hard[0], 50, w);
+            garbageIts += std::abs(gi);
+            quick += gi < 0 && gi >= -12 ? 1 : 0;
         }
         char b[200];
         std::snprintf(b, sizeof b, "T2 FEC %s: %d rates encode to codewords (%d), decode bit-exact through noise (%d, %.1f iterations avg)",
@@ -1388,6 +1399,9 @@ void testT2Fec() {
         std::snprintf(b, sizeof b, "T2 BCH %s: t errors fixed at every rate (%d of %d), t + 2 never passed off as the original (%d)",
                       sz ? "16K" : "64K", bchOk, count, bchLimit);
         check(bchOk == count && bchLimit == count, b);
+        std::snprintf(b, sizeof b, "T2 LDPC %s: noise for a block given up early at every rate (%d of %d, %.1f iterations avg, of 50)",
+                      sz ? "16K" : "64K", quick, count, garbageIts / static_cast<double>(count));
+        check(quick == count, b);
     }
 }
 
@@ -1568,6 +1582,7 @@ struct T2Run {
     float mer = 0;
     double ppm = 0;
     long fecBad = 0;
+    long missing = 0;  // packets lost in the gaps
 };
 
 std::vector<dtv::t2::Cf> t2Channel(const std::vector<dtv::t2::Cf>& s, double snrDb, double cfoHz, double ppm, int echo, unsigned seed) {
@@ -1602,7 +1617,10 @@ std::vector<dtv::t2::Cf> t2Channel(const std::vector<dtv::t2::Cf>& s, double snr
     return r;
 }
 
-T2Run t2Chain(const dtv::t2::TxConfig& c, int frames, double snrDb, double cfoHz, double ppm, int echo, double rfHz, int workers) {
+// cutAt >= 0: cutLen received samples from there are lost (a receiver's
+// dropped block), or with blank only the signal goes (noise left).
+T2Run t2Chain(const dtv::t2::TxConfig& c, int frames, double snrDb, double cfoHz, double ppm, int echo, double rfHz, int workers,
+              long cutAt = -1, long cutLen = 0, bool blank = false) {
     using namespace dtv::t2;
     T2Run out;
     Dvbt2Tx tx(c);
@@ -1629,7 +1647,15 @@ T2Run t2Chain(const dtv::t2::TxConfig& c, int frames, double snrDb, double cfoHz
         tx.frame(s);
     }
     s.resize(s.size() + 300000, Cf(0, 0));
-    const std::vector<Cf> r = t2Channel(s, snrDb, cfoHz, ppm, echo, 9);
+    if (blank && cutAt >= 0) {
+        const std::size_t a = std::min(s.size(), static_cast<std::size_t>(cutAt)), e = std::min(s.size(), a + static_cast<std::size_t>(cutLen));
+        std::fill(s.begin() + static_cast<std::ptrdiff_t>(a), s.begin() + static_cast<std::ptrdiff_t>(e), Cf(0, 0));
+    }
+    std::vector<Cf> r = t2Channel(s, snrDb, cfoHz, ppm, echo, 9);
+    if (!blank && cutAt >= 0) {
+        const std::size_t a = std::min(r.size(), static_cast<std::size_t>(cutAt)), e = std::min(r.size(), a + static_cast<std::size_t>(cutLen));
+        r.erase(r.begin() + static_cast<std::ptrdiff_t>(a), r.begin() + static_cast<std::ptrdiff_t>(e));
+    }
     Dvbt2Rx rx;
     rx.setRfHz(rfHz);
     rx.setWorkers(workers);
@@ -1651,7 +1677,10 @@ T2Run t2Chain(const dtv::t2::TxConfig& c, int frames, double snrDb, double cfoHz
             continue;
         }
         ++out.good;
-        if (last >= 0 && static_cast<long>(n) != last + 1) ++out.gaps;
+        if (last >= 0 && static_cast<long>(n) != last + 1) {
+            ++out.gaps;
+            out.missing += static_cast<long>(n) - last - 1;
+        }
         last = static_cast<long>(n);
     }
     const Dvbt2Status st = rx.status();
@@ -1684,6 +1713,10 @@ void testT2Chain() {
          CodeRate::R3_4, FecSize::Short, true, true, 40, 1, 4, 20, 7703, -12, 0, 642e6},
         {"32K 1/8 PP2, 256QAM 3/5 64K rotated, HEM, 3 TI blocks (Digitenne): 24 dB, +7.7 kHz, -12 ppm, echo", 32768, G1_8, 2, 59,
          Qam256, CodeRate::R3_5, FecSize::Normal, true, true, 183, 3, 3, 24, 7703, -12, 274, 642e6},
+        // The same 0.5 dB from its cliff: with raw (unsmoothed) pilots for the
+        // channel this lost about 1 block in 5 (the live bursts at 570 MHz).
+        {"32K 1/8 PP2, 256QAM 3/5 64K rotated, HEM, 3 TI blocks (Digitenne): 19.5 dB, the pilots' noise smoothed out", 32768, G1_8, 2,
+         59, Qam256, CodeRate::R3_5, FecSize::Normal, true, true, 183, 3, 3, 19.5, 7703, -12, 274, 642e6},
     };
     for (std::size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         const Case& k = cases[i];
@@ -1710,6 +1743,51 @@ void testT2Chain() {
         std::snprintf(b, sizeof b, "T2 chain %s: %ld packets good, %ld bad, %ld gaps, %ld FEC blocks lost, MER %.1f dB, clock %+.1f ppm", k.name,
                       r.good, r.bad, r.gaps, r.fecBad, r.mer, r.ppm);
         check(r.good >= minGood && r.bad == 0 && r.gaps == 0 && r.fecBad == 0, b);
+    }
+}
+
+// A moment without the signal, or without samples (the radio dropped a
+// block: the frame's timing jumps): the receiver finds the next P1 and is
+// back at the next frame, whatever the frame it was in.
+void testT2Recovery() {
+    using namespace dtv::t2;
+    TxConfig c;
+    c.shape.fft = 8192;
+    c.shape.guard = G1_16;
+    c.shape.pp = 7;
+    c.shape.dataSymbols = 30;
+    c.l1Mod = 3;
+    TxPlp p;
+    p.mod = Qam64;
+    p.rate = CodeRate::R2_3;
+    p.blocks = 10;
+    p.tiBlocks = 2;
+    c.plps.push_back(p);
+    const FecParams fp = fecParams(p.size, p.rate);
+    const long perFrame = static_cast<long>(p.blocks) * (fp.kbch - 80) / 8 / 187;
+    const long frameLen = 2048 + 31L * (8192 + 512);  // P1, P2 and 30 data symbols
+    struct Case {
+        const char* what;
+        long at, len;
+        bool blank;
+    };
+    const Case cases[] = {
+        {"16384 samples lost mid-frame (a dropped block)", 20000 + 3 * frameLen + frameLen / 3, 16384, false},
+        {"a frame and a half of samples lost", 20000 + 3 * frameLen + 5000, frameLen * 3 / 2, false},
+        {"the signal gone for 40 ms (noise only)", 20000 + 3 * frameLen + frameLen / 2, 366000, true},
+    };
+    const int frames = 10;
+    for (std::size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const Case& k = cases[i];
+        const T2Run r = t2Chain(c, frames, 25, 2000, 3, 0, 642e6, 4, k.at, k.len, k.blank);
+        const long lostFrames = (r.missing + perFrame - 1) / perFrame;
+        const long hit = (k.len + frameLen - 1) / frameLen;
+        char b[300];
+        std::snprintf(b, sizeof b, "T2 recovery, %s: %ld packets good, %ld bad, %ld gaps, %ld missing (%ld frames' worth; %ld frames hit)",
+                      k.what, r.good, r.bad, r.gaps, r.missing, lostFrames, hit);
+        // only the frames the cut touched (a dropped block searched from
+        // where the next P1 was due, which it then came before: one more)
+        check(r.bad == 0 && r.gaps <= 1 && r.missing <= hit * perFrame + perFrame / 2 && r.good >= (frames - 2 - hit) * perFrame, b);
     }
 }
 
@@ -1950,6 +2028,89 @@ void testT2Tv() {
                       tv2->tv().serviceName.c_str(), secs2);
         check(st2.locked && st2.snrDb > 18 && tv2->tv().serviceName == "NPO 1" && secs2 > 0.8, b);
     }
+    // A computer too busy: the blocks come 1.5 s late (their timestamps,
+    // as the radio's queue gives them).  The decoder throws blocks away
+    // rather than falling further behind, says so, and once caught up is
+    // back within two frames (the receiver restarts at the next P1).
+    {
+        std::unique_ptr<dec::Decoder> d4 = dec::makeDecoder(dec::Kind::Dvbt2);
+        dec::Dvbt2Decoder* tv4 = dynamic_cast<dec::Dvbt2Decoder*>(d4.get());
+        tv4->setWorkers(1);
+        const double fs = 64e6 / 7, lateFrom = 1.0, lateTo = 1.4;
+        std::string text4, busyRow;
+        unsigned long long before = 0, during = 0;
+        double back = -1, slowest = 0;
+        for (std::size_t at = 0; at < iq.size(); at += 40000) {
+            const std::size_t n = std::min<std::size_t>(40000, iq.size() - at);
+            const double t = at / fs, secs = n / fs;
+            const bool late = t >= lateFrom && t < lateTo;
+            const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+            d4->setTimestamp(now - secs - (late ? 1.5 : 0.0));
+            const std::chrono::steady_clock::time_point c0 = std::chrono::steady_clock::now();
+            d4->processIq(&iq[at], n, fs, rf, rf);
+            if (late) slowest = std::max(slowest, std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count());
+            d4->takeText(text4);
+            const dec::TvInfo i4 = tv4->tv();
+            if (t < lateFrom) before = i4.ts.packets;
+            if (late) {
+                during = i4.ts.packets;
+                for (std::size_t i = 0; i < i4.signal.size(); ++i)
+                    if (i4.signal[i].first == "Computer") busyRow = i4.signal[i].second;
+            }
+            if (t >= lateTo && back < 0 && i4.ts.packets > during) back = t + secs - lateTo;
+        }
+        // Caught up for long enough: one stage down per 3 s, back to none
+        // (the picture again).  (Quiet blocks on time stand in for the signal.)
+        std::vector<Cf> quiet(40000, Cf(0, 0));
+        for (int k = 0; k < static_cast<int>(13 * fs / 40000); ++k) {
+            const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+            d4->setTimestamp(now - 40000 / fs);
+            d4->processIq(&quiet[0], quiet.size(), fs, rf, rf);
+            d4->takeText(text4);
+        }
+        bool stillBusy = false;
+        const dec::TvInfo after = tv4->tv();
+        for (std::size_t i = 0; i < after.signal.size(); ++i) stillBusy = stillBusy || after.signal[i].first == "Computer";
+        std::snprintf(b, sizeof b,
+                      "T2 TV: 1.5 s behind: blocks thrown away (%.1f ms the slowest, packets %llu -> %llu), said (\"%s\"), back %.0f ms after "
+                      "(frames of %.0f ms), then all stages undone (%s)",
+                      1000 * slowest, before, during, busyRow.c_str(), 1000 * back, 1000 * frameSec,
+                      !stillBusy && text4.find("caught up") != std::string::npos ? "caught up" : "still shedding");
+        check(before > 0 && busyRow.find("skipped") != std::string::npos && text4.find("too busy") != std::string::npos && back >= 0 &&
+                  back <= 2 * frameSec + 0.03 && slowest < 0.004 && !stillBusy && text4.find("caught up") != std::string::npos,
+              b);
+    }
+    // Too much gain (an antenna amplifier): the converter clips; the TV
+    // says so and what to do.  The clean signal above said nothing.
+    {
+        bool cleanQuiet = true;
+        for (std::size_t i = 0; i < live.signal.size(); ++i) cleanQuiet = cleanQuiet && live.signal[i].first != "Gain";
+        std::unique_ptr<dec::Decoder> d3 = dec::makeDecoder(dec::Kind::Dvbt2);
+        dec::Dvbt2Decoder* tv3 = dynamic_cast<dec::Dvbt2Decoder*>(d3.get());
+        tv3->setWorkers(1);
+        double pw = 0;
+        for (std::size_t i = 0; i < sig.size(); ++i) pw += std::norm(sig[i]);
+        const float gain = static_cast<float>(0.5 / std::sqrt(pw / std::max<std::size_t>(1, sig.size())));  // RMS half of full scale
+        const std::size_t total = std::min<std::size_t>(sig.size(), static_cast<std::size_t>(1.3 * 64e6 / 7));
+        std::vector<Cf> blk;
+        std::string text3;
+        for (std::size_t at = 0; at < total; at += 50000) {
+            const std::size_t n = std::min<std::size_t>(50000, total - at);
+            blk.resize(n);
+            for (std::size_t m = 0; m < n; ++m) {
+                const Cf v = sig[at + m] * gain;
+                blk[m] = Cf(std::max(-1.f, std::min(127.f / 128, v.real())), std::max(-1.f, std::min(127.f / 128, v.imag())));
+            }
+            d3->processIq(&blk[0], n, 64e6 / 7, rf, rf);
+            d3->takeText(text3);
+        }
+        const dec::TvInfo i3 = tv3->tv();
+        std::string row;
+        for (std::size_t i = 0; i < i3.signal.size(); ++i)
+            if (i3.signal[i].first == "Gain") row = i3.signal[i].second;
+        check(cleanQuiet && !row.empty() && text3.find("too strong") != std::string::npos,
+              "T2 TV: a clipping converter said (Gain: \"" + row + "\"), the clean signal not");
+    }
     std::vector<Cf> slow(10000);
     d->processIq(&slow[0], slow.size(), 2.4e6, rf, rf);
     check(d->status().info.find("about 9 MS/s") != std::string::npos, "T2 TV: 2.4 MS/s refused: \"" + d->status().info + "\"");
@@ -1971,6 +2132,7 @@ int main(int argc, char** argv) {
             testT2Frame();
             testT2Si();
             testT2Chain();
+            testT2Recovery();
             testT2Tv();
         }
         std::printf("\n%d checks, %d failed\n", checks, failures);
@@ -1992,6 +2154,7 @@ int main(int argc, char** argv) {
     testT2Frame();
     testT2Si();
     testT2Chain();
+    testT2Recovery();
     testT2Tv();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

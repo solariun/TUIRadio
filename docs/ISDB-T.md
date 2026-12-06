@@ -25,9 +25,10 @@ IQ (any rate 1.02–20 MS/s) ─ mix the channel to 0 Hz ─ decimate / resample
 * **Decoder ▾ > ISDB-T TV** (or `--decoder isdbt`, also `tv`, `one-seg`). It tunes to the
   nearest Brazilian channel (outside the TV bands: the channel that last locked, remembered)
   and sets 2.031746 MS/s when the rate is outside 1.05–20 MS/s.
-* **Nothing on the channel**: after 4 s the status says "No ISDB-T signal on TV n"; after 8 s
-  with no lock, the scan starts by itself. If it finds nothing, it goes back and says a UHF
-  TV antenna is needed (470–806 MHz).
+* **Nothing on the channel**: after 4 s the status says "No ISDB-T signal on TV n"; the TV
+  screen says that **n** scans every channel. TUIRadio never scans by itself: only **n** (or
+  *Scan*) starts it, and n again stops it. If a scan finds nothing, it says a UHF TV antenna
+  is needed (470–806 MHz).
 * The **TV screen** takes the screen: the picture; beside it the
   service, now / next, the station's clock, a signal table (mode, guard, modulation, code
   rate, interleave, MER, frequency offset, bit errors before Viterbi, packets, Reed-Solomon

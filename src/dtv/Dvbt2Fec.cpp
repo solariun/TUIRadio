@@ -435,7 +435,7 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
     const float alpha = 0.75f;
     const float kBig = 1e30f;
     const int limit = accept ? acceptBelow : 0;
-    int it = 0;
+    int it = 0, first = 0;
     for (it = 1; it <= maxIterations; ++it) {
         int seen = 0;
         for (int r = 0; r < q; ++r) {
@@ -476,6 +476,17 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
             }
             for (int k = 0; k < kZ; ++k) seen += par[k] < 0;
         }
+        // No progress: a block that is not the signal (a frame broken by
+        // lost samples, a lost lock) keeps about a tenth of its checks
+        // unsatisfied whatever the iterations, where one that will decode
+        // halves them in a few.  Giving up early keeps a broken frame from
+        // costing fifteen good ones (and the receiver from falling behind).
+        if (it == 1) first = seen;
+        if ((it == 6 && seen * 10 > first * 9) || (it == 12 && seen * 4 > first * 3))
+            if (seen * 50 > q * kZ) {
+                hardOut(V, out);
+                return -it;
+            }
         if (seen > limit + 8) continue;
         // Done when every check holds (or, with accept, when the few left
         // are the outer code's to fix).

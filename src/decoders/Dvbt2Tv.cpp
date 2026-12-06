@@ -26,6 +26,17 @@
 //  pictures nothing refers to are skipped (half the frame rate, no
 //  damage); far behind, the waiting PES are dropped and decoding starts
 //  again at the next random access point.
+//
+//  Overload (pace()).  Each IQ block's timestamp says how long it waited in
+//  the radio's queue (2 s of it; beyond, the radio drops blocks and every
+//  drop breaks a T2 frame).  As that grows, in stages: the pictures nothing
+//  refers to are skipped (also when processIq takes 90 % of real time);
+//  the picture paused; the error correction cut short (12 iterations); and
+//  at 1.2 s behind, blocks are thrown away (cheaply) until the queue is
+//  short, then the receiver restarts at the next P1 with its offset, clock
+//  and frame shape kept.  Back down one stage per 3 s caught up.  Said in
+//  the log and the TV's rows ("Computer").  Too much gain (clipping) is
+//  said there too ("Gain").
 // ============================================================================
 #include "Dvbt2Tv.h"
 
@@ -37,6 +48,7 @@
 #include <map>
 #include <set>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -65,6 +77,16 @@ const double kMaxAudioSeconds = 8;
 const long long kTick = 90000;     // PTS units per second
 const int kMaxRgbWidth = 640;      // pictures are shrunk to this for the terminal
 const std::size_t kBehindSkip = 40, kBehindOk = 8, kBehindDrop = 400;  // waiting PES (about 50 a second)
+const double kBusyOn = 0.9, kBusyOff = 0.8;  // processIq's time / the signal's: shed pictures, and stop
+// How late a block may come (seconds it waited in the radio's queue, which
+// holds 2 s) before each stage of shedding; catching up means under kLagOk
+// for kCalmSeconds of signal, then one stage down.
+const double kLagStage[5] = {0, 0.25, 0.5, 0.8, 1.2};
+const double kLagOk = 0.1, kLagDropUntil = 0.2, kCalmSeconds = 3;
+const int kFecFew = 12;
+const double kSettleSeconds = 3;
+const float kClipLevel = 0.98f;               // of full scale (an 8-bit converter's 127 / 128 is 0.992)
+const double kClipShare = 1e-4;
 
 long long ptsDiff(long long a, long long b) {  // a - b, across the 33-bit wrap
     long long d = (a - b) & ((1LL << 33) - 1);
@@ -122,6 +144,7 @@ public:
     void feed(const std::uint8_t* p, std::size_t n, long long pts) {
         {
             std::lock_guard<std::mutex> l(mu_);
+            if (paused_) return;
             if (in_.size() >= kBehindDrop) {  // far behind: start again at the next random access point
                 in_.clear();
                 resetWanted_ = true;
@@ -134,13 +157,26 @@ public:
         }
         cv_.notify_one();
     }
+    // The demodulator is short of time: the pictures nothing refers to are
+    // skipped whatever the queue (the picture's threads give it cores).
+    void setShed(bool on) { shed_ = on; }
+    // Paused: the PES are not even kept (the demodulator needs the cores);
+    // after, decoding starts again at the next random access point.
+    void setPaused(bool on) {
+        std::lock_guard<std::mutex> l(mu_);
+        if (paused_ && !on) {
+            in_.clear();
+            resetWanted_ = true;
+        }
+        paused_ = on;
+    }
     // Pictures in display order; the caller pops what is due.
     std::mutex& lock() { return mu_; }
     std::deque<Pic>& pictures() { return out_; }  // (under lock())
     unsigned long long decoded() const { return decoded_; }
     unsigned long long concealed() const { return concealed_; }
     unsigned long long drops() const { return drops_; }
-    bool skipping() const { return skip_; }
+    bool skipping() const { return skip_ || shed_; }
     std::string refusal() const {
         std::lock_guard<std::mutex> l(mu_);
         return refusal_;
@@ -157,8 +193,8 @@ private:
     std::deque<Chunk> in_;
     std::deque<Pic> out_;
     std::uint8_t type_ = 0;
-    bool quit_ = false, resetWanted_ = false;
-    std::atomic<bool> skip_{false};
+    bool quit_ = false, resetWanted_ = false, paused_ = false;
+    std::atomic<bool> skip_{false}, shed_{false};
     std::atomic<unsigned long long> decoded_{0}, concealed_{0}, drops_{0};
     std::string refusal_;
 
@@ -185,7 +221,7 @@ private:
             }
             if (type_ == dtv::StreamHevc) {
                 if (reset) hevc.reset();
-                hevc.setSkipNonReference(skip_);
+                hevc.setSkipNonReference(skip_ || shed_);
                 hevc.decode(&c.bytes[0], c.bytes.size(), c.pts);
                 dtv::hevc::Picture p;
                 while (hevc.takePicture(p)) {
@@ -417,7 +453,88 @@ struct Dvbt2Decoder::Impl {
     bool keepTs = false;
     std::vector<unsigned char> ts;
 
+    // Load: the time processIq takes against the signal's, over a second
+    // of signal.  Above kBusyOn the radio's queue grows and it drops
+    // samples (each drop breaks a T2 frame): the picture sheds work first.
+    double busySec = 0, busySignal = 0, load = 0;
+    // The overload policy (pace()): the stage of shedding, from how late
+    // the blocks come (queued IQ, from their timestamps) and the load.
+    double lag = 0;           // seconds the current block waited
+    int stage = 0;            // 0 none, 1 non-reference pictures skipped, 2 picture paused,
+                              // 3 FEC cut short, 4 IQ thrown away to catch up
+    double calmFor = 0;       // seconds of signal caught up (for stepping down)
+    bool dropping = false;    // throwing blocks away until caught up
+    double skippedSec = 0;    // of IQ thrown away, all told
+    double running = 0;       // seconds of signal since the start (the first seconds' load is the lock's set-up)
+    // Clipping: samples at the converter's ends, over the same second.  More
+    // than 1 in 10000 spoils 256QAM (an antenna amplifier with the radio's
+    // gain up): said, with what to do.
+    unsigned long long clipped = 0, clipSeen = 0;
+    bool beyondScale = false;  // a sample past full scale: not a converter's (a file, a test), no claim
+    double clipShare = 0;
+    bool clipping = false, saidClip = false;
+
     Impl() { clearAll(); }
+
+    static const char* stageName(int s) {
+        static const char* n[5] = {"", "pictures nothing refers to skipped", "picture paused",
+                                   "picture paused, error correction cut short", "signal skipped to catch up"};
+        return n[std::max(0, std::min(4, s))];
+    }
+    // The overload policy, once per block of `secs` of signal: false when
+    // the block is thrown away.  Up a stage at once, down one after
+    // kCalmSeconds caught up; at the top, blocks are thrown away (cheap)
+    // until the queue is short, then the receiver restarts at the next P1
+    // (offset, clock and frame shape kept: back within a frame or two).
+    bool pace(double secs) {
+        lag = 0;
+        if (timestamp > 0) {
+            const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+            lag = std::max(0.0, now - (timestamp + secs));
+        }
+        running += secs;
+        int want = load > kBusyOn && running > kSettleSeconds ? 1 : 0;
+        for (int s = 4; s > want; --s)
+            if (lag >= kLagStage[s]) {
+                want = s;
+                break;
+            }
+        const int was = stage;
+        if (want > stage) {
+            stage = want;
+            calmFor = 0;
+        } else if (stage > 0 && lag < kLagOk && (stage > 1 || load < kBusyOff)) {
+            // (the stages the lag brought go when it does: the load is
+            // high whenever the signal is there, pictures or not)
+            calmFor += secs;
+            if (calmFor >= kCalmSeconds) {
+                --stage;
+                calmFor = 0;
+            }
+        } else {
+            calmFor = 0;
+        }
+        if (stage != was) {
+            video.setShed(stage >= 1);
+            video.setPaused(stage >= 2);
+            rx->setFecIterations(stage >= 3 ? kFecFew : 30);
+            if (stage > was)
+                text += "The computer is too busy for DVB-T2 (" + fmt("%.1f", lag) + " s behind, " + fmt("%.0f", 100 * load) + " % of real time): " +
+                        stageName(stage) + "\n";
+            else if (stage == 0)
+                text += "DVB-T2 caught up: the picture back\n";
+        }
+        if (stage == 4 && lag >= kLagStage[4]) dropping = true;
+        if (dropping) {
+            if (lag > kLagDropUntil) {
+                skippedSec += secs;
+                return false;
+            }
+            dropping = false;
+            rx->restart();
+        }
+        return true;
+    }
 
     double iqSeconds() const { return static_cast<double>(iqSamples) / FS; }
 
@@ -430,6 +547,12 @@ struct Dvbt2Decoder::Impl {
     void clearAll() {
         rx.reset(new dtv::t2::Dvbt2Rx());
         rx->setWorkers(workerCount());
+        stage = 0;
+        calmFor = 0;
+        running = 0;
+        dropping = false;
+        video.setShed(false);
+        video.setPaused(false);
         demux.reset();
         demux.setDvb(true);
         demux.setPesHandler([this](const dtv::Pes& pes) { onPes(pes); });
@@ -705,6 +828,37 @@ void Dvbt2Decoder::setWorkers(int n) {
 void Dvbt2Decoder::processIq(const std::complex<float>* iq, std::size_t n, double rate, double centerHz, double dialHz) {
     Impl& m = *d_;
     if (!n || !iq) return;
+    const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+    struct Timed {
+        Impl& m;
+        std::chrono::steady_clock::time_point t;
+        double signal;
+        ~Timed() {
+            if (!(signal > 0)) return;
+            m.busySec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+            m.busySignal += signal;
+            if (m.busySignal < 1) return;
+            m.load = m.busySec / m.busySignal;
+            m.busySec = m.busySignal = 0;
+            m.clipShare = m.clipSeen ? static_cast<double>(m.clipped) / static_cast<double>(m.clipSeen) : 0;
+            m.clipped = m.clipSeen = 0;
+            m.clipping = m.clipShare > kClipShare && !m.beyondScale;
+            m.beyondScale = false;
+            if (m.clipping && !m.saidClip) {
+                m.text += "The signal is too strong: it clips the receiver (" + fmt("%.2f", 100 * m.clipShare) + " % of samples). Lower the gain (g)\n";
+                m.saidClip = true;
+            }
+        }
+    } timed{m, began, rate > 0 ? n / rate : 0};
+    if (rate > 0 && !m.pace(n / rate)) return;  // thrown away to catch up
+    for (std::size_t i = 0; i < n; ++i) {
+        const float a = std::max(std::fabs(iq[i].real()), std::fabs(iq[i].imag()));
+        if (a >= kClipLevel) {
+            ++m.clipped;
+            if (a > 1.001f) m.beyondScale = true;
+        }
+    }
+    m.clipSeen += n;
     if (!(rate >= kMinRate && rate <= kMaxRate)) {
         m.rateOk = false;
         return;
@@ -956,7 +1110,13 @@ TvInfo Dvbt2Decoder::tv() const {
         const std::string why = m.video.refusal();
         if (!why.empty()) t.videoRefusal = why;
     }
-    if (m.video.skipping()) t.signal.push_back(Row("Picture", "the computer is behind: every other picture shown"));
+    if (m.clipping)
+        t.signal.push_back(Row("Gain", "too high: " + fmt("%.2f", 100 * m.clipShare) + " % of samples clip; lower it (g)"));
+    if (m.stage > 0)
+        t.signal.push_back(Row("Computer", "busy (" + fmt("%.1f s behind", m.lag) + fmt(", %.0f %% of real time): ", 100 * m.load) +
+                                               Impl::stageName(m.stage) + (m.skippedSec > 0 ? fmt("; %.1f s of signal skipped", m.skippedSec) : std::string())));
+    else if (m.video.skipping())
+        t.signal.push_back(Row("Picture", "the computer is behind: every other picture shown"));
     t.audioUnits = m.audioUnits;
     t.audioErrors = m.audioErrors;
     t.ts = m.demux.stats();

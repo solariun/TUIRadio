@@ -118,7 +118,6 @@ const dsp::Mode kModes[] = {dsp::Mode::WFM, dsp::Mode::NFM, dsp::Mode::AM,  dsp:
 const int kModeCount = 9;
 // A TV decoder that hears nothing this long on the channel it opened on scans
 // every channel for the user (once).
-const double kTvAutoScanSeconds = 8;
 // The spectrum and waterfall strip over a full view (p): its rows, the
 // spectrum's share.
 const int kStripRows = 9, kStripSpectrumRows = 4;
@@ -294,11 +293,6 @@ struct Ui::Impl {
     // last time (saved per standard), scans every channel by itself when the
     // one it opened on stays silent, and offers a receiver fast enough
     // (DVB-T2 on an RTL-SDR: the HackRF, if one is plugged in).
-    double tvStartedAt = 0;      // serverClock() when the decoder started
-    double tvStartHz = 0;        // the channel it started on
-    bool tvEverLocked = false;   // since it started
-    bool tvAutoScan = false;     // this scan was started for the user (not with n)
-    bool tvAutoScanDone = false; // (once per start)
     std::string tvSavedHz;       // as in the store (written when it changes)
     static const char* tvChannelKey(dec::Kind k) { return k == dec::Kind::Dvbt2 ? "tv_channel_dvbt2" : "tv_channel_isdbt"; }
     bool tvRateOk() const {
@@ -922,9 +916,6 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         if (std::fabs(ch.hz - radio.settings().frequency) > 1e3) tune(ch.hz, false);
     }
     if (isTvKind(kind)) {
-        tvStartedAt = serverClock();
-        tvStartHz = radio.settings().frequency;
-        tvEverLocked = tvAutoScan = tvAutoScanDone = false;
         tvSavedHz = store.get(tvChannelKey(kind), "");
     }
     if (kind == dec::Kind::Dab && !dabChannelAt(radio.settings().frequency)) {
@@ -950,7 +941,6 @@ void Ui::Impl::offerDvbt2Receiver() {
                     [this, c]() {
                         useSource(makeSource(c, 9142857, radio.settings().frequency), c.label);
                         radio.setSampleRate(9142857);
-                        tvStartedAt = serverClock();  // (the wait for a signal starts now)
                     },
                     "Use the HackRF", "Not now");
         return;
@@ -961,28 +951,18 @@ void Ui::Impl::offerDvbt2Receiver() {
                                  "TUIRadio server with one over a wired network.");
 }
 
-// Every frame with a TV decoder on: remember the channel that locks; scan
-// for the user when the first channel stays silent.
+// Every frame with a TV decoder on: remember the channel that locks.  A
+// silent channel never starts a scan by itself: only n (or Scan) does.
 void Ui::Impl::tvTick() {
     if (!tvOn()) return;
     const double hz = radio.settings().frequency;
     if (snap.decoder.locked && scanKind == ScanOff) {
-        tvEverLocked = true;
         const std::string now = fmt("%.0f", hz);
         if (now != tvSavedHz) {
             tvSavedHz = now;
             store.set(tvChannelKey(snap.decoderKind), now);
         }
     }
-    if (!tvAutoScanDone && !tvEverLocked && scanKind == ScanOff && tvRateOk() && !snap.decoder.locked && !snap.decoder.signal &&
-        std::fabs(hz - tvStartHz) < 1e3 && serverClock() - tvStartedAt > kTvAutoScanSeconds) {
-        tvAutoScanDone = true;
-        tvAutoScan = true;
-        decServiceText.append("Nothing on this channel: looking on every TV channel for you (n stops)\n");
-        say("no TV signal here: scanning every channel");
-        startScan(ScanTv);
-    }
-    if (scanKind == ScanOff) tvAutoScan = false;
 }
 
 void Ui::Impl::stopDecoder() {
@@ -1090,7 +1070,6 @@ void Ui::Impl::finishTvScan() {
         decServiceText.append(std::string("No TV channel decoded. Is a UHF TV antenna connected? (") +
                               (snap.decoderKind == dec::Kind::Dvbt2 ? "470-790 MHz" : "470-806 MHz") +
                               "; an FM or VHF antenna hears little there.)\n");
-        if (tvAutoScan) tune(tvStartHz, false);  // (back where it started)
     }
     say(fmt("TV scan: %.0f channels found", static_cast<double>(tvFound.size())));
 }

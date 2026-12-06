@@ -69,8 +69,9 @@ public:
     void encode(const std::uint8_t* bits, std::uint8_t* out) const;
 
     // llr[0..n) in, hard bits out[0..n); returns the iterations used, or
-    // -(maxIterations) when some check is still unsatisfied at the end (the
-    // bits are then the best guess).  work: reusable scratch (any state).
+    // minus the iterations run when some check is still unsatisfied at the
+    // end (maxIterations, or fewer when the unsatisfied checks stopped
+    // falling: not a codeword near this; the bits are then the best guess).  work: reusable scratch (any state).
     struct Work {
         std::vector<float> l, r, t;
     };

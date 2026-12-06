@@ -54,9 +54,10 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
 * **A receiver too slow for it** (an RTL-SDR tops out near 3 MS/s): if a HackRF is plugged
   in, a dialog offers to switch to it; otherwise a message says DVB-T2 needs about 9 million
   samples a second, such as a HackRF One. The status says the same.
-* **Nothing on the channel**: after 4 s the status says "No DVB-T2 signal on TV n"; after 8 s
-  with no lock, the scan starts by itself and looks on every channel. If it finds nothing,
-  it goes back and says a UHF TV antenna is needed (470–790 MHz).
+* **Nothing on the channel**: after 4 s the status says "No DVB-T2 signal on TV n"; the TV
+  screen says that **n** scans every channel. TUIRadio never scans by itself: only **n** (or
+  *Scan*) starts it, and n again stops it. If a scan finds nothing, it says a UHF TV antenna
+  is needed (470–790 MHz).
 * The **TV screen** takes the screen, the spectrum and waterfall kept as a strip above it: the
   **picture**, the service with its channel number, now / next, the station's clock,
   "Encrypted (CA)" for pay services, the picture codec and size, the signal table and the
@@ -127,7 +128,10 @@ derotation and the carriers on the receiver's own DC are erased.
 
 **The channel.** P2 symbols are equalised from their dense pilots. Data symbols use the
 scattered pilots (PP1–PP8) of the last Dy symbols, interpolated in time and then in
-frequency, with the common phase tracked by the continual pilots. Cells are divided as
+frequency, with the common phase tracked by the continual pilots. Each pilot carrier's estimate is
+averaged over time, with the common phase and the phase slope across the carriers tracked
+alongside it so a clock error does not smear the average (the decoding threshold for 256QAM
+3/5 down from about 19.9 to 19.1 dB). Cells are divided as
 Y·conj(H)/|H|², with |H|² kept as the cell's reliability for the demapper.
 
 **L1.** L1-pre: 1840 BPSK cells, 16K LDPC 1/4 shortened and punctured, BCH, CRC-32: it
@@ -227,10 +231,38 @@ packets) and ends at the next random access point (about 0.5 s later); there the
 decoders hide the damage differently. On that computer, with three of its eight cores
 busy with other work, the decoder skipped about 40% of the pictures to keep up.
 
-The receiver loses some packets at a good MER (23–24 dB): a burst every few seconds, about
-20 a second on average, the same before the picture decoder existed. Each costs the
-pictures until the next random access point (concealed: blocky moving areas for up to
-0.5 s). Not solved yet.
+Packet bursts (fixed 2026-12-06): the receiver lost packets at a good MER (23–24 dB), a
+burst every few seconds. A recorded replay showed whole groups of FEC blocks failing at
+small dips in the channel: each pilot's raw, noisy value was the channel estimate, costing
+about 1.4 dB of a 2–3 dB margin. The pilots are now averaged over time (see *The channel*).
+Live afterwards: 75 s on 570 MHz, 1.45 million packets, no continuity errors, no timing
+losses, MER 24.4 dB.
+
+## When the computer cannot keep up
+
+A 32K 256QAM multiplex with an HD picture needs about two cores. When it does not get them,
+the Radio's IQ queue grows; before, every dropped block broke a frame, the broken frame's
+183 FEC blocks each ran the full 30 LDPC iterations (as much work as 15 good frames), and
+the receiver fell further behind and never came back. Now:
+
+* **LDPC gives up on garbage**: it stops once the failing checks stop falling (about 6
+  iterations on noise), so a broken frame costs about what a good one does.
+* **After a lost frame** the search starts just after the frame it lost (a dropped block
+  makes the next one come early): one dropped block costs one frame.
+* **Overload stages**, from how long each IQ block waited in the queue:
+  1. 0.25 s behind (or above 90% of real time): skip the pictures nothing refers to;
+  2. 0.5 s: pause the picture (the sound goes on);
+  3. 0.8 s: LDPC at most 12 iterations;
+  4. 1.2 s: throw IQ away until less than 0.2 s behind, then relock at the next P1,
+     keeping the frequency offset, clock and frame shape (a quick relock, not a search).
+
+  Each 3 s caught up steps back one stage. The log and a **Computer** row on the TV screen
+  say what it is doing. Live, with 12 busy loops on 8 cores for 25 s: no samples dropped by
+  the Radio, the stages came and went, the picture came back, no packet errors after.
+* **Clipping**: an IQ that clips (a preamp, or too much gain) shows a row "Gain: too high …
+  lower it (g)". With a strong antenna and an amplifier, lower the HackRF's LNA / VGA gain
+  and switch its own amp off. A higher sample rate does not help: everything is resampled
+  to 64/7 MS/s, so 20 MS/s only costs more work.
 
 ## Tests
 

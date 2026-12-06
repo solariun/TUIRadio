@@ -1119,8 +1119,31 @@ bool parseBbHeader(const std::uint8_t* bits80, BbHeader& h) {
 }
 
 void bbScramble(std::uint8_t* bits, int n) {
-    int sr = 0x4A80;
-    for (int i = 0; i < n; ++i) {
+    // The sequence restarts at every BB frame: made once, as long as the
+    // longest (K_bch 58192), and XORed in (the receiver does this for every
+    // FEC block).
+    static const std::vector<std::uint8_t> seq = [] {
+        std::vector<std::uint8_t> v(58192);
+        int sr = 0x4A80;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const int b = (sr ^ (sr >> 1)) & 1;
+            v[i] = static_cast<std::uint8_t>(b);
+            sr >>= 1;
+            if (b) sr |= 0x4000;
+        }
+        return v;
+    }();
+    const int m = std::min(n, static_cast<int>(seq.size()));
+    for (int i = 0; i < m; ++i) bits[i] ^= seq[static_cast<std::size_t>(i)];
+    for (int i = m, sr = 0; i < n; ++i) {  // (longer than any BB frame: the sequence continued)
+        if (i == m) {
+            sr = 0x4A80;
+            for (int j = 0; j < m; ++j) {
+                const int b = (sr ^ (sr >> 1)) & 1;
+                sr >>= 1;
+                if (b) sr |= 0x4000;
+            }
+        }
         const int b = (sr ^ (sr >> 1)) & 1;
         bits[i] ^= static_cast<std::uint8_t>(b);
         sr >>= 1;

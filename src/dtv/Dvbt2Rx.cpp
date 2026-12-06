@@ -23,6 +23,10 @@ namespace {
 const double kFs = 64e6 / 7;
 const double kPi = 3.14159265358979323846;
 const int kTaps = 16, kPhases = 256;
+// The pilots' channel history: each new pilot moves it this far (1: the raw
+// pilot).  0.35 averages about five pilots (ten symbols with Dy = 2, 40 ms
+// at 32K): far below a fixed or slowly moving channel's change.
+const float kPilotSmooth = 0.35f;
 
 std::string fmt(const char* f, ...) __attribute__((format(printf, 1, 2)));
 std::string fmt(const char* f, ...) {
@@ -168,6 +172,7 @@ struct FrameJob {
     bool rotated = false;
     Cf unrot = Cf(1, 0);
     double mean = 1;  // the mean CSI
+    int iterations = 30;  // LDPC's most
     std::vector<Cf> ti;
     std::vector<float> tw;
     std::vector<int> rOf;  // block -> its index in its TI block
@@ -231,7 +236,7 @@ void decodeBlock(FrameJob& j, int b, BlockScratch& s) {
     BlockOut& bo = j.out[static_cast<std::size_t>(b)];
     BchTry bt;
     bt.bch = &bch;
-    bo.iterations = code.decode(s.llr.data(), s.hard.data(), 30, s.wk, &BchTry::accept, &bt);
+    bo.iterations = code.decode(s.llr.data(), s.hard.data(), j.iterations, s.wk, &BchTry::accept, &bt);
     bo.bch = bt.done ? bt.fixed : bch.decode(s.hard.data());
     bo.ok = bo.bch >= 0;  // BCH confirms it (LDPC may stop a few checks short)
     bo.bits.assign(s.hard.begin(), s.hard.begin() + j.fp.kbch);
@@ -303,6 +308,7 @@ struct Dvbt2Rx::Impl {
     double rfHz = 0;
     int workers = 1;
     int wantPlp = -1;
+    int fecIterations = 30;
 
     // timing / frequency
     int state = Dvbt2Status::Searching;
@@ -338,9 +344,10 @@ struct Dvbt2Rx::Impl {
     std::vector<std::vector<std::uint8_t> > dataMaps;  // by l % dy
     std::vector<int> hP2[2], hData[2], hFc[2];
     std::vector<int> cpList;
-    // channel history (referred to phase 0) and the cumulative phase
+    // channel history (referred to the P2's phase) and the phase since, a
+    // line over the carriers: phase at the centre, slope per carrier
     std::vector<Cf> hh;
-    double phase = 0;
+    double phase = 0, slope = 0;
 
     // PLP FEC: the tables (shared with the pool's frames) and the frames
     // being decoded
@@ -574,6 +581,7 @@ struct Dvbt2Rx::Impl {
         storeCells(sym, Y, H, p2Map, hP2[sym & 1], f.cp2);
         for (int k = 0; k < f.cps; ++k) hh[k] = H[k];  // the history starts from P2
         phase = 0;
+        slope = 0;
     }
 
     void storeCells(int sym, const std::vector<Cf>& Y, const std::vector<Cf>& H, const std::vector<std::uint8_t>& map,
@@ -604,36 +612,65 @@ struct Dvbt2Rx::Impl {
 
     void dataSymbol(int sym, const std::vector<Cf>& Y) {
         const std::vector<std::uint8_t>& map = mapOf(sym);
-        // common phase from the continual pilots (or, on the FC symbol, from
-        // its pilots against the history)
-        Cf acc(0, 0);
+        // The phase against the history, as a line over the carriers: the
+        // common phase and its slope (the timing's drift, while the sample
+        // clock is not yet measured), from the continual pilots (or, on the
+        // FC symbol, its scattered ones), each half of the band apart.
         const bool isFc = f.hasFc() && sym == f.symbols() - 1;
+        const double mid = (f.cps - 1) / 2.0;
+        Cf acc[2] = {Cf(0, 0), Cf(0, 0)};
+        double at[2] = {0, 0}, wt[2] = {0, 0};
+        auto add = [&](int k, int kind) {
+            const Cf z = Y[k] / pilotValue(f, sym, k, kind) * std::conj(hh[k]);
+            const int h = k < mid ? 0 : 1;
+            const double w = std::norm(hh[k]);
+            acc[h] += z;
+            at[h] += w * k;
+            wt[h] += w;
+        };
         if (!isFc) {
-            for (std::size_t i = 0; i < cpList.size(); ++i) {
-                const int k = cpList[i];
-                acc += Y[k] / pilotValue(f, sym, k, CContinual) * std::conj(hh[k]);
-            }
+            for (std::size_t i = 0; i < cpList.size(); ++i) add(cpList[i], CContinual);
         } else {
             for (int k = 0; k < f.cps; ++k)
-                if (map[k] == CScattered) acc += Y[k] / pilotValue(f, sym, k, CScattered) * std::conj(hh[k]);
+                if (map[k] == CScattered) add(k, CScattered);
         }
-        if (std::abs(acc) > 0) {
-            // unwrap against the last phase
-            double ph = std::arg(acc);
-            double d = ph - phase;
-            d -= 2 * kPi * std::floor((d + kPi) / (2 * kPi));
-            phase += d;
+        auto wrap = [](double a) { return a - 2 * kPi * std::floor((a + kPi) / (2 * kPi)); };
+        if (std::abs(acc[0]) > 0 && std::abs(acc[1]) > 0 && wt[0] > 0 && wt[1] > 0) {
+            // each half's phase unwrapped against the line so far
+            const double c0 = at[0] / wt[0], c1 = at[1] / wt[1];
+            const double d0 = wrap(std::arg(acc[0]) - (phase + slope * (c0 - mid)));
+            const double d1 = wrap(std::arg(acc[1]) - (phase + slope * (c1 - mid)));
+            if (c1 - c0 > 1) {
+                const double ds = (d1 - d0) / (c1 - c0);
+                slope += ds;
+                phase += d0 + ds * (mid - c0);
+            }
+        } else if (std::abs(acc[0] + acc[1]) > 0) {
+            phase += wrap(std::arg(acc[0] + acc[1]) - phase);
         }
-        const Cf rot = std::polar(1.f, static_cast<float>(-phase));
+        // e^{-j (phase + slope (k - mid))} over the carriers, by recursion
+        std::vector<Cf> rot(Y.size());
+        {
+            std::complex<double> r = std::polar(1.0, -(phase - slope * mid));
+            const std::complex<double> step = std::polar(1.0, -slope);
+            for (int k = 0; k < f.cps; ++k) {
+                rot[k] = Cf(static_cast<float>(r.real()), static_cast<float>(r.imag()));
+                r *= step;
+                if ((k & 1023) == 1023) r /= std::abs(r);
+            }
+        }
         std::vector<Cf> H(Y.size(), Cf(0, 0));
         std::vector<int> grid;
+        // Each pilot carrier's channel is smoothed over time (the phase line
+        // taken out), not replaced: a raw pilot carries its own noise into
+        // every cell interpolated from it, about 1.4 dB of loss, which at
+        // 256QAM 3/5 is most of a rooftop signal's margin.
         for (int k = 0; k < f.cps; ++k) {
-            if (map[k] == CScattered) hh[k] = Y[k] / pilotValue(f, sym, k, CScattered) * rot;
-            else if (map[k] == CContinual) hh[k] = Y[k] / pilotValue(f, sym, k, CContinual) * rot;
+            if (map[k] == CScattered) hh[k] += kPilotSmooth * (Y[k] / pilotValue(f, sym, k, CScattered) * rot[k] - hh[k]);
+            else if (map[k] == CContinual) hh[k] += kPilotSmooth * (Y[k] / pilotValue(f, sym, k, CContinual) * rot[k] - hh[k]);
             if (((k - f.kext) % f.dx + f.dx) % f.dx == 0 || k == f.cps - 1) grid.push_back(k);
         }
-        const Cf back = std::conj(rot);
-        for (std::size_t i = 0; i < grid.size(); ++i) H[grid[i]] = hh[grid[i]] * back;
+        for (std::size_t i = 0; i < grid.size(); ++i) H[grid[i]] = hh[grid[i]] * std::conj(rot[grid[i]]);
         interpolate(grid, H);
         if (isFc) storeCells(sym, Y, H, map, hFc[sym & 1], f.nfc);
         else storeCells(sym, Y, H, map, hData[sym & 1], f.cdata);
@@ -805,6 +842,22 @@ struct Dvbt2Rx::Impl {
     }
 
     // P2 symbols -> L1-pre (and, with the shape then known, L1-post).
+    // The frame's cell layout, made once per shape and L1-post size (it is
+    // the frame's every cell: remade each frame it cost as much as a
+    // tenth of the demodulation).
+    FrameShape layoutShape;
+    int layoutPost = -2;
+    bool layoutFits(int post) const {
+        const FrameShape& a = layoutShape;
+        return layoutPost != -2 && (post < 0 || post == layoutPost) && a.fft == f.fft && a.extended == f.extended &&
+               a.guard == f.guard && a.pp == f.pp && a.papr == f.papr && a.dataSymbols == f.dataSymbols;
+    }
+    void makeLayout(int post) {
+        cellLayout(f, post, layout);
+        layoutShape = f;
+        layoutPost = post;
+    }
+
     bool signalling() {
         // integer carrier offset (first frame only): the P2 pilots' coherence
         std::vector<Cf> Y, H;
@@ -841,7 +894,9 @@ struct Dvbt2Rx::Impl {
             if (!symbolFft(s, Y)) return false;
             p2Symbol(s, Y, H);
         }
-        cellLayout(f, 0, layout);
+        // (the L1-pre cells sit where they do whatever L1-post's size: a
+        // layout made for this shape before serves)
+        if (!layoutFits(-1)) makeLayout(0);
         if (!decodeL1()) return false;
         // the shape L1-pre gives
         FrameShape s;
@@ -879,7 +934,7 @@ struct Dvbt2Rx::Impl {
             why("L1-post: a size this receiver does not handle");
             return false;
         }
-        cellLayout(f, postCells, layout);
+        if (!layoutFits(postCells)) makeLayout(postCells);
         if (!decodePost()) {
             why("L1-post: bad CRC");
             return false;
@@ -951,6 +1006,7 @@ struct Dvbt2Rx::Impl {
         j.cellsPer = cellsPer;
         j.blocks = blocks;
         j.left = blocks;
+        j.iterations = fecIterations;
         j.rotated = plp->rotation != 0;
         j.unrot = std::polar(1.f, j.rotated ? -rotationAngle(mod) : 0.f);
         // time de-interleaving
@@ -1236,9 +1292,12 @@ struct Dvbt2Rx::Impl {
         }
         if (best < 0.4f) {
             // FEF part or a lost lock: search
+            // From just after this frame's P1: when the radio dropped samples
+            // the next P1 came early, and searching from where it was due
+            // passed it (one more frame lost).
             state = Dvbt2Status::Searching;
             tracking = false;
-            scanPos = e0 - 4000;
+            scanPos = static_cast<long long>(t0) + 2048;
             log("lost the frame timing: searching");
             return true;
         }
@@ -1288,6 +1347,22 @@ void Dvbt2Rx::reset() {
 }
 
 void Dvbt2Rx::setRfHz(double hz) { d_->rfHz = hz; }
+void Dvbt2Rx::setFecIterations(int n) { d_->fecIterations = std::max(4, std::min(n, 50)); }
+
+void Dvbt2Rx::restart() {
+    Impl& d = *d_;
+    // The absolute sample count goes on from where it was; what is held is
+    // dropped (the new samples do not follow it).
+    d.base = d.end();
+    d.raw.clear();
+    d.state = Dvbt2Status::Searching;
+    d.tracking = false;
+    d.scanPos = d.base;
+    d.decoded = true;
+    d.carry.clear();
+    d.havePrevCrc = false;
+    d.log("samples skipped: searching for the next frame");
+}
 void Dvbt2Rx::setWorkers(int n) { d_->workers = std::max(1, std::min(n, 64)); }
 void Dvbt2Rx::selectPlp(int id) {
     d_->wantPlp = id;
