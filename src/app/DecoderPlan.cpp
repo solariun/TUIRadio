@@ -100,6 +100,10 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
             p.mode = dsp::Mode::AM;
             p.bandwidth = 20000;
             break;
+        case dec::Kind::Isdbt:  // IQ: the dial on the TV channel; the stick a quarter of its rate below
+            p.mode = dsp::Mode::WFM;  // (the segment clear of its DC spike); the decoder plays the sound
+            p.bandwidth = 0;
+            break;
         case dec::Kind::Adsb:   // IQ: the stick centred on 1090 MHz (the pulses spread ~1 MHz each side)
             p.mode = dsp::Mode::AM;
             p.bandwidth = 0;

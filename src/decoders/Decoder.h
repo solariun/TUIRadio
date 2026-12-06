@@ -65,6 +65,9 @@
 //            0x2B, the packets decrypted with the channel key (Lora.h)
 //    DSTAR   IQ: D-STAR GMSK 4800 bps, the dial on the channel: header,
 //            slow data, D-PRS (Dstar.h)
+//    ISDBT   IQ: ISDB-T one-seg digital TV (Brazil, Japan, Latin America),
+//            1.02 MS/s up, the dial on the TV channel: picture, sound,
+//            services, programme guide (IsdbtTv.h)
 //    AX25    packet/APRS: 1200 Bd AFSK 1200/2200 Hz in NFM audio, dial on the
 //            channel; 300 Bd 1600/1800 Hz in USB, dial on the listed dial
 //            frequency; 9600 Bd G3RUH needs flat FM discriminator audio (Ax25.h)
@@ -86,7 +89,7 @@
 
 namespace dec {
 
-enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar };
+enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar, Isdbt };
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
 
@@ -198,6 +201,24 @@ public:
     virtual bool hasAudio() const { return false; }
     virtual int audioRate() const { return 48000; }
     virtual void takeAudio(std::vector<float>& stereo) { (void)stereo; }
+
+    // Video decoders (digital TV): the picture to show now.  The decoder
+    // times pictures against its sound: audioDelaySeconds is how long the
+    // sound already taken with takeAudio waits before it is heard (the
+    // caller's buffers and the sound card's queue).  True and f filled when
+    // a picture newer than the last one given is due (late ones are skipped).
+    struct VideoFrame {
+        int width = 0, height = 0;
+        std::vector<unsigned char> rgb;  // width * height * 3
+        long long pts = -1;              // 90 kHz, -1 if the stream gave none
+        unsigned number = 0;             // counts the pictures decoded
+    };
+    virtual bool hasVideo() const { return false; }
+    virtual bool takeVideoFrame(VideoFrame& f, double audioDelaySeconds) {
+        (void)f;
+        (void)audioDelaySeconds;
+        return false;
+    }
 
     // Multi-service decoders (DAB, DRM): the services on offer and which is
     // played.  selectService() takes a Service::id.

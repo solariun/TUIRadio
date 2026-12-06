@@ -46,6 +46,10 @@
 #include "Source.h"
 
 namespace dec {
+struct TvInfo;  // decoders/IsdbtTv.h
+}
+
+namespace dec {
 namespace vara {
 struct VaraView;
 }
@@ -229,6 +233,11 @@ public:
     // position it measures distances from (false: none).
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsbAircraft() const;
     bool adsbHome(double& lat, double& lon) const;
+    // Digital TV (ISDB-T): the picture due now (timed against the sound the
+    // sound card plays; null until one is decoded or when another decoder
+    // runs), and the receiver's details, copied about twice a second.
+    std::shared_ptr<const dec::Decoder::VideoFrame> videoFrame() const;
+    std::shared_ptr<const dec::TvInfo> tvInfo() const;
     // Multi-service decoders (DAB, DRM): the services on offer (refreshed
     // about twice a second by the decoder thread).
     std::vector<dec::Service> decoderServices() const;
@@ -405,6 +414,9 @@ private:
     bool adsbHasHome_;                                           // mutex_
     double adsbLat_, adsbLon_, adsbCopiedAt_;                    // mutex_ (adsbCopiedAt_: decoder thread)
     std::vector<dec::Decoder::EncodedImage> images_;             // mutex_
+    std::shared_ptr<const dec::Decoder::VideoFrame> video_;      // mutex_
+    std::shared_ptr<const dec::TvInfo> tv_;                      // mutex_
+    double tvCopiedAt_;                                          // decoder thread
     std::atomic<bool> decoderAudio_;   // the decoder's sound replaces the receiver's
     // The decoder's sound waiting for the sound card (decoder thread only):
     // DRM decodes in 1.2 s windows, DAB in 24-120 ms frames, so it is

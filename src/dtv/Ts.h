@@ -1,0 +1,207 @@
+// ============================================================================
+//  TUIRadio - a terminal software-defined radio receiver, in C++11.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+// ----------------------------------------------------------------------------
+//  File:   src/dtv/Ts.h
+//  Layer:  Library libtuiradio-dtv (public header)
+//
+//  What this file does
+//  -------------------
+//  The MPEG-2 transport stream (ISO/IEC 13818-1) every digital-TV system
+//  carries, and the service information (ETSI EN 300 468 / ABNT NBR 15603 /
+//  ARIB STD-B10) that names what is in it:
+//
+//    TsDemux    188-byte packets in (resynchronising on 0x47), continuity
+//               checked; PSI sections reassembled and CRC-checked; the
+//               tables kept: PAT, PMT (each service's video, audio and PCR
+//               PIDs), SDT (service and provider names), NIT (network
+//               name), EIT present / following (now and next, on PID 0x0012
+//               and the one-seg PID 0x0027), TDT / TOT (the station clock);
+//               the PES of the PIDs asked for reassembled and handed over
+//               with their PTS / DTS.
+//    TsMux      the reverse, for the tests and the test modulator: sections
+//               and PES packed into packets, and the tables built.
+//
+//  Text in the SI (names, event titles) comes out as UTF-8: ISO 8859-15 by
+//  default (ABNT NBR 15603), or the 8859 part the leading selector byte
+//  names (EN 300 468 Annex A).
+// ============================================================================
+#ifndef TUIRADIO_DTV_TS_H
+#define TUIRADIO_DTV_TS_H
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace dtv {
+
+const std::size_t kTsPacket = 188;
+
+// Stream types (PMT) the decoders know.
+enum StreamType : std::uint8_t {
+    StreamMpeg2Video = 0x02,
+    StreamMpeg1Audio = 0x03,
+    StreamMpeg2Audio = 0x04,
+    StreamAacAdts = 0x0f,
+    StreamAacLatm = 0x11,
+    StreamH264 = 0x1b,
+    StreamHevc = 0x24,
+    StreamAc3 = 0x81,
+};
+bool isVideoStream(std::uint8_t type);
+bool isAudioStream(std::uint8_t type);
+
+struct EsInfo {
+    std::uint16_t pid = 0;
+    std::uint8_t type = 0;
+    std::string language;  // ISO 639 (descriptor 0x0a), if given
+};
+
+struct Event {
+    std::uint16_t id = 0;
+    long long start = 0;  // seconds since 1970 (as sent: UTC for DVB, local time for ISDB)
+    int duration = 0;     // seconds
+    std::string name, text;
+    bool valid = false;
+};
+
+struct Service {
+    std::uint16_t id = 0;  // program_number / service_id
+    std::uint16_t pmtPid = 0, pcrPid = 0;
+    std::uint8_t type = 0;  // service_type (0x01 TV, 0x02 radio, 0xc0 one-seg data / TV)
+    std::string name, provider;
+    std::vector<EsInfo> streams;
+    Event present, following;
+    bool hasPmt = false;
+    // The first video / audio stream (0 if none).
+    std::uint16_t videoPid() const;
+    std::uint16_t audioPid() const;
+    std::uint8_t videoType() const;
+    std::uint8_t audioType() const;
+};
+
+struct TsStats {
+    unsigned long long packets = 0, ccErrors = 0, teiPackets = 0, crcErrors = 0, resyncs = 0;
+};
+
+// One reassembled PES packet.
+struct Pes {
+    std::uint16_t pid = 0;
+    std::uint8_t streamId = 0;
+    long long pts = -1, dts = -1;  // 90 kHz, -1 if absent
+    const std::uint8_t* data = 0;  // the elementary-stream bytes
+    std::size_t size = 0;
+};
+
+class TsDemux {
+public:
+    TsDemux();
+    void reset();
+    // Any number of bytes (packets need not be aligned; it finds the 0x47s).
+    void feed(const std::uint8_t* p, std::size_t n);
+    // One aligned packet.
+    void feedPacket(const std::uint8_t* pkt);
+
+    // PES of these PIDs go to the handler (set it before feeding).
+    void setPesHandler(const std::function<void(const Pes&)>& h) { pesHandler_ = h; }
+    void subscribe(std::uint16_t pid);
+    void unsubscribeAll();
+
+    const std::map<std::uint16_t, Service>& services() const { return services_; }
+    const Service* service(std::uint16_t id) const;
+    std::uint16_t transportStreamId() const { return tsid_; }
+    const std::string& networkName() const { return networkName_; }
+    bool hasClock() const { return clockValid_; }
+    long long clock() const { return clock_; }  // seconds since 1970, as sent
+    int clockOffsetMinutes() const { return clockOffset_; }  // TOT local_time_offset, if any
+    // Goes up whenever a table changes what services() says.
+    unsigned generation() const { return generation_; }
+    const TsStats& stats() const { return stats_; }
+
+private:
+    struct PidState {
+        int cc = -1;
+        std::vector<std::uint8_t> sec;  // section being assembled
+        std::vector<std::uint8_t> pes;
+        bool pesOpen = false;
+    };
+    void sectionBytes(std::uint16_t pid, PidState& st, const std::uint8_t* p, std::size_t n, bool start);
+    void section(std::uint16_t pid, const std::uint8_t* s, std::size_t n);
+    void pesBytes(std::uint16_t pid, PidState& st, const std::uint8_t* p, std::size_t n, bool start);
+    void pesDone(std::uint16_t pid, PidState& st);
+    void onPat(const std::uint8_t* s, std::size_t n);
+    void onPmt(const std::uint8_t* s, std::size_t n);
+    void onSdt(const std::uint8_t* s, std::size_t n);
+    void onNit(const std::uint8_t* s, std::size_t n);
+    void onEit(const std::uint8_t* s, std::size_t n);
+    void onTime(const std::uint8_t* s, std::size_t n, bool tot);
+
+    std::map<std::uint16_t, PidState> pids_;
+    std::set<std::uint16_t> psiPids_, pesPids_;
+    std::map<std::uint16_t, Service> services_;
+    std::uint16_t tsid_;
+    std::string networkName_;
+    long long clock_;
+    int clockOffset_;
+    bool clockValid_;
+    unsigned generation_;
+    TsStats stats_;
+    std::vector<std::uint8_t> carry_;  // unaligned bytes between feed() calls
+    bool sync_, lostCounted_;
+    std::function<void(const Pes&)> pesHandler_;
+};
+
+// SI text (with or without a character-table selector) to UTF-8.
+std::string siText(const std::uint8_t* p, std::size_t n);
+// UTF-8 to ISO 8859-15 (what TsMux writes; no selector byte).
+std::string toLatin9(const std::string& utf8);
+// MJD + BCD hh mm ss (5 bytes) to seconds since 1970; -1 if undefined.
+long long mjdBcdTime(const std::uint8_t* p);
+// The reverse.
+void timeToMjdBcd(long long t, std::uint8_t* p);
+
+// ---------------------------------------------------------------------------
+// Building a transport stream (tests and the test modulator).
+class TsMux {
+public:
+    struct SdtEntry {
+        std::uint16_t id;
+        std::uint8_t type;
+        std::string provider, name;
+    };
+
+    // A PSI section with section_syntax_indicator = 1 and its CRC.
+    static std::vector<std::uint8_t> section(std::uint8_t tableId, std::uint16_t idExt, std::uint8_t version,
+                                             std::uint8_t secNum, std::uint8_t lastSecNum,
+                                             const std::vector<std::uint8_t>& body);
+    static std::vector<std::uint8_t> pat(std::uint16_t tsid, const std::vector<std::pair<std::uint16_t, std::uint16_t> >& programs);
+    static std::vector<std::uint8_t> pmt(std::uint16_t program, std::uint16_t pcrPid, const std::vector<EsInfo>& streams);
+    static std::vector<std::uint8_t> sdt(std::uint16_t tsid, std::uint16_t onid, const std::vector<SdtEntry>& services);
+    static std::vector<std::uint8_t> nit(std::uint16_t nid, const std::string& name);
+    // EIT present (secNum 0) or following (1), actual TS (table 0x4e).
+    static std::vector<std::uint8_t> eitPf(std::uint16_t sid, std::uint16_t tsid, std::uint16_t onid, int secNum,
+                                           const Event& e);
+    static std::vector<std::uint8_t> tdt(long long t);
+    static std::vector<std::uint8_t> tot(long long t, int offsetMinutes);
+
+    // Packs a section into packets on pid (pointer field, 0xff stuffing).
+    void putSection(std::uint16_t pid, const std::vector<std::uint8_t>& sec, std::vector<std::uint8_t>& ts);
+    // Packs a PES (stream_id, PTS and DTS if >= 0) into packets on pid; pcr
+    // (27 MHz) if >= 0 goes in the first packet's adaptation field.
+    void putPes(std::uint16_t pid, std::uint8_t streamId, const std::uint8_t* es, std::size_t n, long long pts,
+                long long dts, long long pcr, std::vector<std::uint8_t>& ts);
+    // A null packet (PID 0x1fff).
+    static void putNull(std::vector<std::uint8_t>& ts);
+
+private:
+    std::uint8_t nextCc(std::uint16_t pid) { return static_cast<std::uint8_t>(cc_[pid]++ & 0x0f); }
+    std::map<std::uint16_t, unsigned> cc_;
+};
+
+}  // namespace dtv
+
+#endif

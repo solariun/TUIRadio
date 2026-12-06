@@ -2,11 +2,11 @@
 
 Twenty-one decoders behind one interface, each also usable alone through its own
 header. Input: mono demodulated audio (any rate from 8 kHz up), or the stick's IQ
-for VDL2, AIS, ADS-B, DAB and DRM. Output: text (pictures for fax and SSTV, columns for
+for VDL2, AIS, ADS-B, DAB, DRM and ISDB-T. Output: text (pictures for fax and SSTV, columns for
 Hellschreiber, the time and the PC clock's error for time signals; for DAB and
-DRM also sound, a station list and slideshow pictures). No threads, no devices,
+DRM also sound, a station list and slideshow pictures; for ISDB-T the TV picture). No threads, no devices,
 no terminal: the standard library, libtuiradio-dsp's FFT and, for DAB and DRM's
-sound, libtuiradio-codecs.
+sound, libtuiradio-codecs; ISDB-T also libtuiradio-dtv.
 
 | Decoder | Header | Class | What it reads |
 |---|---|---|---|
@@ -30,6 +30,7 @@ sound, libtuiradio-codecs.
 | Callsigns, locators | `Callsign.h` | `dec::countryOf`, `dec::Locator` | offline callsign → country (ITU prefixes and areas), Maidenhead ↔ lat/lon, distance and bearing, 620 cities |
 | Heard | `Heard.h` | `dec::HeardList` | every FT8/FT4/WSPR decode, band by band: stations, countries, farthest, open directions, trend |
 | DAB / DAB+ | `Dab.h` | `dec::DabDecoder` | digital radio from IQ at 2.048 MS/s (Band III, 5A–13F): lock, FIC, the ensemble and its stations, DAB+ (AAC) and classic DAB (MP2) sound through libtuiradio-codecs, dynamic label text, MOT slideshow and SPI logos; choose a station with `selectService` |
+| ISDB-T TV | `IsdbtTv.h` | `dec::IsdbtDecoder` | one-seg digital television (Brazil ISDB-Tb, Japan, Latin America) from IQ at 1.02 MS/s up (2.031746 best): the receiver, transport stream and H.264 decoder of libtuiradio-dtv, the sound (AAC / HE-AAC v2 in LATM) through libtuiradio-codecs; the picture as RGB with `takeVideoFrame`, timed against the sound; services, network, now / next, the station's clock; `tv()` for the details and the constellation; the channel list in `isdbtChannels()` |
 | DRM | `Drm.h` | `dec::DrmDecoder` | Digital Radio Mondiale from IQ (48 kS/s up): robustness modes A–D, every occupancy, 4/16/64-QAM, FAC and SDC, up to four services, AAC sound (with SBR/PS) through libtuiradio-codecs, text messages, MOT slideshow, Journaline pages; xHE-AAC is recognised but not played |
 | VARA HF | `vara/Vara.h` | `dec::vara::VaraDecoder` | VARA HF frames (Winlink) from USB audio centred on 1500 Hz, any rate: every level of 500, 2300 and 2750 Hz (tone-shift, PSK, OFDM with a trellis/iterative receiver), the generator seeds learned from the air, beacons, CQ callsign frames, control frames, Morse IDs, the tuning tone, compressed text, transmissions and files; `view()` for a panel; `decodeRecording()` for a WAV/FLAC file; every setting in `VaraOptions.h`. A C++11 port of vara-by-ear (MIT); the protocol in docs/VARA-HF.md |
 | AX.25 / APRS | `Ax25.h` | `dec::Ax25Decoder` | packet radio: AFSK 1200 (VHF), AFSK 300 (HF), G3RUH 9600; frames with digipeater paths; APRS positions (plain, compressed, Mic-E), weather, messages, status, objects, items, telemetry |
@@ -118,7 +119,11 @@ with the stick within about 200 kHz of the channel's centre (the dial names the 
 DRM any rate from 48 kS/s, the dial within about 1.6 kHz of the station (DRM's carrier 0:
 the centre of a 10/20 kHz signal). Both give sound (`hasAudio`, `audioRate`, `takeAudio`:
 interleaved stereo), stations (`services`, `selectService`) and pictures (`takeImages`:
-JPEG/PNG bytes). Slot decoders do about
+JPEG/PNG bytes). ISDB-T takes any rate from 1.02 to 20 MS/s with the channel anywhere in
+the span (the dial names it: within 150 kHz of a channel's centre it snaps to it), and gives
+sound and services the same way, plus the picture: `takeVideoFrame(frame, audioDelay)`, where
+`audioDelay` is how long the sound already taken waits before it is heard; it returns the
+newest picture due by then. Slot decoders do about
 0.2–0.8 s of work at each slot's end: call them from a thread of their own. Picture decoders give
 `dec::PictureLine`s through `takeLines()` (a new picture number = a new picture).
 

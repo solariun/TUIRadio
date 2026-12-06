@@ -63,6 +63,7 @@ AUDIO_SRCS    := $(wildcard src/audio/*.cpp)
 SDRC_SRCS     := $(wildcard src/sdrconnect/*.cpp)
 CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
 ICOM_SRCS     := $(wildcard src/icom/*.cpp)
+DTV_SRCS      := $(wildcard src/dtv/*.cpp)
 APP_SRCS      := $(wildcard src/app/*.cpp)
 GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 # SpeedX (MIT, the submodule external/SpeedX): its physical layer, the link's
@@ -89,9 +90,10 @@ LIB_AUDIO    := build/lib/libtuiradio-audio.a
 LIB_SDRC     := build/lib/libtuiradio-sdrconnect.a
 LIB_CODECS   := build/lib/libtuiradio-codecs.a
 LIB_ICOM     := build/lib/libtuiradio-icom.a
+LIB_DTV      := build/lib/libtuiradio-dtv.a
 LIB_GFX      := build/lib/libgraphicx.a
 LIB_SPEEDX   := build/lib/libspeedx.a
-LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC) $(LIB_ICOM)
+LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC) $(LIB_ICOM)
 
 TESTS    := $(patsubst tests/%.cpp,bin/%,$(wildcard tests/test_*.cpp))
 EXAMPLES := $(patsubst examples/%.cpp,bin/example-%,$(wildcard examples/*.cpp))
@@ -111,6 +113,7 @@ $(LIB_AUDIO): $(call obj,$(AUDIO_SRCS))
 $(LIB_SDRC): $(call obj,$(SDRC_SRCS))
 $(LIB_CODECS): $(call obj,$(CODECS_SRCS))
 $(LIB_ICOM): $(call obj,$(ICOM_SRCS))
+$(LIB_DTV): $(call obj,$(DTV_SRCS))
 $(LIB_GFX): $(call obj,$(GFX_SRCS))
 $(LIB_SPEEDX): $(call obj,$(SPEEDX_SRCS))
 build/lib/%.a:
@@ -120,7 +123,7 @@ build/lib/%.a:
 
 # Link order: users before what they use (decoders need dsp's FFT and the
 # codecs: DAB+ and DRM AAC, DAB MP2).
-bin/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -128,7 +131,7 @@ examples: $(EXAMPLES)
 
 bin/example-%: build/examples/%.o $(LIBS)
 	@mkdir -p bin
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(LIB_ICOM) $(SYSLIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(LIB_ICOM) $(SYSLIBS) -o $@
 
 tools: bin/rtl-probe bin/hackrf-probe bin/mapgen
 
@@ -138,13 +141,13 @@ bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 
 # The interface test runs the whole program's screen offscreen (Graphicx
 # TestScreen): it links the app (without main.o) and every library.
-bin/test_ui_layout: build/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_ui_layout: build/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The security test feeds hostile files, peers and text to the app's own
 # code (Store, Source, SafeText, Options): it links the app too.
-bin/test_security_app: build/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_security_app: build/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -173,16 +176,16 @@ bin/mapgen: tools/mapgen.cpp
 	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
 
 # The file readers (JSON, band plans, bookmarks): app code, no screen.
-bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_files: build/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The network server (rtl_tcp, discovery) against TUIRadio's own rtl_tcp client.
-bin/test_icom: build/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_icom: build/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_server: build/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_server: build/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -191,7 +194,7 @@ bin/hackrf-probe: build/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The README's pictures: the real interface offscreen on the demo band.
-bin/screenshots: build/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/screenshots: build/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -201,7 +204,7 @@ screenshots: bin/screenshots
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.
-bin/test_reconnect: build/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_reconnect: build/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -215,7 +218,7 @@ bin/test_hackrf: build/tests/test_hackrf.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM)
+bin/test_%: build/tests/test_%.o $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -241,7 +244,7 @@ build/%.o: %.cpp
 install: $(LIBS)
 	mkdir -p $(PREFIX)/lib $(PREFIX)/include/tuiradio
 	cp $(LIBS) $(PREFIX)/lib/
-	for d in usb rtlsdr hackrf dsp decoders decoders/vara codecs audio sdrconnect icom; do \
+	for d in usb rtlsdr hackrf dsp decoders decoders/vara codecs audio sdrconnect icom dtv; do \
 	  mkdir -p $(PREFIX)/include/tuiradio/$$d; cp src/$$d/*.h $(PREFIX)/include/tuiradio/$$d/; done
 	mkdir -p $(PREFIX)/share/tuiradio/vara
 	cp data/vara/*.flac $(PREFIX)/share/tuiradio/vara/

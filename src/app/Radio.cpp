@@ -43,6 +43,7 @@
 #include "../decoders/Ais.h"
 #include "../decoders/Ax25.h"
 #include "../decoders/Dstar.h"
+#include "../decoders/IsdbtTv.h"
 #include "../decoders/Lora.h"
 #include "../decoders/Callsign.h"
 #include "../decoders/Ft8.h"
@@ -157,6 +158,7 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       adsbLat_(0),
       adsbLon_(0),
       adsbCopiedAt_(0),
+      tvCopiedAt_(0),
       decoderAudio_(false),
       decFifoOwner_(0),
       decPlaying_(false),
@@ -706,10 +708,13 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderKind_ = kind;
     decoderSetup_ = setup;
     decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb ||
-                 kind == dec::Kind::SpeedX || kind == dec::Kind::Lora || kind == dec::Kind::Meshtastic || kind == dec::Kind::Dstar;
+                 kind == dec::Kind::SpeedX || kind == dec::Kind::Lora || kind == dec::Kind::Meshtastic || kind == dec::Kind::Dstar ||
+                 kind == dec::Kind::Isdbt;
     decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
-    decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm);
+    video_.reset();
+    tv_.reset();
+    decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Isdbt);
     decoderActive_ = on;
     services_.clear();
     flushAudio_ = true;
@@ -833,6 +838,16 @@ void Radio::setDecoderSetup(std::function<void(dec::Decoder&)> setup) {
 std::shared_ptr<const dec::vara::VaraView> Radio::varaView() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return decoderOn_ && decoderKind_ == dec::Kind::Vara ? varaView_ : std::shared_ptr<const dec::vara::VaraView>();
+}
+
+std::shared_ptr<const dec::Decoder::VideoFrame> Radio::videoFrame() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Isdbt ? video_ : std::shared_ptr<const dec::Decoder::VideoFrame>();
+}
+
+std::shared_ptr<const dec::TvInfo> Radio::tvInfo() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Isdbt ? tv_ : std::shared_ptr<const dec::TvInfo>();
 }
 
 bool Radio::varaConfirmed() const {
@@ -1422,6 +1437,24 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
                 }
                 if (decFifo_.empty() && queued < 0.02) decPlaying_ = false;  // ran dry: buffer again
             }
+        }
+        // Digital TV: the picture due once the sound just queued is heard.
+        if (decoder_->hasVideo()) {
+            const double outRate = audio_->rate() > 0 ? audio_->rate() : 48000.0;
+            const double delay = decFifo_.size() / 2 / outRate + audio_->queuedSeconds();
+            std::shared_ptr<dec::Decoder::VideoFrame> frame(new dec::Decoder::VideoFrame());
+            const bool fresh = decoder_->takeVideoFrame(*frame, delay);
+            std::shared_ptr<const dec::TvInfo> info;
+            if (dec::IsdbtDecoder* tv = dynamic_cast<dec::IsdbtDecoder*>(decoder_.get())) {
+                const double now = steadySeconds();
+                if (now - tvCopiedAt_ >= 0.5 || now < tvCopiedAt_) {
+                    tvCopiedAt_ = now;
+                    info.reset(new dec::TvInfo(tv->tv()));
+                }
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (fresh) video_ = frame;
+            if (info) tv_ = info;
         }
         std::vector<dec::Decoder::EncodedImage> images;
         decoder_->takeImages(images);

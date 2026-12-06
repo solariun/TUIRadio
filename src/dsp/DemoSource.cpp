@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <utility>
 
 namespace dsp {
 
@@ -549,6 +550,12 @@ struct DemoSource::Impl {
         Extra() : hz(0), audioRate(0), levelDb(0), mode(Mode::USB), wallStart(0), loop(0), wideband(false) {}
     };
     std::vector<Extra> extras;  // added with addAudioStation(); placed by build()
+    std::vector<std::pair<double, double> > clearBands;  // keepClear(): no generic stations there
+    bool cleared(double f) const {
+        for (std::size_t k = 0; k < clearBands.size(); ++k)
+            if (f >= clearBands[k].first && f <= clearBands[k].second) return true;
+        return false;
+    }
 
     Impl(double rate, double c) : fs(rate > 0 ? rate : 2048000), center(c), noiseRng(0x5DEECE66DULL) {
         // -42 dBFS of noise in total: a realistic floor, and enough (0.7 LSB
@@ -590,7 +597,7 @@ struct DemoSource::Impl {
             for (long m = m0; m <= m1; ++m) {
                 for (int j = 0; j < 2; ++j) {
                     const double f = m * 1e6 + (j ? 0.7e6 : 0.3e6);
-                    if (std::fabs(f - center) > half) continue;
+                    if (std::fabs(f - center) > half || cleared(f)) continue;
                     const int idx = static_cast<int>((2 * m + j) % 6);
                     const std::uint64_t seed = 1000 + static_cast<std::uint64_t>(m) * 7 + j;
                     Audio *l, *r;
@@ -623,7 +630,7 @@ struct DemoSource::Impl {
             for (long m = m0; m <= m1; ++m) {
                 for (int j = 0; j < 6; ++j) {
                     const double f = m * 2e6 + kPos[j];
-                    if (f <= 0 || std::fabs(f - center) > half) continue;
+                    if (f <= 0 || std::fabs(f - center) > half || cleared(f)) continue;
                     const double off = f - center;
                     const float amp = dbToLin(kLevel[j]);
                     const std::uint64_t seed = 5000 + static_cast<std::uint64_t>(m) * 13 + j;
@@ -753,6 +760,11 @@ void DemoSource::addAudioStation(double hz, const std::vector<float>& audio, dou
     x.wallStart = wallClockStart;
     x.loop = 0;
     impl_->extras.push_back(x);
+    impl_->build();
+}
+
+void DemoSource::keepClear(double loHz, double hiHz) {
+    impl_->clearBands.push_back(std::make_pair(loHz, hiHz));
     impl_->build();
 }
 

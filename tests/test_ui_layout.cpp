@@ -17,6 +17,8 @@
 //      toolbar menu or is a toolbar button;
 //    - menus by mouse: Tune > Up 1 MHz retunes, Radio > Mute mutes;
 //    - the decoder panel: RTTY text, the Hell strip, the DAB station list;
+//    - ISDB-T: the demo's one-seg station: its test card, service, programme
+//      and signal on the TV screen, P back and forth;
 //    - dialogs: the frequency prompt by a click on the frequency, a wrong
 //      frequency refused, a right one tuned;
 //    - the help screen lists the keys from the action table.
@@ -890,6 +892,54 @@ int main() {
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("on the map"), "decoder off: the radio's view again");
+        }
+
+        // ---- ISDB-T: the demo's one-seg station on channel 14, its test card on the TV screen
+        {
+            radio.tune(473.5e6);  // off the channel: starting the decoder tunes to it
+            ui.app().trigger("decoder.ISDBT");
+            run(ui, screen, 0.5);
+            app::Snapshot sn;
+            radio.snapshot(sn);
+            check(sn.decoderOn && sn.decoderKind == dec::Kind::Isdbt && std::fabs(radio.settings().frequency - (473e6 + 1e6 / 7)) < 1,
+                  "ISDB-T: the decoder on, tuned to channel 14 (473.143 MHz)", std::to_string(radio.settings().frequency));
+            // The card's yellow and magenta bars on screen (cells coloured like
+            // them, in either colour of the cell): the fewer of the two.
+            auto pictureCells = [&]() {
+                int yellow = 0, magenta = 0;
+                for (int y = 0; y < screen.rows(); ++y)
+                    for (int x = 0; x < screen.columns(); ++x) {
+                        const gfx::ui::Cell& c = screen.at(x, y);
+                        const gfx::Rgb cs[2] = {c.fg, c.bg};
+                        bool ye = false, ma = false;
+                        for (int k = 0; k < 2; ++k) {
+                            ye = ye || (cs[k].r > 140 && cs[k].g > 140 && cs[k].b < 70);
+                            ma = ma || (cs[k].r > 140 && cs[k].b > 140 && cs[k].g < 70);
+                        }
+                        yellow += ye;
+                        magenta += ma;
+                    }
+                return std::min(yellow, magenta);
+            };
+            bool shown = false;
+            for (int i = 0; i < 30 && !shown; ++i) {
+                run(ui, screen, 1);
+                shown = screen.contains("TUIRadio TV") && screen.contains("Test card") && pictureCells() > 100;
+            }
+            check(shown, "ISDB-T: the test card on the TV screen, with the service and the programme",
+                  std::to_string(pictureCells()) + " bar cells; " + screen.text());
+            check(screen.contains("TV 14") && screen.contains("TUIRadio Demo") && screen.contains("16QAM 2/3") && screen.contains("MER"),
+                  "ISDB-T: the channel and network in the title, the modulation and MER in the signal table");
+            check(screen.contains("constellation") && screen.contains("Station clock"), "ISDB-T: the constellation, the station's clock");
+            screen.key('P');
+            run(ui, screen, 0.5);
+            check(pictureCells() < 20 && screen.contains("TUIRadio TV"), "P: back to the radio's view, the service in the decoder panel");
+            screen.key('P');
+            run(ui, screen, 0.5);
+            check(pictureCells() > 100, "P again: the TV picture");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(pictureCells() < 20, "decoder off: the radio's view again");
         }
 
         // ---- SpeedX: the demo's conversation on 14.110 MHz, its datagrams in the panel

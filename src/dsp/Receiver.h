@@ -252,6 +252,11 @@ public:
     void addWidebandBurstStation(double hz, const std::vector<Burst>& bursts, double burstRate, double loopSeconds, double levelDb,
                                  const std::string& name);
 
+    // No generic station (the AM / SSB / CW / NFM grid, the FM band's
+    // stations) between loHz and hiHz: room for a wide signal the program
+    // adds itself (the demo TV channel's 6 MHz).
+    void keepClear(double loHz, double hiHz);
+
     // Next `n` samples (with noise), as unsigned 8-bit IQ like a stick, so
     // the whole chain is exercised.
     void generate(std::size_t n, std::vector<std::uint8_t>& bytes);

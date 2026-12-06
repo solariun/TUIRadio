@@ -55,6 +55,7 @@ again, offscreen, with no hardware).
 | **D-STAR** | digital voice (`--decoder dstar`), GMSK 4800 bps from the IQ, the dial on the channel: the header (MY / UR / RPT1 / RPT2, Viterbi-corrected, CRC), the 20-character message, GPS and **D-PRS** positions, the end of each over, a last-heard list; joins mid-over from the slow data. (The voice is AMBE, a closed codec: not played.) |
 | **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band; beside the decoded FT8 / FT4 text a **zoomable world map** (wheel or + / −, drag to pan, Home: your locator) marks every station heard in the last 30 minutes with a locator (given, or remembered from an earlier message), coloured by signal, with a great-circle line from you to the latest slot's stations; a click on one says its locator, SNR, distance and bearing. Every decoded line ends with **what the message means** in plain words (→ G4OGR calls distant stations only (CQ DX), from IO91 · K1OGS to G4OGR: roger (R), you are -8 dB · …: CQ, QRZ, CQ DX / POTA / SOTA / TEST / continents, replies, reports, R, RRR, RR73, 73; *Decoder > Explain messages* turns it off). **P** opens the **FT8 / FT4 dashboard** in place of the spectrum and waterfall (the decoder panel and its map keep their size): every station heard, **most heard first** (or farthest, nearest, best signal, latest), filtered by **distance** (under 500 km … over 10 000 km, DX over 3000 km), top 10 / 25 / 50 / 100, mode, band and the last 15 min … 6 h (all saved); columns call, country, locator, km, bearing, times heard, best and last SNR, bands, mode, last heard (UTC), a header click sorts; beside it the totals, the most heard and the farthest, and charts of the stations by distance and by direction; a row picked is highlighted on the map; the list scrolls (wheel, keys, or the scroll bar on its right) |
 | **DAB / DAB+** | digital radio in Band III, at any sample rate from 1.8 to 20 MS/s (an RTL-SDR's 2.048 or 2.4, a HackRF's 2 to 20; checked live at 2, 8, 10 and 20 MS/s): the ensemble, its stations (choose with **j / k** or a click), the sound (DAB+ HE-AAC and classic DAB MP2), the now-playing text, slideshow pictures and station logos; ← / → step the channels (5A … 13F) |
+| **ISDB-T TV** | Brazil's digital television (ISDB-Tb; also Japan and most of Latin America), the **one-seg** programme from a 6 MHz channel's central segment, at 2.03 MS/s (an RTL-SDR or a HackRF; `--decoder isdbt`): the **TV picture** (H.264, 320x240, own decoder, bit-exact) drawn on the screen and its **sound** (AAC / HE-AAC v2), the services (**j / k**), the station and network names, now / next from the programme guide, the station's clock, and the signal: mode, guard, modulation, code rate, MER, bit errors, Reed-Solomon corrections, a constellation; **← / →** step the channels (TV 7–51), **n** scans them all, **P** swaps the TV screen and the usual one. See [docs/ISDB-T.md](docs/ISDB-T.md) |
 | **VARA HF** | the Winlink modem's frames read by ear, with no VARA software (a C++11 port of vara-by-ear): every level of the 500, 2300 and 2750 Hz modes (tone-shift, PSK, OFDM), the generator seeds learned from the air, beacons (callsign, grid square, services), CQ callsign frames, control frames named, Morse IDs and the tuning tone, compressed text expanded, connected transmissions and the files sent in them saved; a panel with a timeline, the frames' tones and constellations and a spectrogram; `--vara-decode FILE` decodes a recording. The protocol is written up in [docs/VARA-HF.md](docs/VARA-HF.md) |
 | **DRM** | Digital Radio Mondiale on shortwave and medium wave: every mode and bandwidth, the station's name, language and programme, AAC sound, text messages, slideshow pictures, Journaline (xHE-AAC stations are named but not yet played) |
 | **AUTO** | **A** (or *AUTO*) listens about 2 s near the dial and says what the signal is (CW, RTTY, NAVTEX, DSC, PSK31, Hell, fax, SSTV, FT8, WWV, WSPR, DRM, VARA HF, AM, SSB voice to within a few Hz, NFM; DAB, airband, AIS, APRS, ACARS by frequency), then tunes, sets the mode and starts the decoder |
@@ -94,7 +95,8 @@ Try them with no hardware: `bin/tuiradio --demo -f 7.355M --decoder rtty` (also
 station), 11.7M DRM ("TUIRadio" with sound, text, a picture and Journaline) and
 11.75M DRM xHE ("TUIRadio X"), 7.105M VARA HF (a real recording of three stations'
 beacons), 1090M ADS-B (six aircraft around Schiphol on the flight map, one squawking
-7700)). Or tune anywhere and press **A**.
+7700), 473.143M ISDB-T (TV channel 14: "TUIRadio TV", a test card with a clock, its
+programme guide and the station's clock)). Or tune anywhere and press **A**.
 
 Decoders run on a thread of their own, so a heavy decode (an FT8 or WSPR slot,
 up to about a second of work) never interrupts the sound or the display.
@@ -373,7 +375,7 @@ with its key.
 
 | Key | Does | Mouse |
 |-----|------|-------|
-| ← / → | tune one step (Shift: ten); with DAB, the next / previous channel | *Freq* ◀ ▶; *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
+| ← / → | tune one step (Shift: ten); with DAB or ISDB-T, the next / previous channel | *Freq* ◀ ▶; *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
 | ↑ / ↓ | larger / smaller step | *Step* ◀ ▶; *Tune ▾* |
 | PgUp / PgDn | ±1 MHz | *Tune ▾* |
 | Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) | click the frequency; *Tune ▾* |
@@ -390,17 +392,17 @@ with its key.
 | v | the audio panel (the sound's spectrum, waveform and L/R levels) | *View ▾* |
 | R | record the sound to `tuiradio-DATE-TIME.wav` | *Record* |
 | d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
-| P | ADS-B: the flight map / the usual screen | *Decoder ▾ > ADS-B flight map*; on the map: wheel, drag, click; arrows, + / -, Home |
+| P | ADS-B: the flight map / the usual screen; ISDB-T: the TV screen / the usual screen | *Decoder ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
 | M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
 | l | label this frequency on the spectrum (empty text removes it) | *Label* |
 | L | log what you hear (with your notes) | *Log* |
-| n / N | scan this band / the memories (Esc or any tuning key stops) | *Scan*; *Memory ▾* |
+| n / N | scan this band / the memories (Esc or any tuning key stops); with ISDB-T, n scans the TV channels | *Scan*; *Memory ▾* |
 | K | calibrate on a station of known frequency | *Calibrate* |
 | T | set the clock from the time decoder's last full time code | *Set clock* |
 | A | AUTO: find out what the signal near the dial is, and set everything for it | *AUTO* |
 | F | the clean-up filters | *Filters ▾* |
 | O, Del | watch this signal (Signal Monitor) / stop watching the selected one (Monitor tab) | *Monitor ▾* |
-| j / k | DAB, DRM: next / previous station | click the station; *Tune ▾* |
+| j / k | DAB, DRM, ISDB-T: next / previous station | click the station; *Tune ▾* |
 | F1, h, ? | help | *Help*; *View ▾* |
 | q | quit | *Quit* |
 
@@ -480,7 +482,7 @@ second and only changed cells are sent (about 0.5 MB/s at 160x46 in truecolor).
 
 ## Reusable libraries
 
-The program is nine static libraries (and SpeedX's, from its submodule) plus its interface; each library works on its
+The program is ten static libraries (and SpeedX's, from its submodule) plus its interface; each library works on its
 own (no dependency on the program, the terminal or each other, except that the
 decoders use the DSP library's FFT and the codecs, and both drivers use the USB layer). `make libs` builds them, `make install
 PREFIX=…` installs them with their headers, and each directory has a README:
@@ -492,6 +494,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
 | [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-dtv`](src/dtv/README.md) | digital TV: an ISDB-T one-seg receiver (OFDM, TMCC, de-interleavers, Viterbi, Reed-Solomon), its modulator for tests, MPEG transport stream and PSI/SI tables, an H.264 Baseline decoder, LATM / ADTS audio framing |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
 | [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
 | [`libtuiradio-sdrconnect`](src/sdrconnect/README.md) | an SDRconnect client (WebSocket, own code) for SDRplay receivers |
@@ -578,7 +581,10 @@ which follow librtlsdr (GPL-2.0-or-later). The AAC decoder ports
 port of [vara-by-ear](https://github.com/whatthebaud/vara-by-ear) by whatthebaud (MIT), whose
 recordings are also used (`data/vara/lessons.flac`, `data/vara/sample.flac`); their notices are in
 `licenses/`. The ADS-B decoder follows "The 1090 MHz Riddle" by Junzi Sun (its worked
-examples are the tests' vectors). The ICOM network remote follows the packet layouts worked out by [wfview](https://wfview.org)
+examples are the tests' vectors). The ISDB-T receiver's carrier tables were extracted by a script
+from [gr-isdbt](https://github.com/git-artes/gr-isdbt) (GPL-3.0-or-later, the ARTES group,
+Universidad de la República), the H.264 CAVLC tables converted from
+[h264bsd](https://github.com/oneam/h264bsd) (BSD); no code of either is used. The ICOM network remote follows the packet layouts worked out by [wfview](https://wfview.org)
 (GPL-3.0) and [kappanhang](https://github.com/nonoo/kappanhang) (MIT), written again here. The world map is made with [Natural Earth](https://www.naturalearthdata.com)
 (public domain). The SpeedX decoder links [SpeedX](https://github.com/solariun/SpeedX) by Gustavo
 Campos (MIT, `external/SpeedX`). Graphicx is MIT.

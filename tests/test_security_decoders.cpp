@@ -31,7 +31,13 @@
 //      converted NaN to an integer and stayed broken; also from a NaN
 //      offset), the signal monitor
 //      fed NaN IQ / a NaN rate, DRM at 1 S/s (a hang), NaN / infinite
-//      rates into NAVTEX, DSC, RTTY, CW and the audio analyser.
+//      rates into NAVTEX, DSC, RTTY, CW and the audio analyser;
+//    - digital TV: crafted H.264 parameter sets (the largest picture,
+//      cropping past the picture, every refused feature), LATM headers
+//      (huge LatmGetValue lengths, 64 sub-frames of 255-byte runs, endless
+//      other-data escapes), and deterministic mutations (bit flips, cuts,
+//      repeats) of the test card's H.264, a whole SI multiplex and LOAS;
+//      the ISDB-T decoder fed NaN / infinite IQ and impossible rates.
 //  Prints PASS/FAIL per check; returns nonzero on failure.
 //
 //  How it fits in
@@ -55,6 +61,11 @@
 #include "decoders/DrmInternal.h"
 #include "decoders/Vdl2.h"
 #include "decoders/Drm.h"
+#include "decoders/IsdbtTv.h"
+#include "dtv/H264.h"
+#include "dtv/IsdbtDemo.h"
+#include "dtv/Latm.h"
+#include "dtv/Ts.h"
 #include "dsp/AudioAnalyzer.h"
 #include "dsp/Receiver.h"
 #include "dsp/SignalMonitor.h"
@@ -809,6 +820,292 @@ void testRates() {
     check(true, "NAVTEX, DSC, RTTY, CW and the audio analyser refuse NaN and infinite rates");
 }
 
+
+// ---------------------------------------------------------------------------
+// Digital TV.
+struct Lcg {  // a fixed sequence (deterministic)
+    unsigned long long x;
+    explicit Lcg(unsigned long long s) : x(s) {}
+    unsigned next() {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<unsigned>(x >> 33);
+    }
+};
+
+Bytes mutate(const Bytes& in, Lcg& r) {
+    Bytes b(in);
+    const int kind = static_cast<int>(r.next() % 4);
+    const int n = 1 + static_cast<int>(r.next() % 12);
+    for (int k = 0; k < n && !b.empty(); ++k) {
+        const std::size_t at = r.next() % b.size();
+        if (kind == 0) b[at] ^= static_cast<unsigned char>(1u << (r.next() % 8));
+        else if (kind == 1) b[at] = static_cast<unsigned char>(r.next());
+        else if (kind == 2) b.erase(b.begin() + static_cast<long>(at), b.begin() + static_cast<long>(std::min(b.size(), at + 1 + r.next() % 64)));
+        else b.insert(b.begin() + static_cast<long>(at), b.begin() + static_cast<long>(r.next() % b.size()), b.begin() + static_cast<long>(r.next() % b.size() / 2));
+    }
+    return b;
+}
+
+// RBSP bits for crafted NAL units.
+struct Bw {
+    Bytes b;
+    int used = 8;
+    void bit(unsigned v) {
+        if (used == 8) {
+            b.push_back(0);
+            used = 0;
+        }
+        if (v) b.back() |= static_cast<unsigned char>(0x80u >> used);
+        ++used;
+    }
+    void u(unsigned v, int k) {
+        for (int i = k - 1; i >= 0; --i) bit((v >> i) & 1u);
+    }
+    void ue(unsigned v) {
+        const unsigned long long x = static_cast<unsigned long long>(v) + 1;
+        int len = 0;
+        while ((x >> len) > 1) ++len;
+        for (int i = 0; i < len; ++i) bit(0);
+        for (int i = len; i >= 0; --i) bit(static_cast<unsigned>((x >> i) & 1u));
+    }
+    Bytes nal(unsigned char header) {
+        bit(1);
+        while (used != 8) bit(0);
+        Bytes out;
+        out.push_back(0), out.push_back(0), out.push_back(0), out.push_back(1), out.push_back(header);
+        int z = 0;
+        for (std::size_t i = 0; i < b.size(); ++i) {
+            if (z >= 2 && b[i] <= 3) {
+                out.push_back(3);
+                z = 0;
+            }
+            out.push_back(b[i]);
+            z = b[i] ? 0 : z + 1;
+        }
+        return out;
+    }
+};
+
+Bytes sps(unsigned mbW, unsigned mbH, unsigned crop, unsigned profile = 66) {
+    Bw w;
+    w.u(profile, 8);
+    w.u(0, 8);
+    w.u(30, 8);
+    w.ue(0);
+    if (profile == 100) {
+        w.ue(1), w.ue(0), w.ue(0), w.bit(0), w.bit(1);  // scaling matrices present
+    }
+    w.ue(0);
+    w.ue(2);
+    w.ue(16);
+    w.bit(0);
+    w.ue(mbW - 1);
+    w.ue(mbH - 1);
+    w.bit(1);
+    w.bit(1);
+    w.bit(crop ? 1 : 0);
+    if (crop) w.ue(crop), w.ue(crop), w.ue(crop), w.ue(crop);
+    w.bit(0);
+    return w.nal(0x67);
+}
+
+std::size_t drain(dtv::h264::Decoder& d, int& maxW, int& maxH) {
+    std::size_t n = 0;
+    dtv::h264::Picture p;
+    while (d.takePicture(p)) {
+        ++n;
+        maxW = std::max(maxW, p.width);
+        maxH = std::max(maxH, p.height);
+        if (p.y.size() != static_cast<std::size_t>(p.width * p.height)) maxW = 1 << 30;
+    }
+    return n;
+}
+
+void testDtv() {
+    // H.264: the largest picture (256 x 256 macroblocks) with a damaged slice;
+    // cropping past the picture; an absurd size is refused.
+    {
+        dtv::h264::Decoder d;
+        Bytes s = sps(256, 256, 0);
+        Bw pps;
+        pps.ue(0), pps.ue(0), pps.bit(0), pps.bit(0), pps.ue(0), pps.ue(31), pps.ue(0), pps.bit(0), pps.u(0, 2);
+        pps.ue(0), pps.ue(0), pps.ue(0), pps.bit(1), pps.bit(0), pps.bit(0);
+        Bytes p = pps.nal(0x68);
+        Bw sl;
+        sl.ue(65535), sl.ue(0), sl.ue(0), sl.u(0, 4);  // a P slice in the last macroblock, no references
+        for (int i = 0; i < 64; ++i) sl.u(0xa5, 8);
+        Bytes slice = sl.nal(0x41);
+        Bytes all(s);
+        all.insert(all.end(), p.begin(), p.end());
+        all.insert(all.end(), slice.begin(), slice.end());
+        Bw idr;
+        idr.ue(0), idr.ue(7), idr.ue(0), idr.u(0, 4), idr.ue(0), idr.bit(0), idr.bit(0), idr.ue(0), idr.ue(1);
+        for (int i = 0; i < 40; ++i) idr.u(0x3c, 8);  // garbage macroblocks
+        Bytes ib = idr.nal(0x65);
+        all.insert(all.end(), ib.begin(), ib.end());
+        d.decode(&all[0], all.size());
+        d.flush();
+        int w = 0, h = 0;
+        drain(d, w, h);
+        check(w <= 4096 && h <= 4096, "H.264: a 4096x4096 picture with a damaged slice and a P slice without references");
+        dtv::h264::Decoder c;
+        Bytes big = sps(300, 300, 0), cropped = sps(20, 15, 200), high = sps(20, 15, 0, 100);
+        for (const Bytes* b : {&big, &cropped, &high}) c.decode(&(*b)[0], b->size());
+        c.decode(&p[0], p.size());
+        c.decode(&ib[0], ib.size());
+        c.flush();
+        w = h = 0;
+        drain(c, w, h);
+        check(w <= 320 && h <= 240, "H.264: 300x300 macroblocks refused, cropping past the picture ignored, scaling matrices refused",
+              std::string(c.lastRefusal()));
+    }
+    // H.264: mutations of the test card's stream.
+    {
+        dtv::TestCardEncoder card;
+        Bytes es;
+        for (int n = 0; n < 12; ++n) card.picture(n, 43200 + n, es);
+        Lcg r(1);
+        std::size_t pictures = 0;
+        int w = 0, h = 0;
+        for (int round = 0; round < 300; ++round) {
+            const Bytes b = mutate(es, r);
+            dtv::h264::Decoder d;
+            for (std::size_t at = 0; at < b.size(); at += 4093) {
+                d.decode(&b[at], std::min<std::size_t>(4093, b.size() - at), static_cast<long long>(at));
+                pictures += drain(d, w, h);
+            }
+            d.flush();
+            pictures += drain(d, w, h);
+        }
+        check(pictures > 300 * 6 && w <= 4096 && h <= 4096, "H.264: 300 mutated test card streams (" + std::to_string(pictures) + " pictures)");
+    }
+    // TS: a whole SI multiplex and PES, mutated.
+    {
+        dtv::TsMux mux;
+        Bytes ts;
+        std::vector<std::pair<std::uint16_t, std::uint16_t> > progs;
+        progs.push_back(std::make_pair(std::uint16_t(0), std::uint16_t(0x10)));
+        progs.push_back(std::make_pair(std::uint16_t(1), std::uint16_t(0x1fc8)));
+        mux.putSection(0, dtv::TsMux::pat(1, progs), ts);
+        std::vector<dtv::EsInfo> es(2);
+        es[0].pid = 0x81, es[0].type = dtv::StreamH264;
+        es[1].pid = 0x83, es[1].type = dtv::StreamAacLatm, es[1].language = "por";
+        mux.putSection(0x1fc8, dtv::TsMux::pmt(1, 0x81, es), ts);
+        std::vector<dtv::TsMux::SdtEntry> sv(1);
+        sv[0].id = 1, sv[0].type = 0xc0, sv[0].provider = "P", sv[0].name = "Nome \xC3\xA7";
+        mux.putSection(0x11, dtv::TsMux::sdt(1, 1, sv), ts);
+        mux.putSection(0x10, dtv::TsMux::nit(1, "Rede"), ts);
+        dtv::Event e;
+        e.valid = true, e.start = 1796558400, e.duration = 60, e.name = std::string(300, 'x'), e.text = "t";
+        mux.putSection(0x27, dtv::TsMux::eitPf(1, 1, 1, 0, e), ts);
+        mux.putSection(0x14, dtv::TsMux::tot(1796558400, -180), ts);
+        Bytes pes(5000, 0x5a);
+        mux.putPes(0x81, 0xe0, &pes[0], pes.size(), 1000, 1000, 1000, ts);
+        mux.putPes(0x83, 0xc0, &pes[0], 300, 1000, -1, -1, ts);
+        Lcg r(2);
+        std::size_t delivered = 0;
+        for (int round = 0; round < 400; ++round) {
+            const Bytes b = mutate(ts, r);
+            dtv::TsDemux d;
+            d.setPesHandler([&](const dtv::Pes& p) { delivered += p.size; });
+            d.subscribe(0x81);
+            d.subscribe(0x83);
+            d.feed(&b[0], b.size());
+            for (std::map<std::uint16_t, dtv::Service>::const_iterator it = d.services().begin(); it != d.services().end(); ++it)
+                if (it->second.name.size() > 4096 || it->second.present.name.size() > 4096) delivered = 0;
+        }
+        check(delivered > 0, "TS: 400 mutated multiplexes (PAT, PMT, SDT, NIT, EIT, TOT, PES)");
+    }
+    // LATM: crafted headers, then mutations.
+    {
+        auto loas = [](const Bytes& element) {
+            Bytes f;
+            f.push_back(0x56);
+            f.push_back(static_cast<unsigned char>(0xe0 | (element.size() >> 8)));
+            f.push_back(static_cast<unsigned char>(element.size()));
+            f.insert(f.end(), element.begin(), element.end());
+            return f;
+        };
+        auto smc = [](Bw& w, int version, unsigned subFrames, bool otherData) {
+            w.bit(0);  // useSameStreamMux = 0
+            w.bit(version ? 1 : 0);
+            if (version) {
+                w.bit(0);
+                w.u(3, 2), w.u(0xffffffffu, 32);  // taraBufferFullness: 4 bytes
+            }
+            w.bit(1);
+            w.u(subFrames, 6);
+            w.u(0, 4), w.u(0, 3);
+            if (version) w.u(3, 2), w.u(0xffffffffu, 32);  // ascLen: 4 GB
+            w.u(2, 5), w.u(3, 4), w.u(2, 4), w.bit(0), w.bit(0), w.bit(0);  // AAC-LC 48 kHz stereo
+            w.u(0, 3), w.u(0xff, 8);
+            w.bit(otherData ? 1 : 0);
+            if (otherData)
+                for (int i = 0; i < 40; ++i) w.bit(1), w.u(0xff, 8);  // escapes that never end
+            w.bit(0);
+        };
+        dtv::LatmParser p;
+        Bytes au;
+        std::size_t units = 0;
+        for (int v = 0; v < 2; ++v) {
+            Bw w;
+            smc(w, v, 63, v == 0);
+            for (int k = 0; k < 64; ++k)
+                for (int i = 0; i < 40; ++i) w.u(0xff, 8);  // lengths that run past the element
+            w.bit(0);
+            const Bytes f = loas(w.b);
+            for (int k = 0; k < 3; ++k) p.feed(&f[0], f.size());
+            while (p.takeUnit(au)) ++units;
+        }
+        check(units == 0, "LATM: 4 GB lengths, 64 sub-frames past the end, endless escapes: nothing taken");
+        Bw ok;
+        smc(ok, 0, 0, false);
+        ok.u(20, 8);
+        for (int i = 0; i < 20; ++i) ok.u(0x21, 8);
+        const Bytes good = loas(ok.b);
+        Bytes stream;
+        for (int k = 0; k < 40; ++k) stream.insert(stream.end(), good.begin(), good.end());
+        Lcg r(3);
+        std::size_t total = 0;
+        codec::AacDecoder aac;
+        std::vector<float> pcm;
+        for (int round = 0; round < 300; ++round) {
+            const Bytes b = mutate(stream, r);
+            dtv::LatmParser q;
+            q.feed(&b[0], b.size());
+            while (q.takeUnit(au)) {
+                ++total;
+                if (au.size() > 8192) total = 0;
+                if (!q.config().empty()) {
+                    aac.init(q.config());
+                    aac.decode(au, pcm);
+                }
+            }
+        }
+        check(total > 300 * 20, "LATM: 300 mutated LOAS streams, units decoded by AAC (" + std::to_string(total) + " units)");
+    }
+    // The ISDB-T decoder: NaN / infinite IQ, impossible rates.
+    {
+        dec::IsdbtDecoder d;
+        std::vector<std::complex<float> > iq(50000);
+        Lcg r(4);
+        for (std::size_t i = 0; i < iq.size(); ++i) {
+            const unsigned k = r.next() % 50;
+            const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+            iq[i] = k == 0 ? std::complex<float>(nan, 0) : k == 1 ? std::complex<float>(inf, -inf)
+                                                                   : std::complex<float>((r.next() % 200) / 100.f - 1, (r.next() % 200) / 100.f - 1);
+        }
+        const double rates[] = {std::numeric_limits<double>::quiet_NaN(), 0, -2e6, 1e6, 2031746, 1e12, std::numeric_limits<double>::infinity()};
+        for (double rate : rates) d.processIq(&iq[0], iq.size(), rate, 473e6, 473e6 + 1e6 / 7);
+        d.processIq(&iq[0], iq.size(), 2031746, std::numeric_limits<double>::quiet_NaN(), 473e6);
+        dec::Decoder::VideoFrame f;
+        std::vector<float> a;
+        d.takeAudio(a);
+        const bool none = !d.takeVideoFrame(f, std::numeric_limits<double>::quiet_NaN()) && a.empty();
+        check(none && !d.status().locked, "ISDB-T: NaN / infinite IQ and NaN, 0, negative, 1 THz and infinite rates");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -820,6 +1117,7 @@ int main() {
     testAprs();
     testCodecs();
     testRates();
+    testDtv();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

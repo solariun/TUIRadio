@@ -37,6 +37,7 @@
 #include "Ft8.h"
 #include "Dstar.h"
 #include "Hell.h"
+#include "IsdbtTv.h"
 #include "Lora.h"
 #include "Navtex.h"
 #include "Psk.h"
@@ -51,8 +52,8 @@ namespace dec {
 
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
-                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR"};
-const int kCount = 24;
+                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT"};
+const int kCount = 25;
 }  // namespace
 
 const char* kindName(Kind kind) {
@@ -72,6 +73,7 @@ bool parseKind(const std::string& name, Kind& kind) {
     if (up == "VARAHF" || up == "VARA-HF" || up == "VARA HF") up = "VARA";
     if (up == "ADS-B" || up == "MODES" || up == "MODE-S" || up == "MODE S" || up == "1090") up = "ADSB";
     if (up == "SPEED-X" || up == "SPEED X") up = "SPEEDX";
+    if (up == "ISDB-T" || up == "ISDB-TB" || up == "ISDBTB" || up == "ONESEG" || up == "ONE-SEG" || up == "1SEG" || up == "TV") up = "ISDBT";
     if (up == "MESH" || up == "MESHTASTIC" || up == "LONGFAST") up = "MESHTASTIC";
     if (up == "D-STAR" || up == "D STAR" || up == "DV") up = "DSTAR";
     if (up == "AFSK" || up == "AFSK1200") up = "AX25";
@@ -251,6 +253,7 @@ std::unique_ptr<Decoder> makeDecoder(Kind kind) {
             return std::unique_ptr<Decoder>(m);
         }
         case Kind::Dstar: return std::unique_ptr<Decoder>(new DstarDecoder());
+        case Kind::Isdbt: return std::unique_ptr<Decoder>(new IsdbtDecoder());
     }
     return std::unique_ptr<Decoder>();
 }

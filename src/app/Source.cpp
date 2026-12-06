@@ -64,6 +64,7 @@
 #include "../decoders/SpeedX.h"
 #include "../decoders/AviationEncoders.h"
 #include "../decoders/DabEncoders.h"
+#include "../dtv/IsdbtDemo.h"
 #include "../decoders/DrmEncoders.h"
 #include "../decoders/Ax25Encoders.h"
 #include "../decoders/WsprEncoders.h"
@@ -928,6 +929,7 @@ public:
         // Built now, just before the first sample: the time stations' code
         // then starts at the computer's present time.
         addDecoderStations(demo_);
+        demo_.keepClear(tvHz() - 3e6, tvHz() + 3e6);  // the TV channel holds only TV
         return startThread();
     }
     std::string name() const { return "demo (simulated stations)"; }
@@ -938,6 +940,7 @@ protected:
         std::lock_guard<std::mutex> lock(mutex_);
         demo_.generate(samples, bytes);
         addDab(samples, bytes);
+        addTv(samples, bytes);
     }
     void centerChanged(double hz) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -973,8 +976,43 @@ private:
         }
     }
 
+    // ISDB-T: a one-seg station (dtv::IsdbtDemoStation: a test card with a
+    // clock, the SI, no sound) on channel 14, 473.143 MHz.  Made only while
+    // the stick has it in view (about 15 % of a core), started afresh when
+    // it comes back into view.
+    static double tvHz() { return 473e6 + 1e6 / 7; }
+    void addTv(std::size_t samples, std::vector<std::uint8_t>& bytes) {
+        const double off = tvHz() - stickHz_;
+        if (std::fabs(off) > sampleRate() / 2 - 250e3) {
+            tv_.reset();
+            tvPhase_ = 0;
+            return;
+        }
+        if (!tv_) {
+            timeval now;
+            gettimeofday(&now, 0);
+            tv_.reset(new dtv::IsdbtDemoStation(sampleRate(), now.tv_sec));
+        }
+        tvBuf_.resize(samples);
+        tv_->generate(&tvBuf_[0], samples);
+        const double step = 2 * 3.14159265358979 * off / sampleRate(), amp = 0.1 * 127.5;
+        for (std::size_t i = 0; i < samples && 2 * i + 1 < bytes.size(); ++i) {
+            const std::complex<float> v = tvBuf_[i] * std::complex<float>(static_cast<float>(std::cos(tvPhase_)),
+                                                                           static_cast<float>(std::sin(tvPhase_)));
+            tvPhase_ += step;
+            if (tvPhase_ > 3.14159265358979) tvPhase_ -= 2 * 3.14159265358979;
+            if (tvPhase_ < -3.14159265358979) tvPhase_ += 2 * 3.14159265358979;
+            const double re = bytes[2 * i] + amp * v.real(), im = bytes[2 * i + 1] + amp * v.imag();
+            bytes[2 * i] = static_cast<std::uint8_t>(std::max(0.0, std::min(255.0, re + 0.5)));
+            bytes[2 * i + 1] = static_cast<std::uint8_t>(std::max(0.0, std::min(255.0, im + 0.5)));
+        }
+    }
+
     std::mutex mutex_;
     dsp::DemoSource demo_;
+    std::unique_ptr<dtv::IsdbtDemoStation> tv_;
+    std::vector<std::complex<float> > tvBuf_;
+    double tvPhase_ = 0;
     double stickHz_;
     std::unique_ptr<dec::DabDemoMultiplex> dab_;
     std::vector<std::complex<float> > dabBuf_;
