@@ -1779,6 +1779,7 @@ void Radio::loopOnce() {
         }
         // The decoder (on its own thread) gets the receiver's tap (before
         // squelch / volume), or the stick's samples for IQ decoders.
+        if (!decoderActive_ || decoderIq_) pendingAudio_.audio.clear();
         if (decoderActive_) {
             DecoderJob job;
             if (decoderIq_) job.iq = iq;
@@ -1794,7 +1795,28 @@ void Radio::loopOnce() {
                 job.dial = settings_.frequency;
             }
             job.center = center;
-            {
+            // Audio decoders get their sound in pieces of 10 ms or more,
+            // whatever the sample rate: at 20 MS/s a block of the stick's
+            // is 0.8 ms (~39 samples of sound), and decoders tuned on the
+            // usual ~8 ms pieces (PSK's speed choice) went wrong on them.
+            // The piece keeps the time of its first sample.
+            bool queue = true;
+            if (!decoderIq_) {
+                if (pendingAudio_.audio.empty()) {
+                    pendingAudio_.timestamp = job.timestamp;
+                    pendingAudio_.clockOffset = job.clockOffset;
+                }
+                pendingAudio_.audio.insert(pendingAudio_.audio.end(), job.audio.begin(), job.audio.end());
+                if (pendingAudio_.audio.size() < static_cast<std::size_t>(0.01 * job.audioRate)) {
+                    queue = false;
+                } else {
+                    job.audio.swap(pendingAudio_.audio);
+                    pendingAudio_.audio.clear();
+                    job.timestamp = pendingAudio_.timestamp;
+                    job.clockOffset = pendingAudio_.clockOffset;
+                }
+            }
+            if (queue) {
                 std::lock_guard<std::mutex> lock(jobMutex_);
                 // ~2 s of work at most: a decoder that falls behind loses the
                 // oldest blocks (counted) rather than the radio stalling.
@@ -1812,8 +1834,8 @@ void Radio::loopOnce() {
                 jobs_.back().clockOffset = job.clockOffset;
                 jobs_.back().dial = job.dial;
                 jobs_.back().center = job.center;
+                jobReady_.notify_one();
             }
-            jobReady_.notify_one();
         }
 
         Clock::time_point end = Clock::now();

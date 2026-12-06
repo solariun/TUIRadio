@@ -12,6 +12,11 @@
 //
 //    IQ (fs, e.g. 2.048 MS/s)
 //     -> Mixer: shift the tuned frequency (offsetHz) to 0 Hz
+//     -> stage 0 (above 4 MS/s, a HackRF's 8-20): a short FIR + decimate to
+//          ~2 MS/s; its stop band starts where aliases would land in stage
+//          1's pass band, so it is cheap (~50 taps at 20 MS/s), and stage 1
+//          then runs from ~2 MS/s as it does for a stick (at 20 MS/s it
+//          needed 1350 taps for WFM, and 4095, capped, for the others)
 //     -> stage 1: FIR low-pass + decimate by D1
 //          WFM:    to ~320-400 kHz (enough for the whole FM multiplex)
 //          others: to ~48 kHz
@@ -392,7 +397,7 @@ inline bool cleanMode(Mode m) { return voiceMode(m) || m == Mode::CW; }
 // ============================================================================
 struct Receiver::Impl {
     explicit Impl(int rate)
-        : audioRate(rate > 0 ? rate : 48000), built(false), bw(0), rate1(0), rate2(0), rateA(0), d1(1), d2(1),
+        : audioRate(rate > 0 ? rate : 48000), built(false), bw(0), rate1(0), rate2(0), rateA(0), dec0(1), d1(1), d2(1),
           tw(0), stage1Pass(0), fmGain(1), prevRe(0), prevIm(0), amCarrier(0), stereoBlend(0), bfoPhase(0),
           bfoInc(0), sqGain(1), sqOpen(true), chanPow(-1), chanDb(-200), noiseDb(-200), pilot(false),
           sqOpenAtomic(true), rdsChanges(~0u) {}
@@ -403,12 +408,12 @@ struct Receiver::Impl {
 
     // derived design
     double bw, rate1, rate2, rateA;
-    int d1, d2;
+    int dec0, d1, d2;  // (dec0: stage 0's decimation)
     double tw, stage1Pass;
 
     // chain
     Mixer mixer;
-    FirDecimator stage1, stage2, channel, wfmAudio;
+    FirDecimator stage0, stage1, stage2, channel, wfmAudio;
     Resampler resampler;
     NoiseEstimator noise;
     StereoPll pll;
@@ -427,7 +432,7 @@ struct Receiver::Impl {
     double chanPow;
 
     // buffers (grow only)
-    std::vector<float> a0, a1, b0, b1, c0, c1, d0, d1v, mpx, diff, e0, e1, o0, o1;
+    std::vector<float> a0, a1, z0, z1, b0, b1, c0, c1, d0, d1v, mpx, diff, e0, e1, o0, o1;
 
     // results, readable from other threads
     std::atomic<double> chanDb, noiseDb;
@@ -436,11 +441,16 @@ struct Receiver::Impl {
     RdsInfo rdsSnap;
     unsigned rdsChanges;
 
+    // Stage 0: the decimation to ~2 MS/s above 4 MS/s (1 below), and the
+    // rate stage 1 then works from.
+    int decimation0() const { return cfg.sampleRate > 4e6 ? static_cast<int>(std::floor(cfg.sampleRate / 2e6)) : 1; }
+    double rate0() const { return cfg.sampleRate / decimation0(); }
+
     bool isNarrowSideband() const { return cfg.mode == Mode::USB || cfg.mode == Mode::LSB || cfg.mode == Mode::CW; }
 
     double effectiveBandwidth() const {
         double b = cfg.bandwidthHz > 0 ? cfg.bandwidthHz : defaultBandwidth(cfg.mode);
-        const double fs = cfg.sampleRate;
+        const double fs = rate0();
         const double r1 = fs / std::max(1.0, std::floor(fs / 48000.0));
         switch (cfg.mode) {
             case Mode::WFM: return clampd(b, 30000, 220000);
@@ -459,11 +469,13 @@ struct Receiver::Impl {
     // Designs every filter for the current mode, bandwidth and rates.
     void build() {
         resetCarrier();
-        const double fs = cfg.sampleRate;
+        const double fsIn = cfg.sampleRate;
+        dec0 = decimation0();
+        const double fs = rate0();  // (stage 1's input rate)
         const Mode mode = cfg.mode;
         bw = effectiveBandwidth();
         const double pitch = clampd(cfg.cwPitchHz, 200, 2000);
-        mixer.setFrequency(-cfg.offsetHz, fs);
+        mixer.setFrequency(-cfg.offsetHz, fsIn);
         mixer.reset();
         if (mode == Mode::WFM) {
             // Stage 1: to 320-400 kHz.  Pass band wide enough for the channel
@@ -474,6 +486,7 @@ struct Receiver::Impl {
             tw = 0.15 * bw;
             stage1Pass = std::min(std::max(0.4 * rate1, bw / 2 + tw), 0.45 * rate1);
             if (d1 > 1) stage1.setup(designLowPass(fs, stage1Pass, rate1 - stage1Pass, 70), d1);
+            if (dec0 > 1) stage0.setup(designLowPass(fsIn, stage1Pass, fs - stage1Pass, 70), dec0);
             rate2 = rate1;
             d2 = 1;
             channel.setup(designLowPass(rate1, bw / 2, bw / 2 + tw, 60), 1);
@@ -514,6 +527,7 @@ struct Receiver::Impl {
             }
             stage1Pass = std::min(std::max(0.3 * rate1, edge), 0.45 * rate1);
             if (d1 > 1) stage1.setup(designLowPass(fs, stage1Pass, rate1 - stage1Pass, 70, 4095), d1);
+            if (dec0 > 1) stage0.setup(designLowPass(fsIn, stage1Pass, fs - stage1Pass, 70), dec0);
             // Stage 2 (SSB/CW): down to ~12 kHz where the edge allows it.
             d2 = 1;
             if (isNarrowSideband()) {
@@ -784,14 +798,23 @@ struct Receiver::Impl {
         ensureSize(a1, n);
         mixer.process(iq, n, &a0[0], &a1[0]);
 
-        // 2. Stage 1 decimation.
+        // 2. Stage 0 (fast rates) and stage 1 decimation.
         float *r1 = &a0[0], *i1 = &a1[0];
         std::size_t n1 = n;
+        if (dec0 > 1) {
+            const std::size_t m = stage0.maxOutput(n);
+            ensureSize(z0, m);
+            ensureSize(z1, m);
+            n1 = stage0.process(r1, i1, n, &z0[0], &z1[0]);
+            r1 = &z0[0];
+            i1 = &z1[0];
+            if (n1 == 0) return;
+        }
         if (d1 > 1) {
-            const std::size_t m = stage1.maxOutput(n);
+            const std::size_t m = stage1.maxOutput(n1);
             ensureSize(b0, m);
             ensureSize(b1, m);
-            n1 = stage1.process(r1, i1, n, &b0[0], &b1[0]);
+            n1 = stage1.process(r1, i1, n1, &b0[0], &b1[0]);
             r1 = &b0[0];
             i1 = &b1[0];
         }

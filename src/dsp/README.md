@@ -5,9 +5,9 @@ simulated band. No dependencies beyond the C++11 standard library.
 
 | | |
 |---|---|
-| `dsp::Receiver` | WFM (stereo, de-emphasis, **RDS**), NFM, AM, SAM, USB, LSB, CW; channel filter, squelch, AGC, volume; level, noise floor, carrier offset (calibration), a mono tap for decoders |
+| `dsp::Receiver` | WFM (stereo, de-emphasis, **RDS**), NFM, AM, SAM, USB, LSB, CW; channel filter, squelch, AGC, volume; level, noise floor, carrier offset (calibration), a mono tap for decoders; any rate up to 20 MS/s (above 4 MS/s a short first stage brings it to ~2 MS/s) |
 | `dsp::SpectrumAnalyzer` | windowed FFT (Blackman-Harris), dBFS, averaging, frame-rate limit |
-| `dsp::DemoSource` | a band of simulated stations as u8 IQ (FM with RDS, AM, SSB, CW, NFM), plus `addAudioStation` for any audio as an SSB signal |
+| `dsp::DemoSource` | a band of simulated stations as u8 IQ (FM with RDS, AM, SSB, CW, NFM), plus `addAudioStation` for any audio as an SSB signal; `setWorkers(n)` shares the stations among helper threads (20 MS/s has ~50 in view), the samples the same with any n |
 | `dsp::convertU8` | the stick's unsigned bytes to complex samples |
 | `dsp::AudioAnalyzer` (`AudioAnalyzer.h`) | the sound being played, measured: L/R RMS and peak (dBFS), the audio spectrum (Hann FFT, a full-scale sine's bin = 0 dB) and a triggered waveform, for any moment of the last seconds (allow for the sound card's queue) |
 

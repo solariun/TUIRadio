@@ -42,10 +42,18 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
 
 * **Decoder ▾ > DVB-T2 TV (Europe: Netherlands, Germany, UK ...)**, or
   `--decoder dvbt2` (also `dvb-t2`, `t2`). It sets 9.142857 MS/s and tunes to the nearest
-  European channel (channel 21, 474 MHz, outside the TV bands).
-* The spectrum and waterfall give way to the **TV screen**: the service with its channel
+  European channel, or, when the dial is outside the TV bands, to the channel that last
+  locked (remembered; channel 21, 474 MHz, the first time). Any rate from 9.14 to 20 MS/s
+  works (checked at 20 MS/s with the channel 5 MHz off the centre).
+* **A receiver too slow for it** (an RTL-SDR tops out near 3 MS/s): if a HackRF is plugged
+  in, a dialog offers to switch to it; otherwise a message says DVB-T2 needs about 9 million
+  samples a second, such as a HackRF One. The status says the same.
+* **Nothing on the channel**: after 4 s the status says "No DVB-T2 signal on TV n"; after 8 s
+  with no lock, the scan starts by itself and looks on every channel. If it finds nothing,
+  it goes back and says a UHF TV antenna is needed (470–790 MHz).
+* The **TV screen** takes the screen, the spectrum and waterfall kept as a strip above it: the service with its channel
   number, now / next, the station's clock, "Encrypted (CA)" for pay services, the picture
-  codec, the signal table and the constellation. **P** switches between it and the usual
+  codec, the signal table and the constellation. **p** switches between it and the usual
   screen.
 * **← / →** step the channels; **n** scans them all; **j / k** or a click in the decoder
   panel choose the service. Encrypted services are listed and marked but give no sound.

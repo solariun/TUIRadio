@@ -461,6 +461,11 @@ void PskAutoDecoder::process(const float* x, std::size_t n, double rate) {
     if (!(rate > 0) || !finite(rate) || !x) return;
     t_ += n / rate;
     if (fixed_ != kNoSpeed) { processFixed(x, n, rate); return; }
+    // The scores fade by 0.995 every 8 ms of sound (the time it was tuned
+    // on, 384 samples at 48 kHz): by the time, not per call, so the speed
+    // choice is the same whatever size the pieces come in (a 20 MS/s
+    // receiver gives ~39 samples a block).
+    const double fade = std::pow(0.995, n / rate / 0.008);
     for (int i = 0; i < 3; ++i) {
         PskDecoder& d = decs_[i];
         const unsigned n0 = d.characters();
@@ -468,7 +473,7 @@ void PskAutoDecoder::process(const float* x, std::size_t n, double rate) {
         scratch_.clear();
         d.takeText(scratch_);
         const unsigned got = d.characters() - n0;
-        if (got == 0) { score_[i] *= 0.995; continue; }
+        if (got == 0) { score_[i] *= fade; continue; }
         // (Squelch Off: every decoder prints all the time; only characters
         //  decoded with the squelch open count towards choosing the speed.)
         const bool counts = d.squelch() != pskSquelchOff || d.isOpen();

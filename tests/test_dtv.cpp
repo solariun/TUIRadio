@@ -1690,9 +1690,52 @@ void testT2Tv() {
     check(text.find("Playing NPO 1 (channel 1); picture HEVC") != std::string::npos && text.find("Service 42 Betaal Radio (radio), encrypted") != std::string::npos,
           "T2 TV: the log says what it plays and which service is encrypted");
     check(d->selectService(720) && tv->tv().encrypted && !d->selectService(0x4321), "T2 TV: choosing the encrypted service says so; an unknown one refused");
+    // A HackRF at 20 MS/s, the channel 5 MHz above the centre: the same
+    // signal upsampled (windowed sinc, made in blocks) must lock and play.
+    {
+        const double fs = 64e6 / 7, hi = 20e6, off = 5e6 + 6884, center = rf - 5e6;
+        const std::size_t total = static_cast<std::size_t>(std::min<double>(sig.size(), 2.3 * fs) * hi / fs);
+        std::unique_ptr<dec::Decoder> d2 = dec::makeDecoder(dec::Kind::Dvbt2);
+        dec::Dvbt2Decoder* tv2 = dynamic_cast<dec::Dvbt2Decoder*>(d2.get());
+        tv2->setWorkers(1);
+        std::mt19937 rng(23);
+        std::normal_distribution<float> nd(0.f, 0.01f);
+        std::vector<Cf> blk;
+        std::vector<float> sound2;
+        std::string text2;
+        dec::Status st2;
+        for (std::size_t at = 0; at < total; at += 50000) {
+            const std::size_t n = std::min<std::size_t>(50000, total - at);
+            blk.assign(n, Cf(0, 0));
+            for (std::size_t m = 0; m < n; ++m) {
+                const double t = (at + m) * fs / hi;
+                const long i0 = static_cast<long>(t);
+                const double fr = t - i0;
+                Cf acc(0, 0);
+                for (int j = -15; j <= 16; ++j) {
+                    const long q = i0 + j;
+                    if (q < 0 || q >= static_cast<long>(sig.size())) continue;
+                    const double x = j - fr;
+                    const double sn = std::fabs(x) < 1e-9 ? 1 : std::sin(3.14159265358979 * x) / (3.14159265358979 * x);
+                    const double w = 0.42 + 0.5 * std::cos(3.14159265358979 * x / 17) + 0.08 * std::cos(2 * 3.14159265358979 * x / 17);
+                    acc += sig[static_cast<std::size_t>(q)] * static_cast<float>(sn * w);
+                }
+                const double ph = std::fmod(2 * 3.14159265358979 * off * static_cast<double>(at + m) / hi, 2 * 3.14159265358979);
+                blk[m] = acc * Cf(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph))) + Cf(nd(rng), nd(rng));
+            }
+            d2->processIq(&blk[0], n, hi, center, rf);
+            d2->takeAudio(sound2);
+            d2->takeText(text2);
+            if (d2->status().locked) st2 = d2->status();
+        }
+        const double secs2 = sound2.size() / 2.0 / d2->audioRate();
+        std::snprintf(b, sizeof b, "T2 TV at 20 MS/s (5 MHz off the centre): locked (MER %.1f dB), %s, %.2f s of sound", st2.snrDb,
+                      tv2->tv().serviceName.c_str(), secs2);
+        check(st2.locked && st2.snrDb > 18 && tv2->tv().serviceName == "NPO 1" && secs2 > 0.8, b);
+    }
     std::vector<Cf> slow(10000);
     d->processIq(&slow[0], slow.size(), 2.4e6, rf, rf);
-    check(d->status().info.find("9.14 MS/s") != std::string::npos, "T2 TV: 2.4 MS/s refused: \"" + d->status().info + "\"");
+    check(d->status().info.find("about 9 MS/s") != std::string::npos, "T2 TV: 2.4 MS/s refused: \"" + d->status().info + "\"");
 }
 
 }  // namespace

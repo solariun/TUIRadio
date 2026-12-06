@@ -209,6 +209,32 @@ void testPskAutoSwitch() {
           "mode \"" + au.status().mode + "\" text \"" + printable(got) + "\"");
 }
 
+// The speed choice does not depend on the size of the pieces the sound
+// comes in: a 20 MS/s receiver gives ~39 samples a block (at 2.048 MS/s
+// ~384).  The scores used to fade per call, so with small pieces no speed
+// was ever chosen.
+void testPskAutoPieces() {
+    const double rate = 48000;
+    for (int s = 0; s < 3; ++s) {
+        std::vector<float> sig;
+        dec::synthPsk(kTexts[s], kSpeeds[s], rate, sig, 1000, 0.3);
+        const std::vector<float> a = withNoise(sig, rate, 0.5, 1.0, noiseSigma(0.3, 15, rate), 321 + s);
+        const std::size_t pieces[3] = {384, 39, 1};
+        for (int p = 0; p < 3; ++p) {
+            dec::PskAutoDecoder au;
+            std::string got;
+            for (std::size_t i = 0; i < a.size(); i += pieces[p]) {
+                au.process(&a[i], std::min(pieces[p], a.size() - i), rate);
+                au.takeText(got);
+            }
+            char name[96];
+            std::snprintf(name, sizeof name, "PSK auto: %s in pieces of %zu samples", kNames[s], pieces[p]);
+            check(au.status().mode == kNames[s] && got.find(kTexts[s]) != std::string::npos, name,
+                  "mode \"" + au.status().mode + "\" text \"" + printable(got) + "\"");
+        }
+    }
+}
+
 void testPskNaN() {
     const double rate = 48000;
     std::vector<float> sig;
@@ -706,6 +732,7 @@ int main() {
     testPskAfcEdge();
     testPskMidOver();
     testPskAutoSwitch();
+    testPskAutoPieces();
     testPskNaN();
     testPskNoise();
     testPskSettings();

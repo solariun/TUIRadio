@@ -215,6 +215,7 @@ int main() {
     const char* args[] = {"tuiradio", "--demo", "--no-audio", "-f", "100.3"};
     app::Options o;
     std::string err = app::parse(5, const_cast<char**>(args), o);
+    o.findDevices = false;  // (no real receiver offered, whatever is plugged in)
     app::Store store;
     store.load(err);
     std::unique_ptr<app::Source> source = app::makeDemoSource(o.sampleRate, o.radio.frequency);
@@ -883,12 +884,25 @@ int main() {
             screen.click(x, y);
             run(ui, screen, 0.6);
             check(screen.contains("FL"), "ADS-B: a row picked: the aircraft selected on the map (its altitude shown)");
-            screen.key('P');
+            screen.key('p');
             run(ui, screen, 0.5);
-            check(!screen.contains("on the map") && screen.contains("KLM1023"), "P: back to the radio's view, the events in the decoder panel");
-            screen.key('P');
+            check(!screen.contains("on the map") && screen.contains("KLM1023"), "p: back to the radio's view, the events in the decoder panel");
+            screen.key('p');
             run(ui, screen, 0.5);
-            check(screen.contains("on the map"), "P again: the flight map");
+            // The strip: the spectrum's trace (Braille) in the rows just above
+            // the full view's title.
+            auto stripAbove = [&](const char* title) {
+                int tx, ty, cells = 0;
+                if (!screen.find(title, tx, ty)) return 0;
+                for (int y = std::max(0, ty - 9); y < ty; ++y)
+                    for (int x = 0; x < screen.columns(); ++x) {
+                        const std::uint32_t c = screen.at(x, y).ch;
+                        cells += c > 0x2800 && c <= 0x28ff ? 1 : 0;
+                    }
+                return cells;
+            };
+            check(screen.contains("on the map"), "p again: the flight map");
+            check(stripAbove("[p: radio view]") > 20, "the flight map keeps the spectrum and waterfall as a strip above it", std::to_string(stripAbove("[p: radio view]")) + " trace cells");
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("on the map"), "decoder off: the radio's view again");
@@ -952,12 +966,25 @@ int main() {
                       path + ": " + std::to_string(b.size()) + " bytes " + e);
                 std::remove(path.c_str());
             }
-            screen.key('P');
+            screen.key('p');
             run(ui, screen, 0.5);
-            check(pictureCells() < 20 && screen.contains("TUIRadio TV"), "P: back to the radio's view, the service in the decoder panel");
-            screen.key('P');
+            check(pictureCells() < 20 && screen.contains("TUIRadio TV"), "p: back to the radio's view, the service in the decoder panel");
+            screen.key('p');
             run(ui, screen, 0.5);
-            check(pictureCells() > 100, "P again: the TV picture");
+            // The strip: the spectrum's trace (Braille) in the rows just above
+            // the full view's title.
+            auto stripAbove = [&](const char* title) {
+                int tx, ty, cells = 0;
+                if (!screen.find(title, tx, ty)) return 0;
+                for (int y = std::max(0, ty - 9); y < ty; ++y)
+                    for (int x = 0; x < screen.columns(); ++x) {
+                        const std::uint32_t c = screen.at(x, y).ch;
+                        cells += c > 0x2800 && c <= 0x28ff ? 1 : 0;
+                    }
+                return cells;
+            };
+            check(pictureCells() > 100, "p again: the TV picture");
+            check(stripAbove("TV 14") > 20, "the TV screen keeps the spectrum and waterfall as a strip above it", std::to_string(stripAbove("TV 14")) + " trace cells");
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(pictureCells() < 20, "decoder off: the radio's view again");
@@ -975,8 +1002,13 @@ int main() {
                   "DVB-T2: the decoder on, tuned to channel 33 (570 MHz)", std::to_string(radio.settings().frequency) + " Hz");
             // The demo band runs at its one rate (it refuses 9.142857 MS/s): the
             // decoder says what it needs, on the TV screen.
-            check(screen.contains("DVB-T2 TV 33") && screen.contains("DVB-T2 needs about 9.14 MS/s"),
-                  "DVB-T2: the TV screen titled with the channel, the rate it needs (the demo's is fixed)", screen.text());
+            // No HackRF to offer: a message says what is needed, in words.
+            check(screen.contains("9 million samples a second") && screen.contains("HackRF"),
+                  "DVB-T2: on a receiver too slow for it, a message says what it needs (a HackRF)", screen.text());
+            screen.key(gfx::terminal::KeyEscape);
+            run(ui, screen, 0.3);
+            check(screen.contains("DVB-T2 TV 33") && screen.contains("DVB-T2 needs a receiver"),
+                  "DVB-T2: the TV screen titled with the channel, the receiver it needs (the demo's rate is fixed)", screen.text());
             screen.key(gfx::terminal::KeyRight);
             run(ui, screen, 0.3);
             const double up = radio.settings().frequency;
@@ -988,6 +1020,37 @@ int main() {
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("DVB-T2 TV"), "decoder off: the radio's view again");
+
+            // The channel that worked last time: DVB-T2 opens there.
+            store.set("tv_channel_dvbt2", "642000000");
+            radio.tune(100.3e6);
+            ui.app().trigger("decoder.DVBT2");
+            run(ui, screen, 0.3);
+            screen.key(gfx::terminal::KeyEscape);  // (the receiver message)
+            run(ui, screen, 0.2);
+            check(std::fabs(radio.settings().frequency - 642e6) < 1, "DVB-T2: opens on the channel that worked last time (642 MHz)",
+                  std::to_string(radio.settings().frequency) + " Hz");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+        }
+
+        // ---- TV made simple: ISDB-T remembers the channel that locked; on a
+        // silent channel it scans every channel by itself, saying so.
+        {
+            check(std::fabs(std::atof(store.get("tv_channel_isdbt", "").c_str()) - (473e6 + 1e6 / 7)) < 2,
+                  "ISDB-T: the channel that locked is remembered (channel 14)", store.get("tv_channel_isdbt", "(none)"));
+            radio.tune(509e6 + 1e6 / 7);  // channel 20: nothing on the demo band
+            ui.app().trigger("decoder.ISDBT");
+            run(ui, screen, 6);
+            check(screen.contains("No ISDB-T signal on TV 20"), "ISDB-T: a silent channel: \"No ISDB-T signal on TV 20\"", screen.text());
+            run(ui, screen, 3.5);
+            check(std::fabs(radio.settings().frequency - (509e6 + 1e6 / 7)) > 1e3,
+                  "ISDB-T: after 8 s of nothing it scans every channel for the user (it has moved on)",
+                  std::to_string(radio.settings().frequency) + " Hz");
+            screen.key('n');  // stops it
+            run(ui, screen, 0.3);
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
         }
 
         // ---- SpeedX: the demo's conversation on 14.110 MHz, its datagrams in the panel

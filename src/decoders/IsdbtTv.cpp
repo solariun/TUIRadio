@@ -43,6 +43,7 @@ typedef std::complex<float> Cf;
 const double kPi = 3.14159265358979323846;
 const double FS = dtv::isdbt::kOneSegRate;          // 1.015873 MS/s
 const double kMinRate = FS - 1, kMaxRate = 20.1e6;
+const double kNoSignalSeconds = 4;  // searching this long: "No ISDB-T signal"
 // The segment is 429 kHz wide (mode 3); what lies beyond 400 kHz would fold
 // back into it at FS.
 const double kPassHz = 225e3, kStopHz = 400e3, kAttenDb = 60;
@@ -171,6 +172,7 @@ struct IsdbtDecoder::Impl {
     RateConverter conv;
     bool rateOk = true;
     double lastDial = std::numeric_limits<double>::quiet_NaN();
+    double tunedIq = 0;  // iqSeconds() when this channel started ("no signal" after a while)
     unsigned long long iqSamples = 0;  // at FS
     double timestamp = 0, timestampIq = 0;
 
@@ -240,6 +242,7 @@ struct IsdbtDecoder::Impl {
         saidRefusal.clear();
         lastClock = -1;
         ts.clear();
+        tunedIq = iqSeconds();
     }
 
     void stopService() {
@@ -499,7 +502,16 @@ Status IsdbtDecoder::status() const {
     if (!m.rateOk) {
         s.info = "ISDB-T needs 1.02 MS/s or more (2.031746 best)";
     } else if (r.stage != dtv::isdbt::RxStatus::Tracking) {
-        s.info = r.stage == dtv::isdbt::RxStatus::Searching ? "Searching for ISDB-T" : "ISDB-T: synchronising";
+        if (r.stage == dtv::isdbt::RxStatus::Searching) {  // in plain words; after a few seconds, "No ..."
+            TvChannel ch;
+            s.info = m.iqSeconds() - m.tunedIq > kNoSignalSeconds ? "No ISDB-T signal" : "Searching for ISDB-T";
+            if (m.lastDial == m.lastDial && isdbtChannelNear(m.lastDial, ch, 3e6)) {
+                std::snprintf(b, sizeof b, " on TV %d (%.3f MHz)", ch.number, ch.hz / 1e6);
+                s.info += b;
+            }
+        } else {
+            s.info = "ISDB-T: synchronising";
+        }
     } else {
         const dtv::isdbt::Layer& a = r.tmcc.layer[0];
         std::snprintf(b, sizeof b, "Mode %d 1/%d %s %s  MER %.1f dB", r.mode, r.guard, r.tmccLocked ? dtv::isdbt::modulationName(a.mod) : "?",

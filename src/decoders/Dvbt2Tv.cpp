@@ -45,6 +45,7 @@ typedef std::complex<float> Cf;
 const double kPi = 3.14159265358979323846;
 const double FS = 64e6 / 7;                  // 9.142857 MS/s (8 MHz channels)
 const double kMinRate = FS - 1, kMaxRate = 20.1e6;
+const double kNoSignalSeconds = 4;  // searching this long: "No DVB-T2 signal"
 const double kPassHz = 3.81e6, kStopHz = FS - kPassHz, kAttenDb = 50;  // 7.61 MHz occupied
 const double kMaxAudioSeconds = 8;
 
@@ -178,6 +179,7 @@ struct Dvbt2Decoder::Impl {
     RateConverter conv;
     bool rateOk = true;
     double lastDial = std::numeric_limits<double>::quiet_NaN();
+    double tunedIq = 0;  // iqSeconds() when this channel started ("no signal" after a while)
     unsigned long long iqSamples = 0;  // at FS
     double timestamp = 0, timestampIq = 0;
     int workers = 0;
@@ -248,6 +250,7 @@ struct Dvbt2Decoder::Impl {
         refusal.clear();
         lastClock = -1;
         ts.clear();
+        tunedIq = iqSeconds();
     }
 
     void stopService() {
@@ -527,9 +530,15 @@ Status Dvbt2Decoder::status() const {
         s.mode = b;
     }
     if (!m.rateOk) {
-        s.info = "DVB-T2 needs about 9.14 MS/s (64/7 MHz): a HackRF";
+        s.info = "DVB-T2 needs a receiver of about 9 MS/s, such as a HackRF (Device menu)";
     } else if (r.state == dtv::t2::Dvbt2Status::Searching) {
-        s.info = r.why.empty() ? "Searching for DVB-T2" : "Searching for DVB-T2: " + r.why;
+        // In plain words (the receiver's own reason is a signal row, tv()):
+        // after a few seconds with nothing, say so.
+        TvChannel ch;
+        const std::string where = m.lastDial == m.lastDial && dvbtChannelNear(m.lastDial, ch)
+                                      ? fmt(" on TV %.0f", ch.number) + fmt(" (%.1f MHz)", ch.hz / 1e6)
+                                      : std::string();
+        s.info = (m.iqSeconds() - m.tunedIq > kNoSignalSeconds ? "No DVB-T2 signal" : "Searching for DVB-T2") + where;
     } else if (!s.locked) {
         s.info = "DVB-T2: reading its signalling";
     } else {
@@ -607,6 +616,7 @@ TvInfo Dvbt2Decoder::tv() const {
     t.standard = "DVB-T2";
     const dtv::t2::Dvbt2Status r = m.rx->status();
     typedef std::pair<std::string, std::string> Row;
+    if (r.state < dtv::t2::Dvbt2Status::Locked && !r.why.empty()) t.signal.push_back(Row("Receiver", r.why));
     if (r.state >= dtv::t2::Dvbt2Status::Signalling && r.l1) {
         t.signal.push_back(Row("Frame", fmt("%.0fK", r.shape.fft / 1024.0) + (r.shape.extended ? " ext" : "") + ", guard " +
                                             dtv::t2::guardName(r.shape.guard) + fmt(", PP%.0f", r.shape.pp)));

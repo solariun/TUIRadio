@@ -402,6 +402,7 @@ private:
     std::mutex jobMutex_;
     std::condition_variable jobReady_;
     std::deque<DecoderJob> jobs_;
+    DecoderJob pendingAudio_;              // (DSP thread) sound gathered to 10 ms for the decoder
     unsigned jobsDropped_;
     std::atomic<bool> decoderActive_;      // the DSP thread queues jobs only when on
     std::atomic<bool> decoderIq_;          // ... with IQ instead of audio

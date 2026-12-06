@@ -73,6 +73,7 @@
 #include "../decoders/PictureEncoders.h"
 #include "../decoders/TimeEncoders.h"
 #include "../decoders/PskEncoders.h"
+#include "../dsp/Filters.h"
 #include "../dsp/Receiver.h"
 #include "../audio/AudioFile.h"
 #include "../decoders/vara/Vara.h"
@@ -281,7 +282,7 @@ public:
         // (Wi-Fi stalls of 100-250 ms; at 2.4 MS/s that is up to 1.2 MB).
         int big = 4 << 20;
         setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &big, sizeof(big));
-        queue_.setMaxBlocks(160);  // 160 x 32 KB: about 1 s at 2.4 MS/s
+        queue_.setMaxBlocks(depth(rate_));
 #ifdef SO_NOSIGPIPE
         setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
@@ -383,7 +384,13 @@ public:
     bool setSampleRate(double hz) {
         rate_ = hz;
         queue_.clear();
+        queue_.setMaxBlocks(depth(hz));
         return fd_ < 0 || command(0x02, toU32(hz));
+    }
+    // The queue: about 1 s of 32 KB blocks (160 at 2.4 MS/s; at a HackRF's
+    // 20 MS/s 160 blocks would be 0.13 s), at least 160.
+    static std::size_t depth(double hz) {
+        return std::max<std::size_t>(160, static_cast<std::size_t>(std::ceil(1.0 * 2 * std::max(0.0, hz) / 32768)));
     }
     double centerFrequency() const { return center_; }
     bool setCenterFrequency(double hz) {
@@ -548,7 +555,12 @@ private:
 // rate * 2 bytes per second of wall-clock time, in ~8 ms blocks.
 class PacedSource : public Source {
 public:
-    PacedSource(double rate, double center) : rate_(rate > 0 ? rate : 2048000), center_(center), running_(false) {}
+    PacedSource(double rate, double center) : rate_(rate > 0 ? rate : 2048000), center_(center), running_(false), realTime_(true) {
+        queue_.setMaxBlocks(depth(rate_));
+    }
+    // false: as fast as the Radio takes the blocks (a few queued at most),
+    // not at the sample rate (tests: decoders at 20 MS/s on any computer).
+    void setRealTime(bool on) { realTime_ = on; }
     ~PacedSource() { stopThread(); }
 
     void stop() { stopThread(); }
@@ -557,8 +569,13 @@ public:
         if (!(hz > 0) || !std::isfinite(hz)) return false;
         rate_ = hz;
         queue_.clear();
+        queue_.setMaxBlocks(depth(hz));
         return true;
     }
+    // The queue: about half a second of 16384-sample blocks whatever the
+    // rate (64 at 2.048 MS/s; at 20 MS/s 64 would be 52 ms, and any hiccup
+    // of the DSP thread longer than that lost samples).
+    static std::size_t depth(double hz) { return std::max<std::size_t>(64, static_cast<std::size_t>(std::ceil(0.5 * hz / 16384))); }
     double centerFrequency() const { return center_; }
     bool setCenterFrequency(double hz) {
         center_ = hz;
@@ -593,6 +610,15 @@ private:
         double sent = 0;  // samples delivered since begin
         std::vector<std::uint8_t> bytes;
         while (running_) {
+            if (!realTime_) {
+                if (queue_.size() >= 4) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    continue;
+                }
+                produce(16384, bytes);
+                queue_.push(&bytes[0], bytes.size());
+                continue;
+            }
             const double rate = rate_;
             double elapsed = std::chrono::duration<double>(Clock::now() - begin).count();
             double due = elapsed * rate - sent;
@@ -611,7 +637,7 @@ private:
         }
     }
 
-    std::atomic<bool> running_;
+    std::atomic<bool> running_, realTime_;
     std::thread thread_;
 };
 
@@ -922,7 +948,12 @@ void addDecoderStations(dsp::DemoSource& demo) {
 class DemoSourceImpl : public PacedSource {
 public:
     bool reconnectable() const { return false; }
-    DemoSourceImpl(double rate, double center) : PacedSource(rate, center), demo_(rate, center), stickHz_(center), dabPhase_(0) {}
+    DemoSourceImpl(double rate, double center) : PacedSource(rate, center), demo_(rate, center), stickHz_(center), dabPhase_(0) {
+        // Fast rates: about one helper thread per 5 MS/s (a HackRF's 20 MS/s
+        // has ~50 stations in view), leaving cores for the receiver.
+        const int cores = static_cast<int>(std::thread::hardware_concurrency());
+        demo_.setWorkers(std::max(0, std::min(static_cast<int>(std::ceil(rate / 5e6)) - 1, cores - 2)));
+    }
     ~DemoSourceImpl() { stopThread(); }
     std::string deviceId() const { return "demo"; }
     bool start(std::string&) {
@@ -951,28 +982,63 @@ protected:
 private:
     // DAB: the browser version's demo multiplex ("TUIRadio DAB": a DAB+ and
     // an MP2 station, text, slides, logos) on 12A, 223.936 MHz.  Made only
-    // while the stick is near it (it is 1.5 MHz wide, made on the fly at
-    // 2.048 MS/s, about 2 % of a core), mixed in at the stick's offset.
+    // while the stick has it in view (it is 1.5 MHz wide, made on the fly at
+    // 2.048 MS/s, about 2 % of a core), resampled to the stick's rate when
+    // that is another (a HackRF's 20 MS/s: DAB works at any rate) and mixed
+    // in at the stick's offset.
     static double dabHz() { return 223936e3; }
     void addDab(std::size_t samples, std::vector<std::uint8_t>& bytes) {
-        const double off = dabHz() - stickHz_;
-        if (sampleRate() != dec::DabDemoMultiplex::sampleRate() || std::fabs(off) > 300e3) {
+        const double off = dabHz() - stickHz_, fs = sampleRate(), base = dec::DabDemoMultiplex::sampleRate();
+        if (std::fabs(off) > std::max(300e3, fs / 2 - 800e3)) {
+            dab_.reset();
             dabPhase_ = 0;
             return;
         }
-        if (!dab_) dab_.reset(new dec::DabDemoMultiplex());
-        dabBuf_.resize(samples);
-        dab_->generate(&dabBuf_[0], samples);
-        const double step = 2 * 3.14159265358979 * off / sampleRate(), amp = 0.12 * 127.5;
+        const bool direct = std::fabs(fs - base) < 1;
+        if (!dab_) {
+            dab_.reset(new dec::DabDemoMultiplex());
+            dabFifo_.clear();
+            dabAt_ = 0;
+            if (!direct) dabResample_.setup(base, fs, 0.78e6, 1.0e6, 60);
+        }
+        // Enough samples at the stick's rate in the queue.
+        while (dabFifo_.size() - dabAt_ < samples) {
+            const std::size_t m = direct ? samples : 4096;
+            dabBuf_.resize(m);
+            dab_->generate(&dabBuf_[0], m);
+            if (direct) {
+                dabFifo_.insert(dabFifo_.end(), dabBuf_.begin(), dabBuf_.end());
+                continue;
+            }
+            dabRe_.resize(m);
+            dabIm_.resize(m);
+            for (std::size_t i = 0; i < m; ++i) {
+                dabRe_[i] = dabBuf_[i].real();
+                dabIm_[i] = dabBuf_[i].imag();
+            }
+            dabORe_.resize(dabResample_.maxOutput(m) + 1);
+            dabOIm_.resize(dabResample_.maxOutput(m) + 1);
+            const std::size_t k = dabResample_.process(&dabRe_[0], &dabIm_[0], m, &dabORe_[0], &dabOIm_[0]);
+            for (std::size_t i = 0; i < k; ++i) dabFifo_.push_back(std::complex<float>(dabORe_[i], dabOIm_[i]));
+        }
+        // Rotated to the offset (a recurrence, renormalised: no sin / cos per sample at 20 MS/s).
+        const double step = 2 * 3.14159265358979 * off / fs, amp = 0.12 * 127.5;
+        const double sc = std::cos(step), ss = std::sin(step);
+        double c = std::cos(dabPhase_), sn = std::sin(dabPhase_);
         for (std::size_t i = 0; i < samples && 2 * i + 1 < bytes.size(); ++i) {
-            const std::complex<float> v = dabBuf_[i] * std::complex<float>(static_cast<float>(std::cos(dabPhase_)),
-                                                                            static_cast<float>(std::sin(dabPhase_)));
-            dabPhase_ += step;
-            if (dabPhase_ > 3.14159265358979) dabPhase_ -= 2 * 3.14159265358979;
-            if (dabPhase_ < -3.14159265358979) dabPhase_ += 2 * 3.14159265358979;
+            const std::complex<float> v = dabFifo_[dabAt_ + i] * std::complex<float>(static_cast<float>(c), static_cast<float>(sn));
+            const double t = c * sc - sn * ss;
+            sn = c * ss + sn * sc;
+            c = t;
             const double re = bytes[2 * i] + amp * v.real(), im = bytes[2 * i + 1] + amp * v.imag();
             bytes[2 * i] = static_cast<std::uint8_t>(std::max(0.0, std::min(255.0, re + 0.5)));
             bytes[2 * i + 1] = static_cast<std::uint8_t>(std::max(0.0, std::min(255.0, im + 0.5)));
+        }
+        dabPhase_ = std::atan2(sn, c);
+        dabAt_ += samples;
+        if (dabAt_ > 1 << 20) {  // drop what was used
+            dabFifo_.erase(dabFifo_.begin(), dabFifo_.begin() + static_cast<long>(dabAt_));
+            dabAt_ = 0;
         }
     }
 
@@ -1015,7 +1081,10 @@ private:
     double tvPhase_ = 0;
     double stickHz_;
     std::unique_ptr<dec::DabDemoMultiplex> dab_;
-    std::vector<std::complex<float> > dabBuf_;
+    std::vector<std::complex<float> > dabBuf_, dabFifo_;
+    std::size_t dabAt_ = 0;  // next unused sample in dabFifo_
+    dsp::detail::Resampler dabResample_;
+    std::vector<float> dabRe_, dabIm_, dabORe_, dabOIm_;
     double dabPhase_;
 };
 
@@ -1145,8 +1214,10 @@ std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort) {
 std::unique_ptr<Source> makeFileSource(const std::string& path, double rate, double center) {
     return std::unique_ptr<Source>(new FileSource(path, rate, center));
 }
-std::unique_ptr<Source> makeDemoSource(double rate, double center) {
-    return std::unique_ptr<Source>(new DemoSourceImpl(rate, center));
+std::unique_ptr<Source> makeDemoSource(double rate, double center, bool realTime) {
+    DemoSourceImpl* d = new DemoSourceImpl(rate, center);
+    d->setRealTime(realTime);
+    return std::unique_ptr<Source>(d);
 }
 
 // ------------------------------------------------------------ device list --

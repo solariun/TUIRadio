@@ -261,6 +261,11 @@ public:
     // the whole chain is exercised.
     void generate(std::size_t n, std::vector<std::uint8_t>& bytes);
 
+    // Helper threads for the stations (0, the default: none, all made by
+    // generate()'s caller).  At 20 MS/s ~50 stations are in view, more than
+    // one core makes in real time.  The samples do not depend on n.
+    void setWorkers(int n);
+
 private:
     DemoSource(const DemoSource&);
     DemoSource& operator=(const DemoSource&);

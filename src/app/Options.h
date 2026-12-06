@@ -61,6 +61,10 @@ struct Options {
     // The network server (Server.h): --server runs one with no interface (until stopped).
     bool server = false;
     bool discover = false;       // --discover: list the servers announced on the network, exit
+    // The interface may look for USB receivers to offer (DVB-T2 on a stick too
+    // slow for it: "use the HackRF?").  Off in the interface tests (no
+    // hardware found, whatever is plugged in).
+    bool findDevices = true;
     int serverPort = 1234;       // --server-port
     int serverClients = 4;       // --server-clients
     std::string serverName;      // --server-name ("" = the host's name)

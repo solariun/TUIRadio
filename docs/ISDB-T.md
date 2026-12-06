@@ -23,12 +23,16 @@ IQ (any rate 1.02–20 MS/s) ─ mix the channel to 0 Hz ─ decimate / resample
 ## Using it
 
 * **Decoder ▾ > ISDB-T TV** (or `--decoder isdbt`, also `tv`, `one-seg`). It tunes to the
-  nearest Brazilian channel and sets 2.031746 MS/s when the rate is outside 1.05–20 MS/s.
-* The spectrum and waterfall give way to the **TV screen**: the picture; beside it the
+  nearest Brazilian channel (outside the TV bands: the channel that last locked, remembered)
+  and sets 2.031746 MS/s when the rate is outside 1.05–20 MS/s.
+* **Nothing on the channel**: after 4 s the status says "No ISDB-T signal on TV n"; after 8 s
+  with no lock, the scan starts by itself. If it finds nothing, it goes back and says a UHF
+  TV antenna is needed (470–806 MHz).
+* The **TV screen** takes the screen: the picture; beside it the
   service, now / next, the station's clock, a signal table (mode, guard, modulation, code
   rate, interleave, MER, frequency offset, bit errors before Viterbi, packets, Reed-Solomon
-  corrections, picture size and count, sound format) and the **constellation**. **P**
-  switches between it and the usual screen (the services and log stay in the decoder panel).
+  corrections, picture size and count, sound format) and the **constellation**, under a strip
+  of the spectrum and waterfall. **p** switches between it and the usual screen (the services and log stay in the decoder panel).
 * **← / →** step the channels (TV 7–13 on VHF, 14–51 on UHF); **n** scans every channel
   (2 s each, up to 5 s more where there is a signal), lists what it found in the decoder
   panel and tunes to the best. **j / k** or a click choose the service.

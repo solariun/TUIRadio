@@ -218,6 +218,7 @@ int main() {
     roundTrip("1.024 MS/s, +100 kHz, -2 kHz, inverted", 1.024e6, 100000, -2000, true, 20);
     roundTrip("250 kS/s, +30 kHz, +1 kHz", 250000, 30000, 1000, false, 25);
     roundTrip("10 MS/s, -2 MHz, -1.5 kHz", 10e6, -2e6, -1500, false, 20);
+    roundTrip("20 MS/s (a HackRF), +6 MHz, +1 kHz", 20e6, 6e6, 1000, false, 20);
 
     // ---- mid-stream ----
     {

@@ -151,7 +151,9 @@ std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz 
 // An SDRplay RSP through SDRplay's SDRconnect (WebSocket API, port 5454).
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort);
 std::unique_ptr<Source> makeFileSource(const std::string& path, double sampleRate, double centerHz);
-std::unique_ptr<Source> makeDemoSource(double sampleRate, double centerHz);
+// realTime false: the band as fast as the Radio takes it (tests), not paced
+// at sampleRate.
+std::unique_ptr<Source> makeDemoSource(double sampleRate, double centerHz, bool realTime = true);
 // An ICOM transceiver from its profile (IcomSource.h); profiles in icomProfilesPath().
 std::string icomProfilesPath();
 

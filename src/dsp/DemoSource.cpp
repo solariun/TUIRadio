@@ -36,6 +36,12 @@
 //  quantised to unsigned 8-bit IQ exactly like an RTL-SDR, so the whole
 //  receive chain is exercised.
 //
+//  Fast rates (a HackRF's 20 MS/s puts ~50 stations in view): setWorkers(n)
+//  shares the stations among n helper threads, each summing its share into
+//  its own buffer; the buffers are added in a fixed order, so the samples
+//  are the same with any number of workers.  0 (the default) makes
+//  everything on the calling thread.
+//
 //  How it fits in
 //  --------------
 //  --demo in the application, and tests/test_dsp.cpp.  RdsEncoder is in
@@ -49,6 +55,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 namespace dsp {
@@ -444,34 +453,88 @@ struct FmStation : Station {
 };
 
 // A complex envelope at the program rate, interpolated linearly to the full
-// rate and rotated to the station's offset.
+// rate and rotated to the station's offset.  The envelope is first laid out
+// for the whole block, then rotated 8 samples at a time: each sample's
+// rotation is the block's base times a precomputed step power, so the 8 are
+// independent (they vectorise), and only the base is a recurrence (in
+// double, renormalised every call).  No table lookups: at 20 MS/s and ~50
+// stations this loop is what decides real time.
 struct EnvelopeStation : Station {
-    const float* tab;
-    std::uint32_t phase, inc;
+    double bc, bs;        // the rotation of the next sample
+    double w8c, w8s;      // the rotation over 8 samples
+    float wc[8], ws[8];   // over 0..7 samples
     float amp, invD;
     int D, sub;
     Complex prev, cur;
     Envelope* env;
-    EnvelopeStation(double fs, double offset, float a, int d, Envelope* e)
-        : tab(sinTable()), phase(0), inc(phaseIncrement(offset, fs)), amp(a), invD(1.0f / d), D(d), sub(0), env(e) {}
+    std::vector<float> er, ei;  // the envelope for this block
+    EnvelopeStation(double fs, double offset, float a, int d, Envelope* e) : bc(1), bs(0), amp(a), invD(1.0f / d), D(d), sub(0), env(e) {
+        const double w = 2 * kPi * offset / fs;
+        for (int k = 0; k < 8; ++k) {
+            wc[k] = static_cast<float>(std::cos(w * k));
+            ws[k] = static_cast<float>(std::sin(w * k));
+        }
+        w8c = std::cos(8 * w);
+        w8s = std::sin(8 * w);
+    }
     ~EnvelopeStation() { delete env; }
     void add(float* re, float* im, std::size_t n) {
-        std::uint32_t ph = phase;
-        for (std::size_t i = 0; i < n; ++i) {
+        if (er.size() < n) {
+            er.resize(n);
+            ei.resize(n);
+        }
+        for (std::size_t i = 0; i < n;) {
             if (sub == 0) {
                 prev = cur;
                 cur = env->next() * amp;
             }
-            const float t = sub * invD;
-            if (++sub == D) sub = 0;
-            const float vr = prev.real() + (cur.real() - prev.real()) * t;
-            const float vi = prev.imag() + (cur.imag() - prev.imag()) * t;
-            const float c = tableCos(tab, ph), s = tableSin(tab, ph);
-            re[i] += vr * c - vi * s;
-            im[i] += vr * s + vi * c;
-            ph += inc;
+            // The rest of this program sample's span: a straight line.
+            const std::size_t m = std::min<std::size_t>(n - i, static_cast<std::size_t>(D - sub));
+            const float dr = (cur.real() - prev.real()) * invD, di = (cur.imag() - prev.imag()) * invD;
+            const float r0 = prev.real() + dr * static_cast<float>(sub), i0 = prev.imag() + di * static_cast<float>(sub);
+            for (std::size_t k = 0; k < m; ++k) {
+                er[i + k] = r0 + dr * static_cast<float>(k);
+                ei[i + k] = i0 + di * static_cast<float>(k);
+            }
+            sub = static_cast<int>((sub + m) % static_cast<std::size_t>(D));
+            i += m;
         }
-        phase = ph;
+        std::size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            const float c = static_cast<float>(bc), s = static_cast<float>(bs);
+            float rc[8], rs[8];
+            for (int k = 0; k < 8; ++k) {
+                rc[k] = c * wc[k] - s * ws[k];
+                rs[k] = c * ws[k] + s * wc[k];
+            }
+            float* __restrict__ pr = re + i;
+            float* __restrict__ pi = im + i;
+            const float* __restrict__ qr = &er[i];
+            const float* __restrict__ qi = &ei[i];
+            for (int k = 0; k < 8; ++k) {
+                pr[k] += qr[k] * rc[k] - qi[k] * rs[k];
+                pi[k] += qr[k] * rs[k] + qi[k] * rc[k];
+            }
+            const double nc = bc * w8c - bs * w8s;
+            bs = bc * w8s + bs * w8c;
+            bc = nc;
+        }
+        if (i < n) {  // the last few: from the base, then the base moves on by them
+            const float c = static_cast<float>(bc), s = static_cast<float>(bs);
+            const int left = static_cast<int>(n - i);
+            for (int k = 0; k < left; ++k) {
+                const float rc = c * wc[k] - s * ws[k], rs = c * ws[k] + s * wc[k];
+                const float vr = er[i + static_cast<std::size_t>(k)], vi = ei[i + static_cast<std::size_t>(k)];
+                re[i + static_cast<std::size_t>(k)] += vr * rc - vi * rs;
+                im[i + static_cast<std::size_t>(k)] += vr * rs + vi * rc;
+            }
+            const double nc = bc * wc[left] - bs * ws[left];  // (left < 8)
+            bs = bc * ws[left] + bs * wc[left];
+            bc = nc;
+        }
+        const double g = 1 / std::sqrt(bc * bc + bs * bs);  // back to unit length
+        bc *= g;
+        bs *= g;
     }
 };
 
@@ -557,7 +620,74 @@ struct DemoSource::Impl {
         return false;
     }
 
-    Impl(double rate, double c) : fs(rate > 0 ? rate : 2048000), center(c), noiseRng(0x5DEECE66DULL) {
+    // setWorkers(): helper threads, each adding stations w+1, w+1+k ... (k =
+    // workers + 1) into its own buffer; the caller adds stations 0, k ...
+    struct Worker {
+        std::vector<float> re, im;
+        std::thread thread;
+    };
+    std::vector<Worker*> workers;
+    std::mutex poolMutex;
+    std::condition_variable poolWake, poolDone;
+    unsigned long long job;  // bumped for each block
+    std::size_t jobN, pending;
+    bool quit;
+
+    void work(std::size_t w) {
+        unsigned long long seen = 0;
+        for (;;) {
+            std::size_t n;
+            {
+                std::unique_lock<std::mutex> lock(poolMutex);
+                poolWake.wait(lock, [&] { return quit || job != seen; });
+                if (quit) return;
+                seen = job;
+                n = jobN;
+            }
+            Worker& me = *workers[w];
+            if (me.re.size() < n) {
+                me.re.resize(n);
+                me.im.resize(n);
+            }
+            std::fill(me.re.begin(), me.re.begin() + static_cast<long>(n), 0.0f);
+            std::fill(me.im.begin(), me.im.begin() + static_cast<long>(n), 0.0f);
+            const std::size_t k = workers.size() + 1;
+            addStations(w + 1, k, &me.re[0], &me.im[0], n);
+            std::lock_guard<std::mutex> lock(poolMutex);
+            if (--pending == 0) poolDone.notify_one();
+        }
+    }
+    // Stations first, first+step ... into re / im, 2048 samples at a time
+    // (so the block stays in the core's cache while every station adds).
+    void addStations(std::size_t first, std::size_t step, float* re, float* im, std::size_t n) {
+        for (std::size_t at = 0; at < n; at += 2048) {
+            const std::size_t m = std::min<std::size_t>(2048, n - at);
+            for (std::size_t g = first; g < gens.size(); g += step) gens[g]->add(re + at, im + at, m);
+        }
+    }
+    void stopWorkers() {
+        {
+            std::lock_guard<std::mutex> lock(poolMutex);
+            quit = true;
+        }
+        poolWake.notify_all();
+        for (std::size_t w = 0; w < workers.size(); ++w) {
+            workers[w]->thread.join();
+            delete workers[w];
+        }
+        workers.clear();
+        quit = false;
+    }
+    void setWorkers(int n) {
+        n = std::max(0, std::min(n, 16));
+        if (static_cast<std::size_t>(n) == workers.size()) return;
+        stopWorkers();
+        for (int w = 0; w < n; ++w) workers.push_back(new Worker);
+        for (int w = 0; w < n; ++w) workers[static_cast<std::size_t>(w)]->thread = std::thread(&Impl::work, this, static_cast<std::size_t>(w));
+    }
+
+    Impl(double rate, double c)
+        : fs(rate > 0 ? rate : 2048000), center(c), noiseRng(0x5DEECE66DULL), job(0), jobN(0), pending(0), quit(false) {
         // -42 dBFS of noise in total: a realistic floor, and enough (0.7 LSB
         // rms) to dither the 8-bit quantiser.  With less, the quantiser's
         // intermodulation lands exactly on other stations of the regular
@@ -565,7 +695,10 @@ struct DemoSource::Impl {
         noiseSigma = static_cast<float>(std::sqrt(std::pow(10.0, -42.0 / 10.0) / 2.0));
         build();
     }
-    ~Impl() { clear(); }
+    ~Impl() {
+        stopWorkers();
+        clear();
+    }
     void clear() {
         for (std::size_t i = 0; i < gens.size(); ++i) delete gens[i];
         gens.clear();
@@ -696,7 +829,31 @@ struct DemoSource::Impl {
             re[i] = sg * noiseRng.gauss();
             im[i] = sg * noiseRng.gauss();
         }
-        for (std::size_t g = 0; g < gens.size(); ++g) gens[g]->add(&re[0], &im[0], n);
+        if (workers.empty() || gens.size() < 2) {
+            addStations(0, 1, &re[0], &im[0], n);
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(poolMutex);
+                jobN = n;
+                pending = workers.size();
+                ++job;
+            }
+            poolWake.notify_all();
+            const std::size_t k = workers.size() + 1;
+            addStations(0, k, &re[0], &im[0], n);
+            {
+                std::unique_lock<std::mutex> lock(poolMutex);
+                poolDone.wait(lock, [&] { return pending == 0; });
+            }
+            for (std::size_t w = 0; w < workers.size(); ++w) {
+                const float* wr = &workers[w]->re[0];
+                const float* wi = &workers[w]->im[0];
+                for (std::size_t i = 0; i < n; ++i) {
+                    re[i] += wr[i];
+                    im[i] += wi[i];
+                }
+            }
+        }
         bytes.resize(2 * n);
         // Quantise like the stick: 127.5 + 127.5 * x, rounded, clipped.
         for (std::size_t i = 0; i < n; ++i) {
@@ -769,5 +926,7 @@ void DemoSource::keepClear(double loHz, double hiHz) {
 }
 
 void DemoSource::generate(std::size_t n, std::vector<std::uint8_t>& bytes) { impl_->generate(n, bytes); }
+
+void DemoSource::setWorkers(int n) { impl_->setWorkers(n); }
 
 }  // namespace dsp
