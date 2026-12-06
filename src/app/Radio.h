@@ -318,6 +318,14 @@ public:
     bool basebandRecording() const;
     double basebandSeconds() const;
 
+    // Digital TV (ISDB-T, DVB-T2): the decoded transport stream as it comes
+    // (188-byte packets, the whole multiplex) into a .ts file.  Same file
+    // rules as startRecording; ends by itself on a write error.
+    bool startTsRecording(const std::string& path, std::string& error, bool numbered = false, std::string* used = 0);
+    void stopTsRecording();
+    bool tsRecording() const;
+    double tsRecordedMegabytes() const;
+
     RadioSettings settings() const;
     void snapshot(Snapshot& out) const;
     std::string sourceName() const;
@@ -462,6 +470,9 @@ private:
     void finishWav();
     FILE* wav_;
     FILE* iqRec_;                 // baseband recording (guarded by mutex_)
+    FILE* tsRec_ = nullptr;       // transport stream recording (guarded by mutex_)
+    unsigned long long tsRecBytes_ = 0;
+    std::vector<unsigned char> tsBuf_;  // (the DSP thread's)
     unsigned long long iqRecBytes_;
     double iqRecRate_;
     unsigned long wavFrames_;

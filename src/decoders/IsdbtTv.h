@@ -49,6 +49,12 @@ const std::vector<TvChannel>& isdbtChannels();
 bool isdbtChannelNear(double hz, TvChannel& out, double within = 150e3);
 
 struct TvInfo {
+    std::string standard = "ISDB-T";      // or "DVB-T2"
+    // DVB-T2 (and any other standard but ISDB-T): the signal, as rows of
+    // label and value for the TV screen (ISDB-T's come from rx).
+    std::vector<std::pair<std::string, std::string> > signal;
+    int lcn = -1;                         // the service shown's logical channel number
+    bool encrypted = false;               // the service shown is scrambled
     dtv::isdbt::RxStatus rx;
     std::string network;                  // NIT network name
     unsigned serviceId = 0;               // the service shown

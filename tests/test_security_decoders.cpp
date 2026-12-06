@@ -61,7 +61,10 @@
 #include "decoders/DrmInternal.h"
 #include "decoders/Vdl2.h"
 #include "decoders/Drm.h"
+#include "decoders/Dvbt2Tv.h"
 #include "decoders/IsdbtTv.h"
+#include "dtv/Dvbt2Rx.h"
+#include "dtv/Dvbt2Tx.h"
 #include "dtv/H264.h"
 #include "dtv/IsdbtDemo.h"
 #include "dtv/Latm.h"
@@ -1106,6 +1109,137 @@ void testDtv() {
     }
 }
 
+
+// DVB-T2: hostile signalling through the test modulator (L1-pre and L1-post
+// fields no transmitter should send, BB headers with impossible lengths),
+// Annex A text, and the decoder with NaN IQ and impossible rates.
+void testDvbt2() {
+    using namespace dtv::t2;
+    TxConfig c;
+    c.shape.fft = 2048;
+    c.shape.guard = G1_4;
+    c.shape.pp = 1;
+    c.shape.dataSymbols = 40;
+    c.l1Mod = 1;
+    TxPlp p;
+    p.mod = Qpsk;
+    p.rate = CodeRate::R1_2;
+    p.size = FecSize::Short;
+    p.blocks = 3;
+    p.tiBlocks = 1;
+    c.plps.push_back(p);
+    Lcg r(7);
+    int rounds = 0, held = 0;
+    for (int round = 0; round < 24; ++round) {
+        const int kind = round == 23 ? 11 : round % 12 == 11 ? 12 : round % 12;
+        TxConfig k = c;
+        k.tamper = [&r, kind](L1Pre& pre, L1Post& post) {
+            PlpInfo& q = post.plps[0];
+            switch (kind) {
+            case 11: break;  // honest L1 (its BB headers are the hostile part)
+            case 0: q.numBlocks = 1023; break;                          // more cells than the frame
+            case 1: q.start = (1 << 22) - 1; break;                    // past the frame
+            case 2: q.mod = 7, q.cod = 7, q.fecType = 3; break;        // reserved values
+            case 3: q.tiLength = 255, q.numBlocks = 2; break;           // more TI blocks than FEC blocks
+            case 4: q.type = 2; break;                                   // sub-slices
+            case 5: q.tiType = true, q.frameInterval = 0; break;
+            case 6:                                                      // 255 PLPs (L1-post bigger than its cells)
+                {
+                    const PlpInfo copy = q;  // (q is in the vector that grows)
+                    for (int i = 0; i < 254; ++i) post.plps.push_back(copy);
+                }
+                break;
+            case 7: pre.numDataSymbols = 4095; break;
+            case 8: pre.pilotPattern = 15, pre.guard = 7; break;
+            case 9: pre.l1PostSize = (1 << 18) - 1, pre.l1PostInfoSize = (1 << 18) - 1; break;
+            case 10: pre.l1Mod = 15, pre.s1 = 7, pre.baseLite = true; break;
+            case 12:                                                     // random fields
+                q.start = static_cast<int>(r.next() % (1 << 22));
+                q.numBlocks = static_cast<int>(r.next() % 1024);
+                q.mod = static_cast<int>(r.next() % 8);
+                q.cod = static_cast<int>(r.next() % 8);
+                q.tiLength = static_cast<int>(r.next() % 256);
+                pre.numDataSymbols = static_cast<int>(r.next() % 4096);
+                break;
+            }
+        };
+        if (round >= 12)  // and BB headers with impossible lengths and offsets
+            k.tamperBb = [&r](BbHeader& h) {
+                h.dfl = static_cast<int>(r.next() % 65536);
+                h.syncd = static_cast<int>(r.next() % 65536);
+                h.npd = (r.next() & 1) != 0;
+                h.issyi = (r.next() & 3) == 0;
+                h.tsGs = static_cast<int>(r.next() % 4);
+            };
+        Dvbt2Tx tx(k);
+        if (!tx.valid()) continue;
+        std::vector<Cf> s(20000, Cf(0, 0));
+        std::vector<std::uint8_t> ts(188 * 300, 0x11);
+        for (std::size_t i = 0; i < ts.size(); i += 188) ts[i] = 0x47;
+        for (int f = 0; f < 3; ++f) {
+            tx.push(0, &ts[0], ts.size());
+            tx.frame(s);
+        }
+        s.resize(s.size() + 250000, Cf(0, 0));
+        Dvbt2Rx rx;
+        rx.setWorkers(round & 1 ? 2 : 0);
+        std::vector<std::uint8_t> out;
+        for (std::size_t i = 0; i < s.size(); i += 30000) {
+            rx.process(&s[i], std::min<std::size_t>(30000, s.size() - i));
+            rx.takeTs(out);
+        }
+        rx.flush();
+        rx.takeTs(out);
+        ++rounds;
+        if (out.size() % 188 == 0 && out.size() < 188u * 100000) ++held;
+    }
+    check(rounds == 24 && held == rounds, "DVB-T2: 24 frames of hostile L1-pre / L1-post (sizes, starts, reserved values, 255 PLPs) and BB headers",
+          std::to_string(held) + " of " + std::to_string(rounds));
+    // BB headers: random bits with a good CRC, parsed.
+    {
+        int parsed = 0;
+        for (int i = 0; i < 2000; ++i) {
+            std::uint8_t b[80];
+            for (int j = 0; j < 72; ++j) b[j] = static_cast<std::uint8_t>(r.next() & 1);
+            const std::uint8_t crc = static_cast<std::uint8_t>(crc8Bits(b, 72) ^ (r.next() & 1));
+            for (int j = 0; j < 8; ++j) b[72 + j] = static_cast<std::uint8_t>((crc >> (7 - j)) & 1);
+            BbHeader h;
+            if (parseBbHeader(b, h)) ++parsed;
+        }
+        check(parsed > 0, "DVB-T2: 2000 random BB headers with good CRCs (normal and high-efficiency mode)");
+    }
+    // Annex A text: every selector, truncated, and the diacritics at the end.
+    {
+        std::size_t longest = 0;
+        for (int i = 0; i < 3000; ++i) {
+            Bytes t(r.next() % 40);
+            for (std::size_t j = 0; j < t.size(); ++j) t[j] = static_cast<unsigned char>(r.next());
+            if (!t.empty() && (i & 1)) t[0] = static_cast<unsigned char>(r.next() % 0x20);
+            if (t.size() > 1 && (i & 2)) t[t.size() - 1] = 0xc2;  // a diacritic with no letter
+            const std::string s = dtv::siText(t.empty() ? nullptr : &t[0], t.size(), dtv::kTextIso6937);
+            longest = std::max(longest, s.size());
+        }
+        check(longest <= 40 * 4, "DVB-T2: Annex A text, 3000 random strings (every selector, ISO 6937 diacritics at the end)");
+    }
+    // The decoder: NaN / infinite IQ, impossible rates.
+    {
+        dec::Dvbt2Decoder d;
+        std::vector<std::complex<float> > iq(60000);
+        for (std::size_t i = 0; i < iq.size(); ++i) {
+            const unsigned k = r.next() % 50;
+            const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+            iq[i] = k == 0 ? std::complex<float>(nan, 0) : k == 1 ? std::complex<float>(inf, -inf)
+                                                                   : std::complex<float>((r.next() % 200) / 100.f - 1, (r.next() % 200) / 100.f - 1);
+        }
+        const double rates[] = {std::numeric_limits<double>::quiet_NaN(), 0, -2e6, 1e6, 64e6 / 7, 1e12, std::numeric_limits<double>::infinity()};
+        for (double rate : rates) d.processIq(&iq[0], iq.size(), rate, 570e6, 570e6);
+        for (int i = 0; i < 8; ++i) d.processIq(&iq[0], iq.size(), 64e6 / 7, std::numeric_limits<double>::quiet_NaN(), 570e6);
+        std::vector<float> a;
+        d.takeAudio(a);
+        check(a.empty() && !d.status().locked, "DVB-T2: NaN / infinite IQ and NaN, 0, negative, 1 THz and infinite rates");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1118,6 +1252,7 @@ int main() {
     testCodecs();
     testRates();
     testDtv();
+    testDvbt2();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -104,6 +104,11 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
             p.mode = dsp::Mode::WFM;  // (the segment clear of its DC spike); the decoder plays the sound
             p.bandwidth = 0;
             break;
+        case dec::Kind::Dvbt2:  // IQ: the stick on the channel's centre (7.6 MHz of 9.14 MS/s leaves no
+            p.mode = dsp::Mode::WFM;  // room to move it; the receiver erases the carriers on its DC)
+            p.bandwidth = 0;
+            p.centerOnDial = true;
+            break;
         case dec::Kind::Adsb:   // IQ: the stick centred on 1090 MHz (the pulses spread ~1 MHz each side)
             p.mode = dsp::Mode::AM;
             p.bandwidth = 0;

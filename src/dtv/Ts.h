@@ -40,6 +40,7 @@
 namespace dtv {
 
 const std::size_t kTsPacket = 188;
+const int kTextIso6937 = 6937;  // siText's DVB default table
 
 // Stream types (PMT) the decoders know.
 enum StreamType : std::uint8_t {
@@ -59,7 +60,13 @@ struct EsInfo {
     std::uint16_t pid = 0;
     std::uint8_t type = 0;
     std::string language;  // ISO 639 (descriptor 0x0a), if given
+    // For private data (0x06): the DVB descriptor that says what it is
+    // (0x6a AC-3, 0x7a E-AC-3, 0x7c AAC, 0x59 subtitles, 0x56 teletext), 0.
+    std::uint8_t dvbTag = 0;
+    bool ca = false;  // a CA descriptor (0x09) on the stream
 };
+// "HEVC", "AAC (LATM)", "E-AC-3", "subtitles", ...
+const char* streamName(const EsInfo& e);
 
 struct Event {
     std::uint16_t id = 0;
@@ -77,6 +84,12 @@ struct Service {
     std::vector<EsInfo> streams;
     Event present, following;
     bool hasPmt = false;
+    int lcn = -1;          // logical channel number (NIT descriptor 0x83), -1: none
+    bool freeCa = false;   // SDT free_CA_mode: some streams scrambled
+    bool caPmt = false;    // a CA descriptor in its PMT
+    bool scrambledSeen = false;  // its video / audio packets came scrambled
+    // Encrypted: the packets say so, or (before they are seen) the tables.
+    bool scrambled() const { return scrambledSeen || freeCa || caPmt; }
     // The first video / audio stream (0 if none).
     std::uint16_t videoPid() const;
     std::uint16_t audioPid() const;
@@ -121,6 +134,9 @@ public:
     // Goes up whenever a table changes what services() says.
     unsigned generation() const { return generation_; }
     const TsStats& stats() const { return stats_; }
+    // DVB (EN 300 468): text without a selector is ISO 6937.  Off (ISDB):
+    // ISO 8859-15.
+    void setDvb(bool on) { textTable_ = on ? kTextIso6937 : 15; }
 
 private:
     struct PidState {
@@ -143,6 +159,11 @@ private:
     std::map<std::uint16_t, PidState> pids_;
     std::set<std::uint16_t> psiPids_, pesPids_;
     std::map<std::uint16_t, Service> services_;
+    std::map<std::uint32_t, int> lcns_;     // (tsid << 16 | sid) -> LCN, from the NIT
+    std::set<std::uint16_t> scrambledPids_; // PIDs seen with scrambling bits
+    int textTable_;
+    void applyLcns();
+    void markScrambled();
     std::uint16_t tsid_;
     std::string networkName_;
     long long clock_;
@@ -155,8 +176,9 @@ private:
     std::function<void(const Pes&)> pesHandler_;
 };
 
-// SI text (with or without a character-table selector) to UTF-8.
-std::string siText(const std::uint8_t* p, std::size_t n);
+// SI text (with or without a character-table selector) to UTF-8.  Without
+// a selector, defaultTable: 15 (ISO 8859-15, ISDB) or kTextIso6937 (DVB).
+std::string siText(const std::uint8_t* p, std::size_t n, int defaultTable = 15);
 // UTF-8 to ISO 8859-15 (what TsMux writes; no selector byte).
 std::string toLatin9(const std::string& utf8);
 // MJD + BCD hh mm ss (5 bytes) to seconds since 1970; -1 if undefined.
@@ -172,6 +194,8 @@ public:
         std::uint16_t id;
         std::uint8_t type;
         std::string provider, name;
+        bool freeCa;  // free_CA_mode: some of its streams scrambled
+        SdtEntry() : id(0), type(0), freeCa(false) {}
     };
 
     // A PSI section with section_syntax_indicator = 1 and its CRC.

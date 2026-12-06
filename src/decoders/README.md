@@ -2,11 +2,13 @@
 
 Twenty-one decoders behind one interface, each also usable alone through its own
 header. Input: mono demodulated audio (any rate from 8 kHz up), or the stick's IQ
-for VDL2, AIS, ADS-B, DAB, DRM and ISDB-T. Output: text (pictures for fax and SSTV, columns for
+for VDL2, AIS, ADS-B, DAB, DRM, ISDB-T and DVB-T2. Output: text (pictures for fax and SSTV, columns for
 Hellschreiber, the time and the PC clock's error for time signals; for DAB and
-DRM also sound, a station list and slideshow pictures; for ISDB-T the TV picture). No threads, no devices,
-no terminal: the standard library, libtuiradio-dsp's FFT and, for DAB and DRM's
-sound, libtuiradio-codecs; ISDB-T also libtuiradio-dtv.
+DRM also sound, a station list and slideshow pictures; for ISDB-T the TV picture; for DVB-T2 the
+multiplex's services and sound). No threads (one exception: DVB-T2's LDPC runs on worker threads,
+`setWorkers(1)` keeps it inline), no devices, no terminal: the standard library,
+libtuiradio-dsp's FFT and, for DAB and DRM's sound, libtuiradio-codecs; ISDB-T and DVB-T2 also
+libtuiradio-dtv.
 
 | Decoder | Header | Class | What it reads |
 |---|---|---|---|
@@ -31,6 +33,7 @@ sound, libtuiradio-codecs; ISDB-T also libtuiradio-dtv.
 | Heard | `Heard.h` | `dec::HeardList` | every FT8/FT4/WSPR decode, band by band: stations, countries, farthest, open directions, trend |
 | DAB / DAB+ | `Dab.h` | `dec::DabDecoder` | digital radio from IQ at 2.048 MS/s (Band III, 5A–13F): lock, FIC, the ensemble and its stations, DAB+ (AAC) and classic DAB (MP2) sound through libtuiradio-codecs, dynamic label text, MOT slideshow and SPI logos; choose a station with `selectService` |
 | ISDB-T TV | `IsdbtTv.h` | `dec::IsdbtDecoder` | one-seg digital television (Brazil ISDB-Tb, Japan, Latin America) from IQ at 1.02 MS/s up (2.031746 best): the receiver, transport stream and H.264 decoder of libtuiradio-dtv, the sound (AAC / HE-AAC v2 in LATM) through libtuiradio-codecs; the picture as RGB with `takeVideoFrame`, timed against the sound; services, network, now / next, the station's clock; `tv()` for the details and the constellation; the channel list in `isdbtChannels()` |
+| DVB-T2 TV | `Dvbt2Tv.h` | `dec::Dvbt2Decoder` | DVB-T2 television (Europe) from IQ at 9.142857 MS/s (64/7; up to 20 MS/s resampled): libtuiradio-dtv's T2 receiver and transport stream; the services by logical channel number, encrypted ones marked, a free-to-air one with sound chosen; its sound (AAC / HE-AAC in LATM or ADTS, MPEG Layer II); now / next, network, clock; `tv()` with signal rows; `setKeepTs` / `takeTs` for recordings; `setWorkers` for the FEC threads; the picture (HEVC) named, not decoded; the channel list in `dvbtChannels()` |
 | DRM | `Drm.h` | `dec::DrmDecoder` | Digital Radio Mondiale from IQ (48 kS/s up): robustness modes A–D, every occupancy, 4/16/64-QAM, FAC and SDC, up to four services, AAC sound (with SBR/PS) through libtuiradio-codecs, text messages, MOT slideshow, Journaline pages; xHE-AAC is recognised but not played |
 | VARA HF | `vara/Vara.h` | `dec::vara::VaraDecoder` | VARA HF frames (Winlink) from USB audio centred on 1500 Hz, any rate: every level of 500, 2300 and 2750 Hz (tone-shift, PSK, OFDM with a trellis/iterative receiver), the generator seeds learned from the air, beacons, CQ callsign frames, control frames, Morse IDs, the tuning tone, compressed text, transmissions and files; `view()` for a panel; `decodeRecording()` for a WAV/FLAC file; every setting in `VaraOptions.h`. A C++11 port of vara-by-ear (MIT); the protocol in docs/VARA-HF.md |
 | AX.25 / APRS | `Ax25.h` | `dec::Ax25Decoder` | packet radio: AFSK 1200 (VHF), AFSK 300 (HF), G3RUH 9600; frames with digipeater paths; APRS positions (plain, compressed, Mic-E), weather, messages, status, objects, items, telemetry |

@@ -69,11 +69,237 @@ unsigned latin9(std::uint8_t b) {
     }
 }
 
+// ISO 8859-9's six differences from 8859-1 (Turkish).
+unsigned latin5(std::uint8_t b) {
+    switch (b) {
+    case 0xd0: return 0x011e;
+    case 0xdd: return 0x0130;
+    case 0xde: return 0x015e;
+    case 0xf0: return 0x011f;
+    case 0xfd: return 0x0131;
+    case 0xfe: return 0x015f;
+    default: return b;
+    }
+}
+
+// ISO 6937 (EN 300 468 Annex A table 00, the DVB default): 0xa0..0xff
+// (0: none; 0xc1..0xcf are the diacritics, which come before their letter).
+// 0xa4 is the euro sign, as broadcasters use it.
+const std::uint16_t kIso6937[96] = {
+    0x00A0, 0x00A1, 0x00A2, 0x00A3, 0x20AC, 0x00A5, 0x0023, 0x00A7,
+    0x00A4, 0x2018, 0x201C, 0x00AB, 0x2190, 0x2191, 0x2192, 0x2193,
+    0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00D7, 0x00B5, 0x00B6, 0x00B7,
+    0x00F7, 0x2019, 0x201D, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x00BF,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x2015, 0x00B9, 0x00AE, 0x00A9, 0x2122, 0x266A, 0x00AC, 0x00A6,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x215B, 0x215C, 0x215D, 0x215E,
+    0x2126, 0x00C6, 0x0110, 0x00AA, 0x0126, 0x0000, 0x0132, 0x013F,
+    0x0141, 0x00D8, 0x0152, 0x00BA, 0x00DE, 0x0166, 0x014A, 0x0149,
+    0x0138, 0x00E6, 0x0111, 0x00F0, 0x0127, 0x0131, 0x0133, 0x0140,
+    0x0142, 0x00F8, 0x0153, 0x00DF, 0x00FE, 0x0167, 0x014B, 0x00AD,
+};
+
+struct Composed {
+    std::uint8_t mark;
+    char base;
+    std::uint16_t cp;
+};
+const Composed kComposed[] = {
+    {0xC1, 'A', 0x00C0},
+    {0xC1, 'E', 0x00C8},
+    {0xC1, 'I', 0x00CC},
+    {0xC1, 'O', 0x00D2},
+    {0xC1, 'U', 0x00D9},
+    {0xC1, 'a', 0x00E0},
+    {0xC1, 'e', 0x00E8},
+    {0xC1, 'i', 0x00EC},
+    {0xC1, 'o', 0x00F2},
+    {0xC1, 'u', 0x00F9},
+    {0xC2, 'A', 0x00C1},
+    {0xC2, 'E', 0x00C9},
+    {0xC2, 'I', 0x00CD},
+    {0xC2, 'O', 0x00D3},
+    {0xC2, 'U', 0x00DA},
+    {0xC2, 'Y', 0x00DD},
+    {0xC2, 'a', 0x00E1},
+    {0xC2, 'e', 0x00E9},
+    {0xC2, 'i', 0x00ED},
+    {0xC2, 'o', 0x00F3},
+    {0xC2, 'u', 0x00FA},
+    {0xC2, 'y', 0x00FD},
+    {0xC2, 'C', 0x0106},
+    {0xC2, 'c', 0x0107},
+    {0xC2, 'L', 0x0139},
+    {0xC2, 'l', 0x013A},
+    {0xC2, 'N', 0x0143},
+    {0xC2, 'n', 0x0144},
+    {0xC2, 'R', 0x0154},
+    {0xC2, 'r', 0x0155},
+    {0xC2, 'S', 0x015A},
+    {0xC2, 's', 0x015B},
+    {0xC2, 'Z', 0x0179},
+    {0xC2, 'z', 0x017A},
+    {0xC3, 'A', 0x00C2},
+    {0xC3, 'E', 0x00CA},
+    {0xC3, 'I', 0x00CE},
+    {0xC3, 'O', 0x00D4},
+    {0xC3, 'U', 0x00DB},
+    {0xC3, 'a', 0x00E2},
+    {0xC3, 'e', 0x00EA},
+    {0xC3, 'i', 0x00EE},
+    {0xC3, 'o', 0x00F4},
+    {0xC3, 'u', 0x00FB},
+    {0xC3, 'C', 0x0108},
+    {0xC3, 'c', 0x0109},
+    {0xC3, 'G', 0x011C},
+    {0xC3, 'g', 0x011D},
+    {0xC3, 'H', 0x0124},
+    {0xC3, 'h', 0x0125},
+    {0xC3, 'J', 0x0134},
+    {0xC3, 'j', 0x0135},
+    {0xC3, 'S', 0x015C},
+    {0xC3, 's', 0x015D},
+    {0xC3, 'W', 0x0174},
+    {0xC3, 'w', 0x0175},
+    {0xC3, 'Y', 0x0176},
+    {0xC3, 'y', 0x0177},
+    {0xC4, 'A', 0x00C3},
+    {0xC4, 'N', 0x00D1},
+    {0xC4, 'O', 0x00D5},
+    {0xC4, 'a', 0x00E3},
+    {0xC4, 'n', 0x00F1},
+    {0xC4, 'o', 0x00F5},
+    {0xC4, 'I', 0x0128},
+    {0xC4, 'i', 0x0129},
+    {0xC4, 'U', 0x0168},
+    {0xC4, 'u', 0x0169},
+    {0xC5, 'A', 0x0100},
+    {0xC5, 'a', 0x0101},
+    {0xC5, 'E', 0x0112},
+    {0xC5, 'e', 0x0113},
+    {0xC5, 'I', 0x012A},
+    {0xC5, 'i', 0x012B},
+    {0xC5, 'O', 0x014C},
+    {0xC5, 'o', 0x014D},
+    {0xC5, 'U', 0x016A},
+    {0xC5, 'u', 0x016B},
+    {0xC6, 'A', 0x0102},
+    {0xC6, 'a', 0x0103},
+    {0xC6, 'G', 0x011E},
+    {0xC6, 'g', 0x011F},
+    {0xC6, 'U', 0x016C},
+    {0xC6, 'u', 0x016D},
+    {0xC7, 'C', 0x010A},
+    {0xC7, 'c', 0x010B},
+    {0xC7, 'E', 0x0116},
+    {0xC7, 'e', 0x0117},
+    {0xC7, 'G', 0x0120},
+    {0xC7, 'g', 0x0121},
+    {0xC7, 'I', 0x0130},
+    {0xC7, 'Z', 0x017B},
+    {0xC7, 'z', 0x017C},
+    {0xC8, 'A', 0x00C4},
+    {0xC8, 'E', 0x00CB},
+    {0xC8, 'I', 0x00CF},
+    {0xC8, 'O', 0x00D6},
+    {0xC8, 'U', 0x00DC},
+    {0xC8, 'a', 0x00E4},
+    {0xC8, 'e', 0x00EB},
+    {0xC8, 'i', 0x00EF},
+    {0xC8, 'o', 0x00F6},
+    {0xC8, 'u', 0x00FC},
+    {0xC8, 'y', 0x00FF},
+    {0xC8, 'Y', 0x0178},
+    {0xCA, 'A', 0x00C5},
+    {0xCA, 'a', 0x00E5},
+    {0xCA, 'U', 0x016E},
+    {0xCA, 'u', 0x016F},
+    {0xCB, 'C', 0x00C7},
+    {0xCB, 'c', 0x00E7},
+    {0xCB, 'G', 0x0122},
+    {0xCB, 'K', 0x0136},
+    {0xCB, 'k', 0x0137},
+    {0xCB, 'L', 0x013B},
+    {0xCB, 'l', 0x013C},
+    {0xCB, 'N', 0x0145},
+    {0xCB, 'n', 0x0146},
+    {0xCB, 'R', 0x0156},
+    {0xCB, 'r', 0x0157},
+    {0xCB, 'S', 0x015E},
+    {0xCB, 's', 0x015F},
+    {0xCB, 'T', 0x0162},
+    {0xCB, 't', 0x0163},
+    {0xCD, 'O', 0x0150},
+    {0xCD, 'o', 0x0151},
+    {0xCD, 'U', 0x0170},
+    {0xCD, 'u', 0x0171},
+    {0xCE, 'A', 0x0104},
+    {0xCE, 'a', 0x0105},
+    {0xCE, 'E', 0x0118},
+    {0xCE, 'e', 0x0119},
+    {0xCE, 'I', 0x012E},
+    {0xCE, 'i', 0x012F},
+    {0xCE, 'U', 0x0172},
+    {0xCE, 'u', 0x0173},
+    {0xCF, 'C', 0x010C},
+    {0xCF, 'c', 0x010D},
+    {0xCF, 'D', 0x010E},
+    {0xCF, 'd', 0x010F},
+    {0xCF, 'E', 0x011A},
+    {0xCF, 'e', 0x011B},
+    {0xCF, 'L', 0x013D},
+    {0xCF, 'l', 0x013E},
+    {0xCF, 'N', 0x0147},
+    {0xCF, 'n', 0x0148},
+    {0xCF, 'R', 0x0158},
+    {0xCF, 'r', 0x0159},
+    {0xCF, 'S', 0x0160},
+    {0xCF, 's', 0x0161},
+    {0xCF, 'T', 0x0164},
+    {0xCF, 't', 0x0165},
+    {0xCF, 'Z', 0x017D},
+    {0xCF, 'z', 0x017E},
+};
+
+unsigned compose6937(std::uint8_t mark, std::uint8_t base) {
+    for (std::size_t i = 0; i < sizeof kComposed / sizeof kComposed[0]; ++i)
+        if (kComposed[i].mark == mark && static_cast<std::uint8_t>(kComposed[i].base) == base) return kComposed[i].cp;
+    return base;  // a pair we do not have: the letter alone
+}
+
 }  // namespace
 
 bool isVideoStream(std::uint8_t t) { return t == StreamMpeg2Video || t == StreamH264 || t == StreamHevc || t == 0x01; }
 bool isAudioStream(std::uint8_t t) {
     return t == StreamMpeg1Audio || t == StreamMpeg2Audio || t == StreamAacAdts || t == StreamAacLatm || t == StreamAc3;
+}
+
+const char* streamName(const EsInfo& e) {
+    switch (e.type) {
+    case 0x01: return "MPEG-1 video";
+    case StreamMpeg2Video: return "MPEG-2 video";
+    case StreamMpeg1Audio: return "MPEG-1 audio";
+    case StreamMpeg2Audio: return "MPEG-2 audio";
+    case StreamAacAdts: return "AAC (ADTS)";
+    case StreamAacLatm: return "AAC (LATM)";
+    case StreamH264: return "H.264";
+    case StreamHevc: return "HEVC";
+    case StreamAc3: return "AC-3";
+    case 0x87: return "E-AC-3";
+    case 0x05: return "private sections";
+    case 0x06:
+        switch (e.dvbTag) {
+        case 0x6a: return "AC-3";
+        case 0x7a: return "E-AC-3";
+        case 0x7c: return "AAC";
+        case 0x59: return "subtitles";
+        case 0x56: return "teletext";
+        default: return "private data";
+        }
+    case 0x0b: case 0x0c: case 0x0d: return "data (DSM-CC)";
+    default: return "other";
+    }
 }
 
 std::uint16_t Service::videoPid() const {
@@ -98,11 +324,11 @@ std::uint8_t Service::audioType() const {
 }
 
 // ---------------------------------------------------------------------------
-std::string siText(const std::uint8_t* p, std::size_t n) {
+std::string siText(const std::uint8_t* p, std::size_t n, int defaultTable) {
     std::string out;
     if (!n) return out;
     std::size_t i = 0;
-    int table = 15;  // ISO 8859-15 (ABNT NBR 15603) unless told otherwise
+    int table = defaultTable;  // without a selector: ISO 8859-15 (ISDB), ISO 6937 (DVB)
     bool ucs2 = false, utf8 = false;
     if (p[0] < 0x20) {
         if (p[0] >= 0x01 && p[0] <= 0x0b) {
@@ -138,7 +364,13 @@ std::string siText(const std::uint8_t* p, std::size_t n) {
         const std::uint8_t b = p[i];
         if (b == 0x8a) out += '\n';
         else if (b < 0x20 || (b >= 0x7f && b < 0xa0)) continue;  // control and emphasis codes
-        else putUtf8(table == 15 ? latin9(b) : b, out);
+        else if (table == kTextIso6937 && b >= 0xa0) {
+            if (b >= 0xc1 && b <= 0xcf) {  // a diacritic: on the next letter
+                if (i + 1 < n && p[i + 1] >= 0x20 && p[i + 1] < 0x7f) putUtf8(compose6937(b, p[++i]), out);
+            } else if (kIso6937[b - 0xa0]) {
+                putUtf8(kIso6937[b - 0xa0], out);
+            }
+        } else putUtf8(table == 15 ? latin9(b) : table == 9 ? latin5(b) : b, out);
     }
     return out;
 }
@@ -183,13 +415,15 @@ void timeToMjdBcd(long long t, std::uint8_t* p) {
 }
 
 // ---------------------------------------------------------------------------
-TsDemux::TsDemux() { reset(); }
+TsDemux::TsDemux() : textTable_(15) { reset(); }
 
 void TsDemux::reset() {
     pids_.clear();
     psiPids_.clear();
     pesPids_.clear();
     services_.clear();
+    lcns_.clear();
+    scrambledPids_.clear();
     tsid_ = 0;
     networkName_.clear();
     clock_ = 0;
@@ -257,6 +491,10 @@ void TsDemux::feedPacket(const std::uint8_t* p) {
     const bool start = (p[1] & 0x40) != 0;
     const std::uint16_t pid = static_cast<std::uint16_t>((p[1] & 0x1f) << 8 | p[2]);
     if (pid == 0x1fff) return;
+    if ((p[3] & 0xc0) && !scrambledPids_.count(pid)) {  // transport_scrambling_control
+        scrambledPids_.insert(pid);
+        markScrambled();
+    }
     const bool psi = psiPids_.count(pid) != 0, pes = pesPids_.count(pid) != 0;
     if (!psi && !pes) return;
     const unsigned afc = (p[3] >> 4) & 3u, cc = p[3] & 0x0fu;
@@ -345,6 +583,7 @@ void TsDemux::onPat(const std::uint8_t* s, std::size_t n) {
         }
         psiPids_.insert(pid);
     }
+    if (!lcns_.empty()) applyLcns();
 }
 
 void TsDemux::onPmt(const std::uint8_t* s, std::size_t n) {
@@ -355,7 +594,11 @@ void TsDemux::onPmt(const std::uint8_t* s, std::size_t n) {
     if (end < 12) return;
     std::vector<EsInfo> streams;
     const std::uint16_t pcr = static_cast<std::uint16_t>(be16(s + 8) & 0x1fff);
-    std::size_t i = 12 + (be16(s + 10) & 0x0fffu);
+    const std::size_t pil = be16(s + 10) & 0x0fffu;
+    bool caProg = false;
+    for (std::size_t d = 12; d + 2 <= std::min(end, 12 + pil); d += 2 + s[d + 1])
+        if (s[d] == 0x09) caProg = true;
+    std::size_t i = 12 + pil;
     while (i + 5 <= end) {
         EsInfo es;
         es.type = s[i];
@@ -367,20 +610,29 @@ void TsDemux::onPmt(const std::uint8_t* s, std::size_t n) {
             const std::size_t len = s[d + 1];
             if (d + 2 + len > dend) break;
             if (s[d] == 0x0a && len >= 3) es.language.assign(reinterpret_cast<const char*>(s + d + 2), 3);
+            else if (s[d] == 0x09) es.ca = true;
+            else if (s[d] == 0x6a || s[d] == 0x7a || s[d] == 0x7c || s[d] == 0x59 || s[d] == 0x56) {
+                if (!es.dvbTag) es.dvbTag = s[d];
+            }
             d += 2 + len;
         }
         streams.push_back(es);
         i = d > dend ? d : dend;
     }
     Service& sv = it->second;
-    bool same = sv.hasPmt && sv.pcrPid == pcr && sv.streams.size() == streams.size();
+    bool ca = caProg;
+    for (std::size_t k = 0; k < streams.size(); ++k) ca = ca || streams[k].ca;
+    bool same = sv.hasPmt && sv.pcrPid == pcr && sv.streams.size() == streams.size() && sv.caPmt == ca;
     for (std::size_t k = 0; same && k < streams.size(); ++k)
-        same = sv.streams[k].pid == streams[k].pid && sv.streams[k].type == streams[k].type;
+        same = sv.streams[k].pid == streams[k].pid && sv.streams[k].type == streams[k].type &&
+               sv.streams[k].dvbTag == streams[k].dvbTag && sv.streams[k].language == streams[k].language;
     if (!same) {
         sv.streams = streams;
         sv.pcrPid = pcr;
         sv.hasPmt = true;
+        sv.caPmt = ca;
         ++generation_;
+        markScrambled();
     }
 }
 
@@ -389,8 +641,13 @@ void TsDemux::onSdt(const std::uint8_t* s, std::size_t n) {
     std::size_t i = 11;
     while (i + 5 <= end) {
         const std::uint16_t sid = static_cast<std::uint16_t>(be16(s + i));
+        const bool freeCa = (s[i + 3] & 0x10) != 0;
         const std::size_t dl = be16(s + i + 3) & 0x0fffu;
         std::size_t d = i + 5;
+        if (services_.count(sid) && services_[sid].freeCa != freeCa) {
+            services_[sid].freeCa = freeCa;
+            ++generation_;
+        }
         const std::size_t dend = std::min(end, d + dl);
         while (d + 2 <= dend) {
             const std::size_t len = s[d + 1];
@@ -402,8 +659,9 @@ void TsDemux::onSdt(const std::uint8_t* s, std::size_t n) {
                     const std::size_t nl = q[2 + pl];
                     if (3 + pl + nl <= len) {
                         Service& sv = services_[sid];
-                        const std::string prov = siText(q + 2, pl), name = siText(q + 3 + pl, nl);
+                        const std::string prov = siText(q + 2, pl, textTable_), name = siText(q + 3 + pl, nl, textTable_);
                         if (sv.id != sid || sv.name != name || sv.provider != prov || sv.type != q[0]) {
+                            sv.freeCa = freeCa;
                             sv.id = sid;
                             sv.type = q[0];
                             sv.provider = prov;
@@ -429,13 +687,62 @@ void TsDemux::onNit(const std::uint8_t* s, std::size_t n) {
         const std::size_t len = s[d + 1];
         if (d + 2 + len > dend) break;
         if (s[d] == 0x40) {
-            const std::string name = siText(s + d + 2, len);
+            const std::string name = siText(s + d + 2, len, textTable_);
             if (name != networkName_) {
                 networkName_ = name;
                 ++generation_;
             }
         }
         d += 2 + len;
+    }
+    // the transport streams: their services' logical channel numbers
+    // (descriptor 0x83, EICTA / NorDig: service_id, visible, 10-bit LCN)
+    std::size_t t = 10 + dl;
+    if (t + 2 > end) return;
+    const std::size_t tend = std::min(end, t + 2 + (be16(s + t) & 0x0fffu));
+    t += 2;
+    while (t + 6 <= tend) {
+        const std::uint16_t tsid = static_cast<std::uint16_t>(be16(s + t));
+        const std::size_t tl = be16(s + t + 4) & 0x0fffu;
+        std::size_t e = t + 6;
+        const std::size_t eend = std::min(tend, e + tl);
+        while (e + 2 <= eend) {
+            const std::size_t len = s[e + 1];
+            if (e + 2 + len > eend) break;
+            if (s[e] == 0x83)
+                for (std::size_t k = 0; k + 4 <= len; k += 4) {
+                    const std::uint8_t* q = s + e + 2 + k;
+                    lcns_[static_cast<std::uint32_t>(tsid) << 16 | be16(q)] = static_cast<int>(be16(q + 2) & 0x03ffu);
+                }
+            e += 2 + len;
+        }
+        t = eend;
+    }
+    applyLcns();
+}
+
+void TsDemux::applyLcns() {
+    for (std::map<std::uint16_t, Service>::iterator it = services_.begin(); it != services_.end(); ++it) {
+        std::map<std::uint32_t, int>::const_iterator l = lcns_.find(static_cast<std::uint32_t>(tsid_) << 16 | it->first);
+        const int lcn = l == lcns_.end() ? -1 : l->second;
+        if (it->second.lcn != lcn) {
+            it->second.lcn = lcn;
+            ++generation_;
+        }
+    }
+}
+
+void TsDemux::markScrambled() {
+    for (std::map<std::uint16_t, Service>::iterator it = services_.begin(); it != services_.end(); ++it) {
+        Service& sv = it->second;
+        bool seen = false;
+        for (std::size_t k = 0; k < sv.streams.size() && !seen; ++k)
+            seen = scrambledPids_.count(sv.streams[k].pid) != 0 &&
+                   (isVideoStream(sv.streams[k].type) || isAudioStream(sv.streams[k].type));
+        if (sv.scrambledSeen != seen) {
+            sv.scrambledSeen = seen;
+            ++generation_;
+        }
     }
 }
 
@@ -461,8 +768,8 @@ void TsDemux::onEit(const std::uint8_t* s, std::size_t n) {
                 const std::size_t nl = q[3];
                 if (4 + nl + 1 <= len) {
                     const std::size_t tl = q[4 + nl];
-                    e.name = siText(q + 4, nl);
-                    if (5 + nl + tl <= len) e.text = siText(q + 5 + nl, tl);
+                    e.name = siText(q + 4, nl, textTable_);
+                    if (5 + nl + tl <= len) e.text = siText(q + 5 + nl, tl, textTable_);
                     e.valid = true;
                 }
             }
@@ -619,7 +926,7 @@ std::vector<std::uint8_t> TsMux::sdt(std::uint16_t tsid, std::uint16_t onid, con
         putText(d, services[i].name);
         put16(b, services[i].id);
         b.push_back(0xfc);
-        put16(b, 0x8000u | (d.size() + 2));  // running, not scrambled
+        put16(b, (services[i].freeCa ? 0x9000u : 0x8000u) | (d.size() + 2));  // running; free_CA_mode
         b.push_back(0x48);
         b.push_back(static_cast<std::uint8_t>(d.size()));
         b.insert(b.end(), d.begin(), d.end());

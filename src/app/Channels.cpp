@@ -21,6 +21,7 @@
 #include "Bands.h"
 #include "../decoders/Ft8.h"
 #include "../decoders/IsdbtTv.h"
+#include "../decoders/Dvbt2Tv.h"
 
 namespace app {
 
@@ -172,6 +173,17 @@ std::vector<Channel> make(dec::Kind k) {
             }
             return v;
         }
+        case dec::Kind::Dvbt2: {
+            std::vector<Channel> v;
+            const std::vector<dec::TvChannel>& d = dec::dvbtChannels();
+            for (std::size_t i = 0; i < d.size(); ++i) {
+                Channel c;
+                c.name = "TV " + std::to_string(d[i].number);
+                c.hz = d[i].hz;
+                v.push_back(c);
+            }
+            return v;
+        }
         default: return std::vector<Channel>();  // SpeedX: none yet (the protocol is still being settled)
     }
 }
@@ -212,6 +224,7 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Meshtastic: return "LongFast default channel, by region";
         case dec::Kind::Dstar: return "DV simplex calling; repeaters on their outputs";
         case dec::Kind::Isdbt: return "Brazil ISDB-Tb channels (VHF 7-13, UHF 14-51)";
+        case dec::Kind::Dvbt2: return "Europe TV channels (VHF 5-12, UHF 21-48)";
     }
     return std::string();
 }

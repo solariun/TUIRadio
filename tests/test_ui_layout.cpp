@@ -931,6 +931,27 @@ int main() {
             check(screen.contains("TV 14") && screen.contains("TUIRadio Demo") && screen.contains("16QAM 2/3") && screen.contains("MER"),
                   "ISDB-T: the channel and network in the title, the modulation and MER in the signal table");
             check(screen.contains("constellation") && screen.contains("Station clock"), "ISDB-T: the constellation, the station's clock");
+            {  // Record TS: the multiplex into a .ts file (here into the test's folder; the menu's goes to the Recorder's)
+                std::string e, path;
+                const bool started = radio.startTsRecording(std::string(dir) + "/mux", e, true, &path);
+                run(ui, screen, 3);
+                const bool shown = screen.contains("REC TS");
+                ui.app().trigger("tv.record");  // (recording: the action stops it)
+                run(ui, screen, 0.3);
+                std::vector<unsigned char> b;
+                if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
+                    unsigned char buf[65536];
+                    std::size_t n;
+                    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) b.insert(b.end(), buf, buf + n);
+                    std::fclose(f);
+                }
+                bool synced = b.size() >= 188 * 100 && b.size() % 188 == 0;
+                for (std::size_t i = 0; synced && i < b.size(); i += 188) synced = b[i] == 0x47;
+                check(started && shown && synced && !radio.tsRecording() && path.size() > 3 && path.compare(path.size() - 3, 3, ".ts") == 0,
+                      "ISDB-T: Record TS writes whole 188-byte packets to a .ts file; the status bar shows it; the action stops it",
+                      path + ": " + std::to_string(b.size()) + " bytes " + e);
+                std::remove(path.c_str());
+            }
             screen.key('P');
             run(ui, screen, 0.5);
             check(pictureCells() < 20 && screen.contains("TUIRadio TV"), "P: back to the radio's view, the service in the decoder panel");
@@ -940,6 +961,33 @@ int main() {
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(pictureCells() < 20, "decoder off: the radio's view again");
+        }
+
+        // ---- DVB-T2: no demo multiplex; the decoder on, the channel and the TV
+        // screen; Left / Right step the Europe channels.
+        {
+            radio.tune(571.5e6);  // off the channel: starting the decoder tunes to channel 33
+            ui.app().trigger("decoder.DVBT2");
+            run(ui, screen, 0.8);
+            app::Snapshot sn;
+            radio.snapshot(sn);
+            check(sn.decoderOn && sn.decoderKind == dec::Kind::Dvbt2 && std::fabs(radio.settings().frequency - 570e6) < 1,
+                  "DVB-T2: the decoder on, tuned to channel 33 (570 MHz)", std::to_string(radio.settings().frequency) + " Hz");
+            // The demo band runs at its one rate (it refuses 9.142857 MS/s): the
+            // decoder says what it needs, on the TV screen.
+            check(screen.contains("DVB-T2 TV 33") && screen.contains("DVB-T2 needs about 9.14 MS/s"),
+                  "DVB-T2: the TV screen titled with the channel, the rate it needs (the demo's is fixed)", screen.text());
+            screen.key(gfx::terminal::KeyRight);
+            run(ui, screen, 0.3);
+            const double up = radio.settings().frequency;
+            screen.key(gfx::terminal::KeyLeft);
+            screen.key(gfx::terminal::KeyLeft);
+            run(ui, screen, 0.3);
+            check(std::fabs(up - 578e6) < 1 && std::fabs(radio.settings().frequency - 562e6) < 1 && screen.contains("DVB-T2 TV 32"),
+                  "DVB-T2: Right / Left step the 8 MHz channels (578, then 562 MHz)", std::to_string(up));
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(!screen.contains("DVB-T2 TV"), "decoder off: the radio's view again");
         }
 
         // ---- SpeedX: the demo's conversation on 14.110 MHz, its datagrams in the panel

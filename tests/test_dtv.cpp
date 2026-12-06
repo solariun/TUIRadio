@@ -37,7 +37,19 @@
 //      and clock read; every picture shown bit-exact and due by the sound's
 //      clock; the sound's length and level.
 //      Run from the repository root (it reads tests/data/dtv).
-//  ./bin/test_dtv h264 | latm | tv runs one part.
+//    - DVB-T2: BCH + LDPC at every rate of both sizes through noise, BCH's
+//      limit; the frequency, cell and bit interleavers are permutations;
+//      L1-pre through its coding and back; the BBHEADER's CRC-8; SI text
+//      in ISO 6937 (Annex A), logical channel numbers, the scrambled
+//      service (SDT, PMT CA, packets), HEVC / AC-3 / subtitles named; the
+//      chain Dvbt2Tx -> impairments -> Dvbt2Rx (2K to 32K, QPSK to
+//      256QAM rotated, 16K and 64K FEC, normal and high-efficiency mode,
+//      offsets of many carriers, a clock error measured or from one
+//      crystal, an echo) with packets back byte for byte; and the TV end to
+//      end: two services (one encrypted) with HE-AAC v2 sound into
+//      dec::makeDecoder(Kind::Dvbt2): names by channel number, now / next,
+//      the clock, the sound's length and level.
+//  ./bin/test_dtv h264 | latm | tv | t2 runs one part.
 // ============================================================================
 #include "../src/dtv/Fec.h"
 #include "../src/dtv/H264.h"
@@ -48,6 +60,11 @@
 #include "../src/dtv/Ts.h"
 #include "../src/dtv/IsdbtRx.h"
 #include "../src/dtv/IsdbtTx.h"
+#include "../src/dtv/Dvbt2.h"
+#include "../src/dtv/Dvbt2Fec.h"
+#include "../src/dtv/Dvbt2Rx.h"
+#include "../src/dtv/Dvbt2Tx.h"
+#include "../src/decoders/Dvbt2Tv.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1050,6 +1067,549 @@ void testTv() {
     check(d->status().info.find("1.02 MS/s") != std::string::npos, "TV: 500 kS/s refused: \"" + d->status().info + "\"");
 }
 
+// ---------------------------------------------------------------------------
+// DVB-T2
+
+// BCH + LDPC at every rate of both sizes: encode, noise, decode; BCH's
+// limit; a permutation is a bijection.
+bool isPermutation(const std::vector<int>& p, std::size_t n) {
+    if (p.size() != n) return false;
+    std::vector<char> seen(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (p[i] < 0 || static_cast<std::size_t>(p[i]) >= n || seen[static_cast<std::size_t>(p[i])]) return false;
+        seen[static_cast<std::size_t>(p[i])] = 1;
+    }
+    return true;
+}
+
+void testT2Fec() {
+    using namespace dtv::t2;
+    const CodeRate normal[] = {CodeRate::R1_2, CodeRate::R3_5, CodeRate::R2_3, CodeRate::R3_4, CodeRate::R4_5, CodeRate::R5_6};
+    const CodeRate shortR[] = {CodeRate::R1_4, CodeRate::R1_3, CodeRate::R2_5, CodeRate::R1_2, CodeRate::R3_5,
+                               CodeRate::R2_3, CodeRate::R3_4, CodeRate::R4_5, CodeRate::R5_6};
+    std::mt19937 rng(41);
+    for (int sz = 0; sz < 2; ++sz) {
+        const FecSize size = sz ? FecSize::Short : FecSize::Normal;
+        const int count = sz ? 9 : 6;
+        int ok = 0, exact = 0, itSum = 0, bchOk = 0, bchLimit = 0;
+        for (int r = 0; r < count; ++r) {
+            const CodeRate rate = sz ? shortR[r] : normal[r];
+            const FecParams fp = fecParams(size, rate);
+            const Bch& bch = bchCode(size, rate);
+            const LdpcCode& code = ldpcCode(size, rate);
+            std::vector<std::uint8_t> info(static_cast<std::size_t>(fp.kbch)), bc(static_cast<std::size_t>(fp.kldpc)),
+                cw(static_cast<std::size_t>(fp.nldpc)), hard(cw.size());
+            for (std::size_t i = 0; i < info.size(); ++i) info[i] = static_cast<std::uint8_t>(rng() & 1u);
+            bch.encode(&info[0], &bc[0]);
+            code.encode(&bc[0], &cw[0]);
+            ok += code.check(&cw[0]) ? 1 : 0;
+            // BPSK, 2 dB (16K: 2.7 dB) above the code's threshold (EN 302 307's QPSK
+            // figures less 3 dB)
+            const double qpsk[] = {-2.35, -1.24, -0.30, 1.00, 2.23, 3.10, 4.03, 4.68, 5.18};  // 1/4 ... 5/6
+            const int ri = rate == CodeRate::R1_4 ? 0 : rate == CodeRate::R1_3 ? 1 : rate == CodeRate::R2_5 ? 2 : rate == CodeRate::R1_2 ? 3
+                         : rate == CodeRate::R3_5 ? 4 : rate == CodeRate::R2_3 ? 5 : rate == CodeRate::R3_4 ? 6 : rate == CodeRate::R4_5 ? 7 : 8;
+            const double esn0 = qpsk[ri] - 3 + 2 + (sz ? 0.7 : 0);
+            const double sigma = std::sqrt(1 / (2 * std::pow(10.0, esn0 / 10)));
+            std::normal_distribution<double> g(0.0, sigma);
+            std::vector<float> llr(cw.size());
+            for (std::size_t i = 0; i < cw.size(); ++i) {
+                const double y = (cw[i] ? -1.0 : 1.0) + g(rng);
+                llr[i] = static_cast<float>(2 * y / (sigma * sigma));
+            }
+            LdpcCode::Work w;
+            const int it = code.decode(&llr[0], &hard[0], 50, w);
+            itSum += std::abs(it);
+            const int fixed = bch.decode(&hard[0]);
+            exact += fixed >= 0 && std::equal(info.begin(), info.end(), hard.begin()) ? 1 : 0;
+            // BCH alone: t errors fixed, t + 2 refused or at least not "fixed" to the original
+            std::vector<std::uint8_t> e(bc);
+            const int t = fp.t;
+            for (int k = 0; k < t; ++k) e[static_cast<std::size_t>((k * 7919 + 13) % fp.kldpc)] ^= 1;
+            bchOk += bch.decode(&e[0]) == t && e == bc ? 1 : 0;
+            std::vector<std::uint8_t> f(bc);
+            for (int k = 0; k < t + 2; ++k) f[static_cast<std::size_t>((k * 7919 + 13) % fp.kldpc)] ^= 1;
+            bchLimit += bch.decode(&f[0]) < 0 || f != bc ? 1 : 0;
+        }
+        char b[200];
+        std::snprintf(b, sizeof b, "T2 FEC %s: %d rates encode to codewords (%d), decode bit-exact through noise (%d, %.1f iterations avg)",
+                      sz ? "16K" : "64K", count, ok, exact, itSum / static_cast<double>(count));
+        check(ok == count && exact == count, b);
+        std::snprintf(b, sizeof b, "T2 BCH %s: t errors fixed at every rate (%d of %d), t + 2 never passed off as the original (%d)",
+                      sz ? "16K" : "64K", bchOk, count, bchLimit);
+        check(bchOk == count && bchLimit == count, b);
+    }
+}
+
+void testT2Frame() {
+    using namespace dtv::t2;
+    // The frequency interleaver: a bijection for every FFT size, even and odd symbols.
+    int good = 0, all = 0;
+    const int ffts[] = {1024, 2048, 4096, 8192, 16384, 32768};
+    for (int i = 0; i < 6; ++i) {
+        FrameShape f;
+        f.fft = ffts[i];
+        f.guard = G1_8;
+        f.pp = 2;
+        f.dataSymbols = 10;
+        if (!derive(f)) continue;
+        for (int odd = 0; odd < 2; ++odd) {
+            std::vector<int> h;
+            freqPermutation(f.fft, f.cdata, odd != 0, h);
+            ++all;
+            good += isPermutation(h, static_cast<std::size_t>(f.cdata)) ? 1 : 0;
+        }
+    }
+    check(all == 12 && good == 12, "T2 frequency interleaver: a permutation of the data cells, 1K to 32K, even and odd symbols");
+    // Cell and bit interleavers.
+    good = all = 0;
+    for (int sz = 0; sz < 2; ++sz)
+        for (int mod = 0; mod < 4; ++mod) {
+            const FecSize size = sz ? FecSize::Short : FecSize::Normal;
+            const FecParams fp = fecParams(size, CodeRate::R3_5);
+            std::vector<int> l0, perm;
+            cellPermutation(size, mod, l0);
+            bitPermutation(size, CodeRate::R3_5, mod, perm);
+            all += 2;
+            good += isPermutation(l0, static_cast<std::size_t>(fp.nldpc / bitsPerCell(mod))) ? 1 : 0;
+            good += isPermutation(perm, static_cast<std::size_t>(fp.nldpc)) ? 1 : 0;
+        }
+    check(good == all, "T2 cell and bit interleavers: permutations (64K and 16K, QPSK to 256QAM)");
+    // L1-pre round trip through its coding (BPSK cells, a little noise).
+    L1Pre p;
+    p.s1 = 0;
+    p.s2 = 7;
+    p.guard = G1_8;
+    p.l1Mod = 3;
+    p.l1PostSize = 250 * 6;
+    p.l1PostInfoSize = 318;
+    p.pilotPattern = 1;
+    p.cellId = 0x1234;
+    p.networkId = 0x3001;
+    p.t2SystemId = 0x8001;
+    p.numT2Frames = 2;
+    p.numDataSymbols = 59;
+    p.numRf = 1;
+    p.t2Version = 2;
+    std::vector<std::uint8_t> bits, back;
+    l1PreBits(p, bits);
+    std::vector<Cf> cells;
+    encodeL1Pre(bits, cells);
+    std::mt19937 rng(3);
+    std::normal_distribution<float> g(0.f, 0.5f);
+    std::vector<float> llr(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) llr[i] = 4 * (cells[i].real() + g(rng));
+    L1Pre q;
+    const bool ok = decodeL1Pre(&llr[0], back) && parseL1Pre(&back[0], q);
+    check(ok && cells.size() == 1840 && q.guard == p.guard && q.l1PostSize == p.l1PostSize && q.cellId == p.cellId &&
+              q.networkId == p.networkId && q.numDataSymbols == 59 && q.pilotPattern == 1,
+          "T2 L1-pre: 200 bits -> 1840 BPSK cells -> noise -> back, CRC good, fields equal");
+    // BB header: CRC-8 and the mode
+    BbHeader h;
+    h.dfl = 38688;
+    h.syncd = 1234;
+    h.hem = true;
+    h.upl = 0;
+    h.sync = 0;
+    std::uint8_t hb[80];
+    bbHeaderBits(h, hb);
+    BbHeader h2;
+    const bool hOk = parseBbHeader(hb, h2) && h2.dfl == 38688 && h2.syncd == 1234 && h2.hem;
+    hb[17] ^= 1;
+    check(hOk && !parseBbHeader(hb, h2), "T2 BBHEADER: round trip (high-efficiency mode), a flipped bit refused by its CRC-8");
+}
+
+// A NIT: the network name, one transport stream with LCNs (EICTA 0x83).
+std::vector<std::uint8_t> nitWithLcns(const std::string& name, std::uint16_t tsid, std::uint16_t onid,
+                                      const std::vector<std::pair<int, int> >& lcns) {
+    std::vector<std::uint8_t> b;
+    b.push_back(0xf0);
+    b.push_back(static_cast<std::uint8_t>(2 + name.size()));
+    b.push_back(0x40);
+    b.push_back(static_cast<std::uint8_t>(name.size()));
+    b.insert(b.end(), name.begin(), name.end());
+    std::vector<std::uint8_t> d;
+    d.push_back(0x83);
+    d.push_back(static_cast<std::uint8_t>(4 * lcns.size()));
+    for (std::size_t i = 0; i < lcns.size(); ++i) {
+        d.push_back(static_cast<std::uint8_t>(lcns[i].first >> 8));
+        d.push_back(static_cast<std::uint8_t>(lcns[i].first));
+        d.push_back(static_cast<std::uint8_t>(0xfc | ((lcns[i].second >> 8) & 3)));
+        d.push_back(static_cast<std::uint8_t>(lcns[i].second));
+    }
+    const std::size_t loop = 6 + d.size();
+    b.push_back(static_cast<std::uint8_t>(0xf0 | (loop >> 8)));
+    b.push_back(static_cast<std::uint8_t>(loop));
+    b.push_back(static_cast<std::uint8_t>(tsid >> 8));
+    b.push_back(static_cast<std::uint8_t>(tsid));
+    b.push_back(static_cast<std::uint8_t>(onid >> 8));
+    b.push_back(static_cast<std::uint8_t>(onid));
+    b.push_back(static_cast<std::uint8_t>(0xf0 | (d.size() >> 8)));
+    b.push_back(static_cast<std::uint8_t>(d.size()));
+    b.insert(b.end(), d.begin(), d.end());
+    return dtv::TsMux::section(0x40, 0x3001, 0, 0, 0, b);
+}
+
+// Annex A text, logical channel numbers, CA and the DVB stream kinds.
+void testT2Si() {
+    using namespace dtv;
+    const std::uint8_t cafe[] = {'C', 'a', 'f', 0xc2, 'e', ' ', 0xc8, 'u', 'b', 'e', 'r', ' ', 0xa4, '5'};
+    const std::uint8_t utf[] = {0x15, 0xc3, 0xa9, 0xc3, 0xa9, 'n'};
+    const std::uint8_t tr[] = {0x05, 'D', 0xf0, 'a'};  // 8859-9: g with breve
+    check(siText(cafe, sizeof cafe, kTextIso6937) == "Caf\xc3\xa9 \xc3\xbc" "ber \xe2\x82\xac" "5" && siText(utf, sizeof utf, kTextIso6937) == "\xc3\xa9\xc3\xa9n" &&
+              siText(tr, sizeof tr, kTextIso6937) == "D\xc4\x9f" "a",
+          "SI text (DVB): ISO 6937 by default (diacritics on the next letter, the euro sign), UTF-8 and 8859-9 by selector");
+    // A multiplex: a free service with an LCN, a scrambled one (CA in its PMT,
+    // free_CA_mode, scrambled packets), AC-3 and subtitles by descriptor.
+    TsMux mux;
+    std::vector<std::uint8_t> ts;
+    std::vector<std::pair<std::uint16_t, std::uint16_t> > progs;
+    progs.push_back(std::make_pair(std::uint16_t(1), std::uint16_t(0x100)));
+    progs.push_back(std::make_pair(std::uint16_t(2), std::uint16_t(0x200)));
+    mux.putSection(0x0000, TsMux::pat(0x0905, progs), ts);
+    std::vector<EsInfo> s1(1);
+    s1[0].pid = 0x101;
+    s1[0].type = StreamAacLatm;
+    mux.putSection(0x100, TsMux::pmt(1, 0x101, s1), ts);
+    // PMT 2 by hand: a CA descriptor on the programme, HEVC, AC-3 (0x06 + 0x6a), subtitles (0x06 + 0x59)
+    {
+        std::vector<std::uint8_t> b = {0xe2, 0x01, 0xf0, 0x06, 0x09, 0x04, 0x01, 0x00, 0xe3, 0x00,
+                                       0x24, 0xe2, 0x01, 0xf0, 0x00,
+                                       0x06, 0xe2, 0x02, 0xf0, 0x03, 0x6a, 0x01, 0x00,
+                                       0x06, 0xe2, 0x03, 0xf0, 0x0a, 0x59, 0x08, 'd', 'u', 't', 0x10, 0x00, 0x01, 0x00, 0x01};
+        mux.putSection(0x200, TsMux::section(0x02, 2, 0, 0, 0, b), ts);
+    }
+    std::vector<TsMux::SdtEntry> sv(2);
+    sv[0].id = 1;
+    sv[0].type = 0x02;
+    sv[0].provider = "KPN";
+    sv[0].name = "NPO Radio 1";
+    sv[1].id = 2;
+    sv[1].type = 0x1f;
+    sv[1].provider = "KPN";
+    sv[1].name = "Betaal TV";
+    sv[1].freeCa = true;
+    mux.putSection(0x0011, TsMux::sdt(0x0905, 0x2210, sv), ts);
+    {
+        std::vector<std::pair<int, int> > l;
+        l.push_back(std::make_pair(1, 1));
+        l.push_back(std::make_pair(2, 7));
+        mux.putSection(0x0010, nitWithLcns("Digitenne", 0x0905, 0x2210, l), ts);
+    }
+    // a scrambled packet of service 2's video
+    std::uint8_t pk[188] = {0x47, 0x02, 0x01, 0x90};
+    ts.insert(ts.end(), pk, pk + 188);
+    TsDemux d;
+    d.setDvb(true);
+    d.feed(&ts[0], ts.size());
+    const Service* a = d.service(1);
+    const Service* b = d.service(2);
+    check(a && b && d.networkName() == "Digitenne" && a->lcn == 1 && b->lcn == 7 && a->name == "NPO Radio 1" && !a->scrambled() &&
+              b->freeCa && b->caPmt && b->scrambledSeen && b->scrambled(),
+          "SI (DVB): network name, logical channel numbers 1 and 7 (NIT 0x83), the scrambled service by SDT, PMT and packets");
+    check(b && b->streams.size() == 3 && std::string(streamName(b->streams[0])) == "HEVC" && std::string(streamName(b->streams[1])) == "AC-3" &&
+              std::string(streamName(b->streams[2])) == "subtitles" && b->streams[2].language == "",
+          "SI (DVB): HEVC, AC-3 and subtitles named from the PMT's stream types and descriptors");
+}
+
+// Tx -> impairments -> Rx: numbered packets back, byte for byte, in order.
+struct T2Run {
+    long good = 0, bad = 0, gaps = 0, packets = 0;
+    float mer = 0;
+    double ppm = 0;
+    long fecBad = 0;
+};
+
+std::vector<dtv::t2::Cf> t2Channel(const std::vector<dtv::t2::Cf>& s, double snrDb, double cfoHz, double ppm, int echo, unsigned seed) {
+    typedef dtv::t2::Cf C;
+    const double fs = 64e6 / 7, rho = 1 + ppm * 1e-6;  // rx samples per tx sample... (the rx clock runs ppm fast)
+    std::vector<C> e(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) e[i] = s[i] + (echo && i >= static_cast<std::size_t>(echo) ? s[i - echo] * C(0.3f, 0.2f) : C(0, 0));
+    double pw = 0;
+    for (std::size_t i = 0; i < e.size(); ++i) pw += std::norm(e[i]);
+    pw /= std::max<std::size_t>(1, e.size());
+    const float sig = static_cast<float>(std::sqrt(pw / std::pow(10.0, snrDb / 10) / 2));
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> nd(0.f, 1.f);
+    const std::size_t n = static_cast<std::size_t>((e.size() - 40) * rho);
+    std::vector<C> r(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const double t = k / rho;
+        const long i0 = static_cast<long>(t);
+        const double fr = t - i0;
+        C acc(0, 0);
+        for (int j = -15; j <= 16; ++j) {
+            const long q = i0 + j;
+            if (q < 0 || q >= static_cast<long>(e.size())) continue;
+            const double x = j - fr;
+            const double sn = std::fabs(x) < 1e-9 ? 1 : std::sin(3.14159265358979 * x) / (3.14159265358979 * x);
+            const double w = 0.42 + 0.5 * std::cos(3.14159265358979 * x / 17) + 0.08 * std::cos(2 * 3.14159265358979 * x / 17);
+            acc += e[static_cast<std::size_t>(q)] * static_cast<float>(sn * w);
+        }
+        const double ph = std::fmod(2 * 3.14159265358979 * cfoHz * k / fs, 2 * 3.14159265358979);
+        r[k] = acc * C(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph))) + C(sig * nd(rng), sig * nd(rng));
+    }
+    return r;
+}
+
+T2Run t2Chain(const dtv::t2::TxConfig& c, int frames, double snrDb, double cfoHz, double ppm, int echo, double rfHz, int workers) {
+    using namespace dtv::t2;
+    T2Run out;
+    Dvbt2Tx tx(c);
+    if (!tx.valid()) return out;
+    std::vector<Cf> s(20000, Cf(0, 0));
+    std::uint32_t seq = 0;
+    for (int i = 0; i < frames; ++i) {
+        std::vector<std::uint8_t> ts;
+        for (int k = 0; k < 6000; ++k) {
+            std::uint8_t pk[188];
+            pk[0] = 0x47;
+            pk[1] = 0x01;
+            pk[2] = 0x00;
+            pk[3] = static_cast<std::uint8_t>(0x10 | (seq & 15));
+            for (int j = 4; j < 188; ++j) pk[j] = static_cast<std::uint8_t>(seq * 7 + j);
+            pk[4] = static_cast<std::uint8_t>(seq >> 24);
+            pk[5] = static_cast<std::uint8_t>(seq >> 16);
+            pk[6] = static_cast<std::uint8_t>(seq >> 8);
+            pk[7] = static_cast<std::uint8_t>(seq);
+            ++seq;
+            ts.insert(ts.end(), pk, pk + 188);
+        }
+        tx.push(0, &ts[0], ts.size());
+        tx.frame(s);
+    }
+    s.resize(s.size() + 300000, Cf(0, 0));
+    const std::vector<Cf> r = t2Channel(s, snrDb, cfoHz, ppm, echo, 9);
+    Dvbt2Rx rx;
+    rx.setRfHz(rfHz);
+    rx.setWorkers(workers);
+    std::vector<std::uint8_t> got;
+    for (std::size_t i = 0; i < r.size(); i += 50000) {
+        rx.process(&r[i], std::min<std::size_t>(50000, r.size() - i));
+        rx.takeTs(got);
+    }
+    rx.flush();
+    rx.takeTs(got);
+    long last = -1;
+    for (std::size_t i = 0; i + 188 <= got.size(); i += 188) {
+        const std::uint8_t* p = &got[i];
+        const std::uint32_t n = static_cast<std::uint32_t>(p[4]) << 24 | static_cast<std::uint32_t>(p[5]) << 16 | static_cast<std::uint32_t>(p[6]) << 8 | p[7];
+        bool ok = p[0] == 0x47 && p[1] == 0x01 && p[2] == 0x00;
+        for (int j = 8; j < 188 && ok; ++j) ok = p[j] == static_cast<std::uint8_t>(n * 7 + j);
+        if (!ok) {
+            if (!(p[1] == 0x1f && p[2] == 0xff)) ++out.bad;  // (null packets: the transmitter's filler)
+            continue;
+        }
+        ++out.good;
+        if (last >= 0 && static_cast<long>(n) != last + 1) ++out.gaps;
+        last = static_cast<long>(n);
+    }
+    const Dvbt2Status st = rx.status();
+    out.packets = st.packets;
+    out.mer = st.mer;
+    out.ppm = st.clockPpm;
+    out.fecBad = st.fecBad;
+    return out;
+}
+
+void testT2Chain() {
+    using namespace dtv::t2;
+    struct Case {
+        const char* name;
+        int fft, guard, pp, symbols, mod;
+        CodeRate rate;
+        FecSize size;
+        bool rotated, hem;
+        int blocks, ti, frames;
+        double snr, cfo, ppm;
+        int echo;
+        double rf;
+    };
+    const Case cases[] = {
+        {"8K 1/16 PP7, 64QAM 2/3 64K rotated, HEM, 2 TI blocks: 25 dB, +23.4 kHz (21 carriers), 5 ppm, echo", 8192, G1_16, 7, 30,
+         Qam64, CodeRate::R2_3, FecSize::Normal, true, true, 10, 2, 4, 25, 23400, 5, 120, 0},
+        {"2K 1/4 PP1, QPSK 1/2 16K, normal mode: 8 dB, -3.1 kHz", 2048, G1_4, 1, 60, Qpsk, CodeRate::R1_2, FecSize::Short, false, false,
+         8, 1, 6, 8, -3100, 0, 0, 0},
+        {"16K 19/128 PP2, 16QAM 3/4 16K: 20 dB, -12 ppm from one crystal (the HackRF's), +7.7 kHz", 16384, G19_128, 2, 40, Qam16,
+         CodeRate::R3_4, FecSize::Short, true, true, 40, 1, 4, 20, 7703, -12, 0, 642e6},
+        {"32K 1/8 PP2, 256QAM 3/5 64K rotated, HEM, 3 TI blocks (Digitenne): 24 dB, +7.7 kHz, -12 ppm, echo", 32768, G1_8, 2, 59,
+         Qam256, CodeRate::R3_5, FecSize::Normal, true, true, 183, 3, 3, 24, 7703, -12, 274, 642e6},
+    };
+    for (std::size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const Case& k = cases[i];
+        TxConfig c;
+        c.shape.fft = k.fft;
+        c.shape.guard = k.guard;
+        c.shape.pp = k.pp;
+        c.shape.dataSymbols = k.symbols;
+        c.l1Mod = k.mod == Qpsk ? 1 : 3;  // (a robust multiplex signals robustly: QPSK L1-post)
+        TxPlp p;
+        p.mod = k.mod;
+        p.rate = k.rate;
+        p.size = k.size;
+        p.rotated = k.rotated;
+        p.hem = k.hem;
+        p.blocks = k.blocks;
+        p.tiBlocks = k.ti;
+        c.plps.push_back(p);
+        const T2Run r = t2Chain(c, k.frames, k.snr, k.cfo, k.ppm, k.echo, k.rf, 4);
+        const FecParams fp = fecParams(k.size, k.rate);
+        const long perFrame = static_cast<long>(k.blocks) * (fp.kbch - 80) / 8 / (k.hem ? 187 : 188);
+        const long minGood = (k.frames - 1) * perFrame * 9 / 10;
+        char b[400];
+        std::snprintf(b, sizeof b, "T2 chain %s: %ld packets good, %ld bad, %ld gaps, %ld FEC blocks lost, MER %.1f dB, clock %+.1f ppm", k.name,
+                      r.good, r.bad, r.gaps, r.fecBad, r.mer, r.ppm);
+        check(r.good >= minGood && r.bad == 0 && r.gaps == 0 && r.fecBad == 0, b);
+    }
+}
+
+// DVB-T2 TV end to end: two services through Dvbt2Tx into the decoder.
+void testT2Tv() {
+    using namespace dtv;
+    using namespace dtv::t2;
+    std::vector<std::uint8_t> loas;
+    if (!readFile("tests/data/dtv/aac_hev2.latm", loas)) {
+        check(false, "tests/data/dtv found (run from the repository root)");
+        return;
+    }
+    const std::vector<std::vector<std::uint8_t> > afr = loasFrames(loas);
+    TxConfig c;
+    c.shape.fft = 8192;
+    c.shape.guard = G1_8;
+    c.shape.pp = 7;
+    c.shape.dataSymbols = 30;
+    TxPlp p;
+    p.mod = Qam64;
+    p.rate = dtv::t2::CodeRate::R2_3;
+    p.blocks = 10;
+    p.tiBlocks = 2;
+    c.plps.push_back(p);
+    Dvbt2Tx tx(c);
+    check(tx.valid(), "T2 TV: the test modulator's configuration (" + tx.why() + ")");
+    if (!tx.valid()) return;
+    const double frameSec = (2048 + static_cast<double>(tx.shape().symbols()) * tx.shape().symbolSamples()) / (64e6 / 7);
+    const std::uint16_t tsid = 0x0906, onid = 0x2210, apid = 0x101, vpid = 0x100, apid2 = 0x201;
+    Event now, next;
+    now.valid = next.valid = true;
+    now.id = 1;
+    now.start = 1796558400;
+    now.duration = 3600;
+    now.name = "NOS Journaal";
+    next.id = 2;
+    next.start = now.start + 3600;
+    next.duration = 1800;
+    next.name = "Nieuwsuur";
+    TsMux mux;
+    std::vector<Cf> sig(30000, Cf(0, 0));
+    const long long P0 = 1000000;
+    std::size_t nextAudio = 0;
+    double nextSi = 0;
+    const double t0 = 0.5;
+    for (int f = 0; f * frameSec < t0 + 2.6; ++f) {
+        const double t = f * frameSec;
+        std::vector<std::uint8_t> ts;
+        if (t >= nextSi) {
+            nextSi += 0.1;
+            std::vector<std::pair<std::uint16_t, std::uint16_t> > progs;
+            progs.push_back(std::make_pair(std::uint16_t(0), std::uint16_t(0x10)));
+            progs.push_back(std::make_pair(std::uint16_t(710), std::uint16_t(0x1000)));
+            progs.push_back(std::make_pair(std::uint16_t(720), std::uint16_t(0x1001)));
+            mux.putSection(0x0000, TsMux::pat(tsid, progs), ts);
+            std::vector<EsInfo> s1(2);
+            s1[0].pid = vpid;
+            s1[0].type = StreamHevc;
+            s1[1].pid = apid;
+            s1[1].type = StreamAacLatm;
+            s1[1].language = "dut";
+            mux.putSection(0x1000, TsMux::pmt(710, vpid, s1), ts);
+            std::vector<EsInfo> s2(1);
+            s2[0].pid = apid2;
+            s2[0].type = StreamAacLatm;
+            mux.putSection(0x1001, TsMux::pmt(720, apid2, s2), ts);
+            std::vector<TsMux::SdtEntry> sv(2);
+            sv[0].id = 710;
+            sv[0].type = 0x1f;
+            sv[0].provider = "KPN";
+            sv[0].name = "NPO 1";
+            sv[1].id = 720;
+            sv[1].type = 0x02;
+            sv[1].provider = "KPN";
+            sv[1].name = "Betaal Radio";
+            sv[1].freeCa = true;
+            mux.putSection(0x0011, TsMux::sdt(tsid, onid, sv), ts);
+            std::vector<std::pair<int, int> > l;
+            l.push_back(std::make_pair(710, 1));
+            l.push_back(std::make_pair(720, 42));
+            mux.putSection(0x0010, nitWithLcns("Digitenne", tsid, onid, l), ts);
+            mux.putSection(0x0012, TsMux::eitPf(710, tsid, onid, 0, now), ts);
+            mux.putSection(0x0012, TsMux::eitPf(710, tsid, onid, 1, next), ts);
+            mux.putSection(0x0014, TsMux::tot(now.start + 125 + static_cast<long long>(t), 60), ts);
+        }
+        // The sound 0.3 s ahead of its time; service 2's, scrambled.
+        while (nextAudio < afr.size() && t0 + nextAudio * 2048 / 48000.0 <= t + 0.3) {
+            const long long pts = P0 + 3840LL * static_cast<long long>(nextAudio);
+            mux.putPes(apid, 0xc0, &afr[nextAudio][0], afr[nextAudio].size(), pts, -1, -1, ts);
+            std::vector<std::uint8_t> s2;
+            mux.putPes(apid2, 0xc0, &afr[nextAudio][0], afr[nextAudio].size(), pts, -1, -1, s2);
+            for (std::size_t q = 0; q + 188 <= s2.size(); q += 188) s2[q + 3] = static_cast<std::uint8_t>(s2[q + 3] | 0x80);
+            ts.insert(ts.end(), s2.begin(), s2.end());
+            ++nextAudio;
+        }
+        if (!ts.empty()) tx.push(0, &ts[0], ts.size());
+        tx.frame(sig);
+    }
+    sig.resize(sig.size() + 200000, Cf(0, 0));
+    const double rf = 570e6;
+    const std::vector<Cf> iq = t2Channel(sig, 24, 6884, -6884 / 570.0, 0, 21);
+    std::unique_ptr<dec::Decoder> d = dec::makeDecoder(dec::Kind::Dvbt2);
+    check(d && d->kind() == dec::Kind::Dvbt2 && d->wantsIq() && d->hasAudio() && !d->hasVideo() &&
+              std::string(dec::kindName(dec::Kind::Dvbt2)) == "DVBT2",
+          "T2 TV: makeDecoder(Kind::Dvbt2)");
+    if (!d) return;
+    dec::Dvbt2Decoder* tv = dynamic_cast<dec::Dvbt2Decoder*>(d.get());
+    tv->setWorkers(1);  // (inline: everything out by the end)
+    std::string text;
+    std::vector<float> sound;
+    dec::Status st;  // (the status while the signal is there, not after it)
+    dec::TvInfo live;
+    for (std::size_t at = 0; at < iq.size(); at += 40000) {
+        d->processIq(&iq[at], std::min<std::size_t>(40000, iq.size() - at), 64e6 / 7, rf, rf);
+        d->takeAudio(sound);
+        d->takeText(text);
+        if (at + 400000 < iq.size()) {
+            st = d->status();
+            live = tv->tv();
+        }
+    }
+    const dec::TvInfo info = tv->tv();
+    char b[600];
+    std::snprintf(b, sizeof b, "T2 TV: locked, %s (MER %.1f dB)", st.info.c_str(), st.snrDb);
+    check(st.locked && st.snrDb > 18 && live.standard == "DVB-T2" && !live.signal.empty(), b);
+    const std::vector<dec::Service> sv = d->services();
+    check(sv.size() == 2 && sv[0].label == "1 NPO 1" && sv[0].selected && sv[1].label == "42 Betaal Radio" &&
+              sv[1].detail.find("encrypted") != std::string::npos && info.serviceName == "NPO 1" && info.lcn == 1 && !info.encrypted &&
+              info.network == "Digitenne",
+          "T2 TV: services by channel number (" + (sv.empty() ? std::string() : sv[0].label + ", " + sv.back().label + ": " + sv.back().detail) +
+              "), the free one chosen, network \"" + info.network + "\"");
+    check(info.present.name == "NOS Journaal" && info.following.name == "Nieuwsuur" &&
+              text.find("Now: NOS Journaal (12:00-13:00 UTC); next: Nieuwsuur at 13:00") != std::string::npos,
+          "T2 TV: now / next from the EIT, and announced");
+    check(info.clockValid && info.stationTime >= now.start + 125 && info.stationTime <= now.start + 130 + 4 && info.localOffsetMinutes == 60 &&
+              st.timeValid,
+          "T2 TV: the station's clock (TOT, UTC, local time 1 h ahead)");
+    double e = 0;
+    for (std::size_t i = 0; i < sound.size(); ++i) e += sound[i] * sound[i];
+    const double secs = sound.size() / 2.0 / d->audioRate(), rms = sound.empty() ? 0 : std::sqrt(e / sound.size());
+    std::snprintf(b, sizeof b, "T2 TV: %.2f s of sound (%s), RMS %.4f, %llu units, %llu errors", secs, info.audioFormat.c_str(), rms, info.audioUnits,
+                  info.audioErrors);
+    check(secs > 2.0 && secs < 2.2 && std::fabs(rms - 0.0607) < 0.003 && info.audioFormat == "HE-AAC v2 48 kHz" && info.audioErrors == 0, b);
+    check(text.find("Playing NPO 1 (channel 1); picture HEVC") != std::string::npos && text.find("Service 42 Betaal Radio (radio), encrypted") != std::string::npos,
+          "T2 TV: the log says what it plays and which service is encrypted");
+    check(d->selectService(720) && tv->tv().encrypted && !d->selectService(0x4321), "T2 TV: choosing the encrypted service says so; an unknown one refused");
+    std::vector<Cf> slow(10000);
+    d->processIq(&slow[0], slow.size(), 2.4e6, rf, rf);
+    check(d->status().info.find("9.14 MS/s") != std::string::npos, "T2 TV: 2.4 MS/s refused: \"" + d->status().info + "\"");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1057,6 +1617,13 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[1], "h264") == 0) testH264();
         if (std::strcmp(argv[1], "latm") == 0) testLatm();
         if (std::strcmp(argv[1], "tv") == 0) testTv();
+        if (std::strcmp(argv[1], "t2") == 0) {
+            testT2Fec();
+            testT2Frame();
+            testT2Si();
+            testT2Chain();
+            testT2Tv();
+        }
         std::printf("\n%d checks, %d failed\n", checks, failures);
         return failures ? 1 : 0;
     }
@@ -1070,6 +1637,11 @@ int main(int argc, char** argv) {
     testH264();
     testLatm();
     testTv();
+    testT2Fec();
+    testT2Frame();
+    testT2Si();
+    testT2Chain();
+    testT2Tv();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

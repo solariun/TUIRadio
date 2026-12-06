@@ -44,6 +44,7 @@
 #include "../decoders/Ax25.h"
 #include "../decoders/Dstar.h"
 #include "../decoders/IsdbtTv.h"
+#include "../decoders/Dvbt2Tv.h"
 #include "../decoders/Lora.h"
 #include "../decoders/Callsign.h"
 #include "../decoders/Ft8.h"
@@ -370,6 +371,7 @@ void Radio::stop() {
     if (decoderThread_.joinable()) decoderThread_.join();
     stopRecording();
     stopBasebandRecording();
+    stopTsRecording();
     if (source_) source_->stop();
     if (audio_) audio_->close();
 }
@@ -709,12 +711,12 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderSetup_ = setup;
     decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb ||
                  kind == dec::Kind::SpeedX || kind == dec::Kind::Lora || kind == dec::Kind::Meshtastic || kind == dec::Kind::Dstar ||
-                 kind == dec::Kind::Isdbt;
+                 kind == dec::Kind::Isdbt || kind == dec::Kind::Dvbt2;
     decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
     video_.reset();
     tv_.reset();
-    decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Isdbt);
+    decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Isdbt || kind == dec::Kind::Dvbt2);
     decoderActive_ = on;
     services_.clear();
     flushAudio_ = true;
@@ -847,7 +849,7 @@ std::shared_ptr<const dec::Decoder::VideoFrame> Radio::videoFrame() const {
 
 std::shared_ptr<const dec::TvInfo> Radio::tvInfo() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return decoderOn_ && decoderKind_ == dec::Kind::Isdbt ? tv_ : std::shared_ptr<const dec::TvInfo>();
+    return decoderOn_ && (decoderKind_ == dec::Kind::Isdbt || decoderKind_ == dec::Kind::Dvbt2) ? tv_ : std::shared_ptr<const dec::TvInfo>();
 }
 
 bool Radio::varaConfirmed() const {
@@ -991,6 +993,41 @@ bool Radio::startBasebandRecording(const std::string& path, std::string& error, 
     iqRecBytes_ = 0;
     iqRecRate_ = source_->sampleRate();
     return true;
+}
+
+bool Radio::startTsRecording(const std::string& path, std::string& error, bool numbered, std::string* used) {
+    if (tsRecording()) return true;
+    std::string name = path;
+    std::FILE* f = numbered ? createNumberedFile(path, ".ts", name) : openForWriting(path);
+    if (!f) {
+        error = "cannot create " + name + ": " + std::strerror(errno);
+        return false;
+    }
+    if (used) *used = name;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (tsRec_) {
+        std::fclose(f);
+        return true;
+    }
+    tsRec_ = f;
+    tsRecBytes_ = 0;
+    return true;
+}
+
+void Radio::stopTsRecording() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (tsRec_) std::fclose(tsRec_);
+    tsRec_ = nullptr;
+}
+
+bool Radio::tsRecording() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tsRec_ != nullptr;
+}
+
+double Radio::tsRecordedMegabytes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<double>(tsRecBytes_) / 1e6;
 }
 
 void Radio::stopBasebandRecording() {
@@ -1455,6 +1492,44 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             std::lock_guard<std::mutex> lock(mutex_);
             if (fresh) video_ = frame;
             if (info) tv_ = info;
+        }
+        // DVB-T2 (no picture yet): what it receives, twice a second.
+        if (dec::Dvbt2Decoder* t2 = dynamic_cast<dec::Dvbt2Decoder*>(decoder_.get())) {
+            const double now = steadySeconds();
+            if (now - tvCopiedAt_ >= 0.5 || now < tvCopiedAt_) {
+                tvCopiedAt_ = now;
+                std::shared_ptr<const dec::TvInfo> info(new dec::TvInfo(t2->tv()));
+                std::lock_guard<std::mutex> lock(mutex_);
+                tv_ = info;
+            }
+        }
+        // Digital TV: the transport stream into the .ts recording.
+        {
+            dec::IsdbtDecoder* one = dynamic_cast<dec::IsdbtDecoder*>(decoder_.get());
+            dec::Dvbt2Decoder* t2 = dynamic_cast<dec::Dvbt2Decoder*>(decoder_.get());
+            if (one || t2) {
+                bool want;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    want = tsRec_ != nullptr;
+                }
+                if (one) one->setKeepTs(want);
+                else t2->setKeepTs(want);
+                if (want) {
+                    tsBuf_.clear();
+                    if (one) one->takeTs(tsBuf_);
+                    else t2->takeTs(tsBuf_);
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (tsRec_ && !tsBuf_.empty()) {
+                        if (std::fwrite(&tsBuf_[0], 1, tsBuf_.size(), tsRec_) == tsBuf_.size()) {
+                            tsRecBytes_ += tsBuf_.size();
+                        } else {
+                            std::fclose(tsRec_);
+                            tsRec_ = nullptr;
+                        }
+                    }
+                }
+            }
         }
         std::vector<dec::Decoder::EncodedImage> images;
         decoder_->takeImages(images);
