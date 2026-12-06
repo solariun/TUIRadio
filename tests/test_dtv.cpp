@@ -302,6 +302,38 @@ void testTs() {
     check(dmx.stats().ccErrors == 0 && dmx.stats().crcErrors == 0 && dmx.stats().resyncs == 1,
           "TS: no continuity or CRC errors, one resync (the garbage)");
 
+    // A lost packet in an audio PES: with subscribe(pid, true) its intact start
+    // still comes, flagged partial; without, the whole PES goes.
+    {
+        std::vector<std::uint8_t> a(1000), t3;
+        for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<std::uint8_t>(i * 7 + 3);
+        TsMux m3;
+        m3.putPes(0x0083, 0xc0, &a[0], a.size(), 1000, -1, -1, t3);
+        const std::size_t first = t3.size();
+        m3.putPes(0x0084, 0xc0, &a[0], a.size(), 1000, -1, -1, t3);
+        m3.putPes(0x0083, 0xc0, &a[0], 50, 2000, -1, -1, t3);
+        m3.putPes(0x0084, 0xc0, &a[0], 50, 2000, -1, -1, t3);
+        // The third packet of each long PES lost.
+        t3.erase(t3.begin() + static_cast<std::ptrdiff_t>(first + 2 * 188), t3.begin() + static_cast<std::ptrdiff_t>(first + 3 * 188));
+        t3.erase(t3.begin() + 2 * 188, t3.begin() + 3 * 188);
+        TsDemux d3;
+        std::vector<Pes> g3;
+        std::vector<std::vector<std::uint8_t> > b3;
+        d3.setPesHandler([&](const Pes& p) {
+            g3.push_back(p);
+            b3.push_back(std::vector<std::uint8_t>(p.data, p.data + p.size));
+        });
+        d3.subscribe(0x0083, true);
+        d3.subscribe(0x0084);
+        d3.feed(&t3[0], t3.size());
+        bool ok = g3.size() == 3 && g3[0].pid == 0x83 && g3[0].partial && g3[0].pts == 1000 && b3[0].size() > 300 &&
+                  b3[0].size() < 400 && std::equal(b3[0].begin(), b3[0].end(), a.begin());
+        ok = ok && !g3[1].partial && g3[1].pid == 0x83 && b3[1].size() == 50 && !g3[2].partial && g3[2].pid == 0x84;
+        check(ok && d3.stats().partialPes == 1 && d3.stats().ccErrors == 2,
+              "TS: a lost packet: the audio PES's intact start comes flagged partial (" +
+                  std::to_string(g3.empty() ? 0 : b3[0].size()) + " bytes); unflagged PIDs drop it");
+    }
+
     // A corrupted section is refused; a lost packet is counted.
     TsDemux d2;
     std::vector<std::uint8_t> t2;
@@ -861,6 +893,59 @@ std::vector<std::vector<std::uint8_t> > loasFrames(const std::vector<std::uint8_
         i += len;
     }
     return out;
+}
+
+// PES cut short by lost packets: the whole frames before the cut decode,
+// dropPending() forgets the cut one, and the next PES decodes from its start.
+void testLatmCut() {
+    std::vector<std::uint8_t> he;
+    if (!readFile("tests/data/dtv/aac_hev2.latm", he)) {
+        check(false, "tests/data/dtv/aac_hev2.latm found");
+        return;
+    }
+    const std::vector<std::vector<std::uint8_t> > fr = loasFrames(he);
+    dtv::LatmParser p, q;
+    codec::AacDecoder aac, aacQ;
+    unsigned gen = 0, genQ = 0;
+    std::vector<std::uint8_t> u;
+    std::vector<float> pcm;
+    std::size_t units = 0, expect = 0, fails = 0, unitsQ = 0, failsQ = 0;
+    for (std::size_t at = 0; at + 12 <= fr.size() && at < 1200; at += 12) {  // "PES" of 12 frames
+        std::vector<std::uint8_t> pes;
+        for (std::size_t k = at; k < at + 12; ++k) pes.insert(pes.end(), fr[k].begin(), fr[k].end());
+        const bool cut = (at / 12) % 3 == 1;  // every third loses its tail mid-frame
+        std::size_t n = pes.size();
+        if (cut) {
+            std::size_t keep = 0;
+            for (std::size_t k = at; k < at + 7; ++k) keep += fr[k].size();
+            n = keep + fr[at + 7].size() / 2;  // 7 whole frames, then half of one
+        }
+        expect += cut ? 7 : 12;
+        p.feed(&pes[0], n);
+        q.feed(&pes[0], n);
+        while (p.takeUnit(u)) {
+            if (p.configGeneration() != gen) {
+                gen = p.configGeneration();
+                aac.init(p.config());
+            }
+            ++units;
+            if (!aac.decode(u, pcm)) ++fails;
+        }
+        while (q.takeUnit(u)) {
+            if (q.configGeneration() != genQ) {
+                genQ = q.configGeneration();
+                aacQ.init(q.config());
+            }
+            ++unitsQ;
+            if (!aacQ.decode(u, pcm)) ++failsQ;
+        }
+        if (cut) p.dropPending();  // q: the cut frame left to run into the next PES
+    }
+    char b[200];
+    std::snprintf(b, sizeof b, "LATM: PES cut mid-frame: %zu of %zu whole frames decoded, %zu failures (without dropPending: %zu, %zu)",
+                  units, expect, fails, unitsQ, failsQ);
+    // The first PES has no confirmed sync until its second frame: one held back at most.
+    check(units + 1 >= expect && units <= expect && fails == 0, b);
 }
 
 void testTv() {
@@ -1615,7 +1700,10 @@ void testT2Tv() {
 int main(int argc, char** argv) {
     if (argc > 1) {  // one part
         if (std::strcmp(argv[1], "h264") == 0) testH264();
-        if (std::strcmp(argv[1], "latm") == 0) testLatm();
+        if (std::strcmp(argv[1], "latm") == 0) {
+            testLatm();
+            testLatmCut();
+        }
         if (std::strcmp(argv[1], "tv") == 0) testTv();
         if (std::strcmp(argv[1], "t2") == 0) {
             testT2Fec();
@@ -1636,6 +1724,7 @@ int main(int argc, char** argv) {
     testChain();
     testH264();
     testLatm();
+    testLatmCut();
     testTv();
     testT2Fec();
     testT2Frame();

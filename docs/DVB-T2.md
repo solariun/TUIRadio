@@ -53,8 +53,10 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
   Recorder's folder (the status bar shows `REC TS n MB`); again to stop. Changing decoder
   or turning it off stops it too.
 * Over the network: `bin/tuiradio --tcp HOST:1234 --decoder dvbt2`. The link must carry
-  about 18 MB/s (9.14 MS/s of 8-bit IQ): wired Gigabit Ethernet. Over Wi-Fi the server
-  drops blocks and the receiver keeps losing the frame.
+  about 18 MB/s (9.14 MS/s of 8-bit IQ): wired Gigabit Ethernet at both ends. Over Wi-Fi
+  the server drops blocks and the receiver keeps losing the frame; the frames that do
+  decode still give the services, the programme guide and short pieces of sound (an audio
+  PES broken by a lost packet keeps its whole AAC frames, see below).
 
 Antenna: a UHF TV antenna. 256QAM 3/5 (Digitenne) needs about 21 dB of MER; the receiver
 reports its MER in the signal table.
@@ -144,6 +146,15 @@ with its SI. 570 MHz (channel 33) is free-to-air: NPO 1, 2, 3, NPO 1 Extra, Omro
 L1 and the NPO radio stations, HEVC video and LATM AAC sound. 642 and 554 MHz carry
 encrypted services, shown as such.
 
+Sound, live over Wi-Fi (2026-12-06, about 30% of the samples arriving, in bursts of about
+0.4 s): AAC from all 15 audio streams of 570 MHz decoded (48 kHz stereo, at most one bad
+frame per stream, the ones cut at the gaps); the decoder played NPO 1 ("Buitenhof") from
+the broken stream. An audio PES there is about 4.6 kB (25 packets, 0.38 s), so the decoder
+subscribes its audio with `TsDemux::subscribe(pid, true)`: a PES broken by a lost packet
+still comes, its intact start flagged `Pes::partial`, and the decoder keeps its whole
+frames and drops the cut one (`LatmParser::dropPending`). Before this, one lost packet
+cost the whole PES.
+
 ## Tests
 
 `./bin/test_dtv t2` (also part of `make test`):
@@ -163,6 +174,8 @@ encrypted services, shown as such.
   encrypted radio service (LCN 42), through the modulator at 570 MHz: services by channel
   number, the free one chosen, now / next, the clock, 2.1 s of sound at the right level, the
   encrypted one refused, a too-low rate refused.
+* **Lost packets**: a broken audio PES comes as its intact start flagged partial (other
+  PIDs drop it); LATM PES cut mid-frame keep every whole frame, none failing.
 
 `test_security_decoders` sends hostile L1-pre and L1-post (impossible sizes and starts,
 reserved values, 255 PLPs), random BB headers, random Annex A text and NaN IQ.

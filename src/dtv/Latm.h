@@ -49,6 +49,9 @@ struct LatmStats {
 class LatmParser {
 public:
     void reset();
+    // Forgets the bytes still waiting (a frame left incomplete by a PES cut
+    // short), keeping the configuration: the next bytes start afresh.
+    void dropPending();
     void feed(const std::uint8_t* p, std::size_t n);
     // The next access unit; false when there is none.
     bool takeUnit(std::vector<std::uint8_t>& au);

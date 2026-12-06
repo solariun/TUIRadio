@@ -2826,7 +2826,9 @@ std::vector<double> ratesFor(const std::string& id, double current) {
         const double k[] = {2000000, 2031746, 2048000, 4000000, 8000000, 10000000, 12500000, 16000000, 20000000};
         r.assign(k, k + sizeof k / sizeof k[0]);
     }
-    if (std::find(r.begin(), r.end(), current) == r.end() && current > 0) {
+    bool listed = false;
+    for (size_t i = 0; i < r.size() && !listed; ++i) listed = std::fabs(r[i] - current) < 1;
+    if (!listed && current > 0) {
         r.push_back(current);
         std::sort(r.begin(), r.end());
     }
@@ -4674,7 +4676,11 @@ void Ui::Impl::update() {
     // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
     if (radio.sourceId() != settingsSourceId && rememberDevice(radio.sourceId()))
         store.set(kDeviceKey, radio.sourceId());  // the receiver to open at the next start (D42)
-    if (radio.sourceId() != settingsSourceId ||
+    // A rate the list lacks (a decoder set it, e.g. DVB-T2's 9.142857 MS/s on
+    // a network receiver): rebuilt, so the Sample rate row shows it.
+    bool rateListed = !(snap.sampleRate > 0);
+    for (size_t i = 0; i < rateChoices.size() && !rateListed; ++i) rateListed = std::fabs(rateChoices[i] - snap.sampleRate) < 1;
+    if (radio.sourceId() != settingsSourceId || !rateListed ||
         (snap.decoderOn ? std::string(dec::kindName(snap.decoderKind)) : std::string()) != settingsDecoderKey) {
         gainSteps = radio.gains();
         gain.max = gainSteps.empty() ? 1 : static_cast<double>(gainSteps.size() - 1);

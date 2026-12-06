@@ -294,7 +294,7 @@ struct IsdbtDecoder::Impl {
         vType = pick->videoType();
         aType = pick->audioType();
         if (vPid && vType == dtv::StreamH264) demux.subscribe(vPid);
-        if (aPid && (aType == dtv::StreamAacLatm || aType == dtv::StreamAacAdts)) demux.subscribe(aPid);
+        if (aPid && (aType == dtv::StreamAacLatm || aType == dtv::StreamAacAdts)) demux.subscribe(aPid, true);
         if (!sameService) {
             text += "Showing " + (pick->name.empty() ? std::string("service ") + std::to_string(pick->id) : pick->name);
             if (vPid && vType != dtv::StreamH264) text += " (its picture is not H.264: not shown)";
@@ -345,6 +345,10 @@ struct IsdbtDecoder::Impl {
                 decodeUnit(pts);
                 pts = -1;
             }
+        }
+        if (pes.partial) {  // the frame the lost packet cut: dropped, not decoded half
+            latm.dropPending();
+            adts.reset();
         }
     }
 

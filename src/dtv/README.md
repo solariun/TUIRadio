@@ -7,14 +7,14 @@ The error correction and the transport stream are generic, for DVB-T and ATSC la
 | File | What it does |
 |---|---|
 | `Fec.h/.cpp` | K = 7 convolutional code (171/133) with puncturing, a soft streaming Viterbi, Reed-Solomon over GF(256) (any parity, shortened), the Forney byte interleaver, the 1 + x¹⁴ + x¹⁵ energy dispersal, MPEG CRC-32 |
-| `Ts.h/.cpp` | `TsDemux`: packets, PES and the SI tables (PAT, PMT, SDT, NIT, EIT now/next, TDT/TOT); text in ISO 8859-15 (ISDB) or EN 300 468 Annex A (DVB: ISO 6937, 8859-x, UTF-8, UCS-2); DVB logical channel numbers, CA descriptors, free_CA_mode and scrambled packets. `TsMux`: the reverse, for tests |
+| `Ts.h/.cpp` | `TsDemux`: packets, PES and the SI tables (PAT, PMT, SDT, NIT, EIT now/next, TDT/TOT); text in ISO 8859-15 (ISDB) or EN 300 468 Annex A (DVB: ISO 6937, 8859-x, UTF-8, UCS-2); DVB logical channel numbers, CA descriptors, free_CA_mode and scrambled packets; `subscribe(pid, true)` passes on the intact start of a PES broken by a lost packet, flagged partial (for audio). `TsMux`: the reverse, for tests |
 | `Isdbt.h/.cpp` | What both ends share: the segment's carriers and pilots, TMCC and its parity, constellations, soft demapping, interleaver parameters |
 | `IsdbtTables.cpp` | Carrier randomisation, TMCC and AC positions for modes 1–3 (generated) |
 | `IsdbtTx.h/.cpp` | A one-seg modulator, used by the tests |
 | `IsdbtRx.h/.cpp` | The one-seg receiver: IQ at 512/63/8 MS/s in, 188-byte packets out |
 | `H264.h/.cpp` | H.264 Baseline decoder: Annex B, SPS / PPS / slice headers, CAVLC, macroblock parsing, motion-vector prediction, reference lists and marking (sliding window, MMCO, frame_num gaps), POC types 0–2, concealment, output with PTS, `toRgb` |
 | `H264Recon.cpp` | Its sample work: dequantisation and inverse transforms, intra 4x4 / 16x16 / chroma prediction, quarter-pel luma and eighth-pel chroma motion compensation, the deblocking filter |
-| `Latm.h/.cpp` | `LatmParser`: LOAS / LATM (audioMuxVersion 0 and 1, in-band StreamMuxConfig) to the AudioSpecificConfig and raw AAC access units; `AdtsSplitter`: whole ADTS frames |
+| `Latm.h/.cpp` | `LatmParser`: LOAS / LATM (audioMuxVersion 0 and 1, in-band StreamMuxConfig) to the AudioSpecificConfig and raw AAC access units (`dropPending` forgets a frame cut short); `AdtsSplitter`: whole ADTS frames |
 | `H264Tables.h/.cpp` | The CAVLC code tables, CBP mapping, deblocking and chroma-QP tables (generated) |
 | `IsdbtDemo.h/.cpp` | The demo band's one-seg station: `TestCardEncoder` (an H.264 test card, I_PCM macroblocks, with a clock and a moving ball) and `IsdbtDemoStation` (that card with PAT / PMT / SDT / NIT / EIT / TOT, modulated and resampled to any rate) |
 | `Dvbt2.h/.cpp` | DVB-T2's shared model: frame shapes and cell counts, carrier maps and pilot references (P2, data, frame closing), the P1 symbol, frequency / cell / bit interleavers, constellations and rotation, L1-pre / L1-post fields and coding, BB headers and scrambling |

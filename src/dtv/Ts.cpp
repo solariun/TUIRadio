@@ -421,6 +421,7 @@ void TsDemux::reset() {
     pids_.clear();
     psiPids_.clear();
     pesPids_.clear();
+    partialPids_.clear();
     services_.clear();
     lcns_.clear();
     scrambledPids_.clear();
@@ -443,7 +444,11 @@ const Service* TsDemux::service(std::uint16_t id) const {
     return it == services_.end() ? 0 : &it->second;
 }
 
-void TsDemux::subscribe(std::uint16_t pid) { pesPids_.insert(pid); }
+void TsDemux::subscribe(std::uint16_t pid, bool partial) {
+    pesPids_.insert(pid);
+    if (partial) partialPids_.insert(pid);
+    else partialPids_.erase(pid);
+}
 
 void TsDemux::unsubscribeAll() {
     for (std::set<std::uint16_t>::const_iterator it = pesPids_.begin(); it != pesPids_.end(); ++it) {
@@ -452,6 +457,7 @@ void TsDemux::unsubscribeAll() {
         st.pesOpen = false;
     }
     pesPids_.clear();
+    partialPids_.clear();
 }
 
 void TsDemux::feed(const std::uint8_t* p, std::size_t n) {
@@ -507,6 +513,7 @@ void TsDemux::feedPacket(const std::uint8_t* p) {
         if (static_cast<int>(cc) != ((st.cc + 1) & 0x0f)) {
             ++stats_.ccErrors;
             st.sec.clear();
+            if (st.pesOpen && pes && partialPids_.count(pid)) pesDone(pid, st, true);
             st.pes.clear();
             st.pesOpen = false;
         }
@@ -828,12 +835,13 @@ void TsDemux::pesBytes(std::uint16_t pid, PidState& st, const std::uint8_t* p, s
     }
 }
 
-void TsDemux::pesDone(std::uint16_t pid, PidState& st) {
+void TsDemux::pesDone(std::uint16_t pid, PidState& st, bool partial) {
     st.pesOpen = false;
     const std::vector<std::uint8_t>& b = st.pes;
     if (b.size() < 9 || b[0] != 0 || b[1] != 0 || b[2] != 1) return;
     Pes pes;
     pes.pid = pid;
+    pes.partial = partial;
     pes.streamId = b[3];
     std::size_t end = b.size();
     const std::size_t len = be16(&b[4]);
@@ -850,6 +858,10 @@ void TsDemux::pesDone(std::uint16_t pid, PidState& st) {
     }
     pes.data = b.empty() ? 0 : &b[0] + at;
     pes.size = end - at;
+    if (partial) {
+        if (!pes.size) return;
+        ++stats_.partialPes;
+    }
     if (pesHandler_) pesHandler_(pes);
     st.pes.clear();
 }

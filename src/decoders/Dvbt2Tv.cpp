@@ -291,7 +291,7 @@ struct Dvbt2Decoder::Impl {
         shown = pick->id;
         aPid = pid;
         aType = a ? a->type : 0;
-        if (a && playable(*a)) demux.subscribe(aPid);
+        if (a && playable(*a)) demux.subscribe(aPid, true);
         if (!sameService) {
             saidPlaying.clear();
             saidNow.clear();
@@ -333,6 +333,11 @@ struct Dvbt2Decoder::Impl {
         } else {
             mpaBuf.insert(mpaBuf.end(), pes.data, pes.data + pes.size);
             decodeMpa();
+        }
+        if (pes.partial) {  // the frame the lost packet cut: dropped, not decoded half
+            latm.dropPending();
+            adts.reset();
+            mpaBuf.clear();
         }
     }
 

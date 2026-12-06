@@ -142,6 +142,11 @@ void LatmParser::reset() {
     refusal_ = "";
 }
 
+void LatmParser::dropPending() {
+    buf_.clear();
+    synced_ = false;
+}
+
 void LatmParser::feed(const std::uint8_t* p, std::size_t n) {
     buf_.insert(buf_.end(), p, p + n);
     std::size_t i = 0;

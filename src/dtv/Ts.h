@@ -98,7 +98,7 @@ struct Service {
 };
 
 struct TsStats {
-    unsigned long long packets = 0, ccErrors = 0, teiPackets = 0, crcErrors = 0, resyncs = 0;
+    unsigned long long packets = 0, ccErrors = 0, teiPackets = 0, crcErrors = 0, resyncs = 0, partialPes = 0;
 };
 
 // One reassembled PES packet.
@@ -108,6 +108,10 @@ struct Pes {
     long long pts = -1, dts = -1;  // 90 kHz, -1 if absent
     const std::uint8_t* data = 0;  // the elementary-stream bytes
     std::size_t size = 0;
+    // Cut short by a lost packet (subscribe(pid, true) only): the start is
+    // intact, the tail is missing.  The reader keeps the whole frames and
+    // drops the one left incomplete.
+    bool partial = false;
 };
 
 class TsDemux {
@@ -121,7 +125,10 @@ public:
 
     // PES of these PIDs go to the handler (set it before feeding).
     void setPesHandler(const std::function<void(const Pes&)>& h) { pesHandler_ = h; }
-    void subscribe(std::uint16_t pid);
+    // partial: a PES broken by a lost packet still goes to the handler, its
+    // intact start flagged Pes::partial (for audio: one lost packet then costs
+    // a frame or two, not the whole PES of a third of a second).
+    void subscribe(std::uint16_t pid, bool partial = false);
     void unsubscribeAll();
 
     const std::map<std::uint16_t, Service>& services() const { return services_; }
@@ -148,7 +155,7 @@ private:
     void sectionBytes(std::uint16_t pid, PidState& st, const std::uint8_t* p, std::size_t n, bool start);
     void section(std::uint16_t pid, const std::uint8_t* s, std::size_t n);
     void pesBytes(std::uint16_t pid, PidState& st, const std::uint8_t* p, std::size_t n, bool start);
-    void pesDone(std::uint16_t pid, PidState& st);
+    void pesDone(std::uint16_t pid, PidState& st, bool partial = false);
     void onPat(const std::uint8_t* s, std::size_t n);
     void onPmt(const std::uint8_t* s, std::size_t n);
     void onSdt(const std::uint8_t* s, std::size_t n);
@@ -157,7 +164,7 @@ private:
     void onTime(const std::uint8_t* s, std::size_t n, bool tot);
 
     std::map<std::uint16_t, PidState> pids_;
-    std::set<std::uint16_t> psiPids_, pesPids_;
+    std::set<std::uint16_t> psiPids_, pesPids_, partialPids_;
     std::map<std::uint16_t, Service> services_;
     std::map<std::uint32_t, int> lcns_;     // (tsid << 16 | sid) -> LCN, from the NIT
     std::set<std::uint16_t> scrambledPids_; // PIDs seen with scrambling bits
