@@ -11,14 +11,18 @@ What you get today:
 * the multiplex's **services**, sorted by their logical channel numbers, each marked TV or
   radio, its picture codec, and whether it is **encrypted**;
 * **now / next** from the programme guide, the network name and the station's clock;
+* the **picture** of a free-to-air service: HEVC (H.265) Main and Main 10 in HD, the codec
+  of the Netherlands and Germany, and H.264; with the sound, in step with it;
 * the **sound** of a free-to-air service (AAC / HE-AAC in LATM or ADTS, MPEG Layer II);
 * the **signal**: FFT size, guard, pilot pattern, the PLP's modulation, code rate and FEC
   size, MER, carrier and clock offsets, LDPC iterations, FEC blocks, packets, and a
   constellation;
 * **Record TS**: the whole multiplex into a `.ts` file.
 
-The **picture is not decoded yet**: Dutch and German multiplexes send HEVC (H.265) in HD,
-which comes in a later phase. The TV screen names the codec instead.
+The picture decoder is TUIRadio's own (`src/dtv/Hevc*`, see [The picture](#the-picture-hevc)).
+A 1080p50 picture needs about one core; when the computer cannot keep up, it skips the
+pictures nothing else is predicted from (the TV screen says "the computer is behind") and
+the sound goes on.
 
 ```
 IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
@@ -35,6 +39,8 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
   └ TsDemux: PAT, PMT, SDT, NIT (logical channel numbers), EIT now / next, TDT / TOT,
              CA descriptors and scrambling bits ─ PES
        └ LATM / ADTS ─ AAC / HE-AAC v2, or MPEG Layer II ─ sound
+       └ HEVC (or H.264), on its own thread ─ RGB, at most 640 wide ─ shown at its PTS
+         against the sound's clock
   └ Dvbt2Decoder: service choice (free-to-air with sound first), status, log, Record TS
 ```
 
@@ -51,10 +57,14 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
 * **Nothing on the channel**: after 4 s the status says "No DVB-T2 signal on TV n"; after 8 s
   with no lock, the scan starts by itself and looks on every channel. If it finds nothing,
   it goes back and says a UHF TV antenna is needed (470–790 MHz).
-* The **TV screen** takes the screen, the spectrum and waterfall kept as a strip above it: the service with its channel
-  number, now / next, the station's clock, "Encrypted (CA)" for pay services, the picture
-  codec, the signal table and the constellation. **p** switches between it and the usual
-  screen.
+* The **TV screen** takes the screen, the spectrum and waterfall kept as a strip above it: the
+  **picture**, the service with its channel number, now / next, the station's clock,
+  "Encrypted (CA)" for pay services, the picture codec and size, the signal table and the
+  constellation. **p** switches between it and the usual
+  screen. In the usual screen the picture stays in sight in a **small TV panel** beside the
+  services (or, with no picture, why there is none).
+* **The channel follows the dial**: tuned by hand anywhere inside a channel, the TV title and
+  the channels list (marked ▸ and selected) still say which channel it is.
 * **← / →** step the channels; **n** scans them all; **j / k** or a click in the decoder
   panel choose the service. Encrypted services are listed and marked but give no sound.
 * *Decoder ▾ > Record TS* writes the transport stream to a numbered `.ts` file in the
@@ -147,6 +157,37 @@ mode, the per-packet CRC-8 checked.
 Speed (MacBook, simulated Digitenne multiplex, 32K 256QAM 3/5 at 21 dB): about 0.93× real
 time with the worker pool, 0.45× at 40 dB, where LDPC converges in one or two iterations.
 
+## The picture (HEVC)
+
+`src/dtv/Hevc.h` is an H.265 / HEVC decoder (ITU-T H.265), Main and Main 10 profiles, 4:2:0,
+up to 8192x4352:
+
+* **Bitstream**: Annex B, VPS / SPS / PPS (scaling lists, VUI colour), slice headers with
+  short- and long-term reference picture sets, weighted prediction, entry points.
+* **Slice data**: CABAC; coding quadtree, PCM, lossless (transquant bypass) and
+  transform-skip blocks, residuals with sign hiding; intra (35 modes, filtering, constrained
+  intra), inter (merge, AMVP, temporal motion vectors, 8-tap luma / 4-tap chroma, weighted
+  bi-prediction); dequantisation with scaling lists and the 4–32 point inverse transforms.
+* **Tiles and wavefronts** (WPP), slices and dependent slice segments; tiles are decoded
+  in parallel on up to two threads (Digitenne's HD services use tiles).
+* **Filters**: deblocking and SAO, with the slice and tile boundary rules.
+* **Pictures**: POC, the decoded picture buffer with bumping (C.5.2), output in display
+  order with its PTS, cropped. Open GOPs: RASL pictures of a CRA it starts at are skipped.
+* **Broken streams**: a slice that fails is concealed from the nearest picture, a missing
+  reference is made up, and decoding starts again at the next random access point. Every
+  size, count and index from the stream is checked before it is used.
+* **Keeping up**: `setSkipNonReference(true)` skips the non-reference pictures of the
+  highest temporal sub-layer (Digitenne: about half of them), and every picture it does
+  show is right.
+
+`Dvbt2Tv` feeds the video PES to a worker thread, converts each picture to RGB (BT.709 or
+601, limited or full range, scaled to at most 640 wide) and hands it to the TV screen when
+its PTS is due against the sound. More than 40 pictures waiting turns skipping on (off
+again below 8); more than 400 starts over at the next random access point.
+
+Speed (Apple M2, one core, the NPO 1 recording, 1080p50 with tiles): 84–88 pictures a
+second.
+
 ## The transport stream (`src/dtv/Ts`)
 
 The same `TsDemux` as ISDB-T, with a DVB mode (`setDvb(true)`):
@@ -178,9 +219,31 @@ still comes, its intact start flagged `Pes::partial`, and the decoder keeps its 
 frames and drops the cut one (`LatmParser::dropPending`). Before this, one lost packet
 cost the whole PES.
 
+Picture, live (2026-12-06, the HackRF at 570 MHz, NPO 1, 1080p50 HEVC with tiles): the
+picture shown in step with the sound. A 30 s recording of the same multiplex, decoded by
+TUIRadio and by FFmpeg (used once, offline, only to check: not part of TUIRadio): 1170 of
+1405 pictures identical. Every difference starts at a picture the reception broke (lost
+packets) and ends at the next random access point (about 0.5 s later); there the two
+decoders hide the damage differently. On that computer, with three of its eight cores
+busy with other work, the decoder skipped about 40% of the pictures to keep up.
+
+The receiver loses some packets at a good MER (23–24 dB): a burst every few seconds, about
+20 a second on average, the same before the picture decoder existed. Each costs the
+pictures until the next random access point (concealed: blocky moving areas for up to
+0.5 s). Not solved yet.
+
 ## Tests
 
-`./bin/test_dtv t2` (also part of `make test`):
+`./bin/test_dtv hevc` (the picture decoder):
+
+* **Clips** in `tests/data/dtv/hevc-*.265` (176x144, made once with x265), each picture's
+  MD5 checked against the one FFmpeg gave (the `.md5` files): intra only; P / B; a B
+  pyramid; weighted prediction, AMP, scaling lists, transform skip, lossless blocks; several
+  slices; open GOP; no WPP and 16 / 32 CTBs; Main 10. Each on one and on two threads.
+* **Skipping**: with `setSkipNonReference`, fewer pictures, every one identical.
+* **Joining mid-stream**, 60 damaged copies, noise, and the RGB conversion.
+
+`./bin/test_dtv t2`, the receiver (also part of `make test`):
 
 * **FEC**: every code rate at both sizes encodes to codewords and decodes bit-exact through
   noise; BCH corrects t errors and never passes t + 2 off as the original.
@@ -193,15 +256,18 @@ cost the whole PES.
   offset, clock error, echo) and `Dvbt2Rx`, numbered packets back in order with none bad:
   8K 1/16 PP7 64QAM 2/3 rotated with an echo and 5 ppm; 2K QPSK 1/2 at 8 dB; 16K 19/128
   16QAM 3/4 at 20 dB and −12 ppm; 32K 1/8 PP2 256QAM 3/5 (Digitenne's) at 24 dB with an echo.
-* **The decoder end to end**: a multiplex with a free service (HE-AAC v2 LATM, LCN 1) and an
-  encrypted radio service (LCN 42), through the modulator at 570 MHz: services by channel
-  number, the free one chosen, now / next, the clock, 2.1 s of sound at the right level, the
-  encrypted one refused, a too-low rate refused.
+* **The decoder end to end**: a multiplex with a free service (HE-AAC v2 LATM, LCN 1, and
+  an HEVC clip as its picture) and an encrypted radio service (LCN 42), through the
+  modulator at 570 MHz: services by channel number, the free one chosen, now / next, the
+  clock, 2.1 s of sound at the right level, the pictures shown at their PTS, the encrypted
+  one refused, a too-low rate refused.
 * **Lost packets**: a broken audio PES comes as its intact start flagged partial (other
   PIDs drop it); LATM PES cut mid-frame keep every whole frame, none failing.
 
 `test_security_decoders` sends hostile L1-pre and L1-post (impossible sizes and starts,
-reserved values, 255 PLPs), random BB headers, random Annex A text and NaN IQ.
+reserved values, 255 PLPs), random BB headers, random Annex A text and NaN IQ; and to the
+HEVC decoder, garbage slices with tiles, WPP and wild entry points (one and four threads),
+refused sizes, bit depths and tile layouts, and 300 mutated clips.
 `test_ui_layout` checks the TV screen's title, the rate message and channel stepping, and
 Record TS on the demo's ISDB-T station. All of it is clean under ASan and UBSan.
 
@@ -211,3 +277,9 @@ The tables (LDPC parity addresses, P1 patterns, pilot positions, interleaver per
 L1 puncturing) were extracted by a script (`tools/dvbt2-tables.py`) from **GNU Radio
 gr-dtv** (GPL-3.0-or-later; Ron Economos and the GNU Radio project) and checked against
 ETSI EN 302 755. No gr-dtv code is used.
+
+The HEVC decoder is written from ITU-T H.265. Its test clips were made once with **x265**
+and their MD5s taken with **FFmpeg**; neither is used by TUIRadio or needed to build or
+test it. (One difference found: in a lossless block FFmpeg's SAO changes a chroma column
+that H.265 8.7.3 leaves alone; TUIRadio follows the standard, and that clip is not among
+the tests.)

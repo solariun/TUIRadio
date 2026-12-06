@@ -159,12 +159,13 @@ const std::vector<TvChannel>& isdbtChannels() {
 
 bool isdbtChannelNear(double hz, TvChannel& out, double within) {
     const std::vector<TvChannel>& l = isdbtChannels();
-    for (std::size_t i = 0; i < l.size(); ++i)
-        if (std::fabs(l[i].hz - hz) <= within) {
+    bool found = false;
+    for (std::size_t i = 0; i < l.size(); ++i)  // (the nearest: within may span two channels)
+        if (std::fabs(l[i].hz - hz) <= within && (!found || std::fabs(l[i].hz - hz) < std::fabs(out.hz - hz))) {
             out = l[i];
-            return true;
+            found = true;
         }
-    return false;
+    return found;
 }
 
 // ---------------------------------------------------------------------------

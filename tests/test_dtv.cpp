@@ -53,6 +53,7 @@
 // ============================================================================
 #include "../src/dtv/Fec.h"
 #include "../src/dtv/H264.h"
+#include "../src/dtv/Hevc.h"
 #include "../src/dtv/Latm.h"
 #include "../src/codecs/Aac.h"
 #include "../src/decoders/IsdbtTv.h"
@@ -730,6 +731,171 @@ void testH264() {
         dec.decode(&es[0], 2000);  // parameter sets first, then garbage
         decodeClip(noise, dec, 3);
         check(pictures > 40 * 20, "H.264: 40 damaged copies of a clip decode without a crash (" + std::to_string(pictures) + " pictures)");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HEVC: clips made with x265 (tests/data/dtv/hevc-*.265), each picture's MD5
+// against ffmpeg's framemd5 (8-bit samples as bytes, 10-bit as 16-bit
+// little-endian), as the H.264 clips are.
+std::string pictureMd5(const dtv::hevc::Picture& p) {
+    std::vector<std::uint8_t> all;
+    const std::vector<std::uint16_t>* planes[3] = {&p.y, &p.u, &p.v};
+    for (int c = 0; c < 3; ++c)
+        for (std::size_t i = 0; i < planes[c]->size(); ++i) {
+            const std::uint16_t v = (*planes[c])[i];
+            all.push_back(static_cast<std::uint8_t>(v & 0xff));
+            if (p.bitDepth > 8) all.push_back(static_cast<std::uint8_t>(v >> 8));
+        }
+    return md5(all);
+}
+
+std::vector<std::string> decodeHevc(const std::vector<std::uint8_t>& es, dtv::hevc::Decoder& dec, unsigned seed, int* w = 0, int* h = 0,
+                                    int* bitDepth = 0) {
+    std::vector<std::string> sums;
+    std::mt19937 rng(seed);
+    dtv::hevc::Picture pic;
+    for (std::size_t at = 0; at < es.size();) {
+        const std::size_t n = std::min<std::size_t>(es.size() - at, 1 + rng() % 3000);
+        dec.decode(&es[at], n);
+        at += n;
+        while (dec.takePicture(pic)) {
+            sums.push_back(pictureMd5(pic));
+            if (w) *w = pic.width, *h = pic.height, *bitDepth = pic.bitDepth;
+        }
+    }
+    dec.flush();
+    while (dec.takePicture(pic)) sums.push_back(pictureMd5(pic));
+    return sums;
+}
+
+std::vector<std::string> readLines(const std::vector<std::uint8_t>& f) {
+    std::vector<std::string> out;
+    std::string line;
+    for (std::size_t i = 0; i < f.size(); ++i) {
+        if (f[i] == '\n') {
+            if (!line.empty()) out.push_back(line);
+            line.clear();
+        } else if (f[i] != '\r') {
+            line += static_cast<char>(f[i]);
+        }
+    }
+    if (!line.empty()) out.push_back(line);
+    return out;
+}
+
+void testHevc() {
+    // what each clip exercises (x265 options)
+    const char* clips[][2] = {
+        {"intra", "intra only, SAO, deblocking, wavefronts"},
+        {"default", "P / B, merge, AMVP, temporal MVs, weighted P, adaptive QP"},
+        {"bpyramid", "B pyramid, 4 references, weighted B, 5 merge candidates, AMP"},
+        {"tools", "scaling lists, transform skip, lossless CUs, CTB 16, 2 slices"},
+        {"opengop", "open GOP: CRA with RASL pictures"},
+        {"nowpp", "no wavefronts, CTB 32, rectangular partitions"},
+        {"main10", "Main 10"},
+    };
+    std::vector<std::uint8_t> firstClip;
+    for (std::size_t c = 0; c < sizeof clips / sizeof clips[0]; ++c) {
+        const std::string base = std::string("tests/data/dtv/hevc-") + clips[c][0];
+        std::vector<std::uint8_t> es, sumsFile;
+        if (!readFile(base + ".265", es) || !readFile(base + ".md5", sumsFile)) {
+            check(false, base + " found (run from the repository root)");
+            continue;
+        }
+        if (firstClip.empty()) firstClip = es;
+        const std::vector<std::string> want = readLines(sumsFile);
+        for (int threads = 1; threads <= 2; ++threads) {
+            dtv::hevc::Decoder dec;
+            dec.setThreads(threads);
+            int w = 0, h = 0, bd = 0;
+            const std::vector<std::string> got = decodeHevc(es, dec, 7u + static_cast<unsigned>(c), &w, &h, &bd);
+            int same = 0, firstBad = -1;
+            for (std::size_t i = 0; i < want.size() && i < got.size(); ++i) {
+                if (got[i] == want[i]) ++same;
+                else if (firstBad < 0) firstBad = static_cast<int>(i);
+            }
+            char what[300];
+            std::snprintf(what, sizeof what, "HEVC %s (%s; %d thread%s): %d of %d pictures bit-exact (%dx%d, %d-bit, first wrong %d%s%s)",
+                          clips[c][0], clips[c][1], threads, threads > 1 ? "s" : "", same, static_cast<int>(want.size()), w, h, bd,
+                          firstBad, *dec.lastRefusal() ? ", refused: " : "", dec.lastRefusal());
+            check(got.size() == want.size() && same == static_cast<int>(want.size()) && dec.stats().concealedCtbs == 0 &&
+                      dec.stats().errorSlices == 0,
+                  what);
+        }
+    }
+    // Skipping the non-reference pictures: fewer pictures, each one still
+    // one of the right ones.
+    {
+        std::vector<std::uint8_t> es, sumsFile;
+        if (readFile("tests/data/dtv/hevc-bpyramid.265", es) && readFile("tests/data/dtv/hevc-bpyramid.md5", sumsFile)) {
+            const std::vector<std::string> want = readLines(sumsFile);
+            dtv::hevc::Decoder dec;
+            dec.setSkipNonReference(true);
+            const std::vector<std::string> got = decodeHevc(es, dec, 5);
+            int found = 0;
+            for (std::size_t i = 0; i < got.size(); ++i)
+                if (std::find(want.begin(), want.end(), got[i]) != want.end()) ++found;
+            check(!got.empty() && got.size() < want.size() && found == static_cast<int>(got.size()) && dec.stats().skippedPictures > 0,
+                  "HEVC: skipping non-reference pictures gives " + std::to_string(got.size()) + " of " + std::to_string(want.size()) +
+                      " pictures, all correct");
+        }
+    }
+    // Joining mid-stream: nothing until the next random access point.
+    {
+        std::vector<std::uint8_t> es;
+        if (readFile("tests/data/dtv/hevc-opengop.265", es)) {
+            // the parameter sets (x265 sends them once, before the first slice), then a third of the way in
+            std::size_t firstSlice = 0;
+            for (std::size_t i = 0; i + 4 < es.size() && !firstSlice; ++i)
+                if (es[i] == 0 && es[i + 1] == 0 && es[i + 2] == 1 && ((es[i + 3] >> 1) & 63) < 32) firstSlice = i;
+            std::vector<std::uint8_t> joined(es.begin(), es.begin() + static_cast<std::ptrdiff_t>(firstSlice));
+            joined.insert(joined.end(), es.begin() + static_cast<std::ptrdiff_t>(es.size() / 3), es.end());
+            dtv::hevc::Decoder dec;
+            const std::vector<std::string> got = decodeHevc(joined, dec, 9);
+            check(!got.empty() && dec.stats().skippedPictures > 0 && dec.stats().concealedCtbs == 0,
+                  "HEVC: joined a third of the way in, decodes from the next CRA (" + std::to_string(got.size()) + " pictures)");
+        }
+    }
+    // Damage: flipped bits, cut pieces, noise; must not crash, pictures still come.
+    if (!firstClip.empty()) {
+        std::vector<std::uint8_t> es;
+        readFile("tests/data/dtv/hevc-default.265", es);
+        std::mt19937 rng(11);
+        int pictures = 0;
+        for (int r = 0; r < 60; ++r) {
+            std::vector<std::uint8_t> bad(es);
+            for (int k = 0; k < 1 + r; ++k) {
+                const std::size_t at = 100 + rng() % (bad.size() - 100);
+                bad[at] ^= static_cast<std::uint8_t>(1u << (rng() % 8));
+            }
+            if (r % 3 == 0) {
+                const std::size_t at = 100 + rng() % (bad.size() - 1500);
+                bad.erase(bad.begin() + static_cast<std::ptrdiff_t>(at), bad.begin() + static_cast<std::ptrdiff_t>(at + 1 + rng() % 1000));
+            }
+            dtv::hevc::Decoder dec;
+            dec.setThreads(1 + r % 3);
+            pictures += static_cast<int>(decodeHevc(bad, dec, static_cast<unsigned>(r)).size());
+        }
+        std::vector<std::uint8_t> noise(200000);
+        for (std::size_t i = 0; i < noise.size(); ++i) noise[i] = static_cast<std::uint8_t>(rng());
+        dtv::hevc::Decoder dec;
+        dec.decode(&es[0], 200);  // parameter sets first, then garbage
+        decodeHevc(noise, dec, 3);
+        check(pictures > 60 * 6, "HEVC: 60 damaged copies of a clip decode without a crash (" + std::to_string(pictures) + " pictures)");
+    }
+    // RGB: a grey picture, both matrices; scaled.
+    {
+        dtv::hevc::Picture p;
+        p.width = 4, p.height = 2, p.bitDepth = 10;
+        p.y.assign(8, 940);  // white, limited range
+        p.u.assign(2, 512), p.v.assign(2, 512);
+        std::vector<std::uint8_t> rgb;
+        dtv::hevc::toRgb(p, rgb);
+        bool white = rgb.size() == 24;
+        for (std::size_t i = 0; i < rgb.size(); ++i) white = white && rgb[i] >= 254;
+        dtv::hevc::toRgb(p, rgb, 2, 1);
+        check(white && rgb.size() == 6 && rgb[0] >= 254, "HEVC: 10-bit white to RGB, and scaled to 2x1");
     }
 }
 
@@ -1587,6 +1753,37 @@ void testT2Tv() {
     std::vector<Cf> sig(30000, Cf(0, 0));
     const long long P0 = 1000000;
     std::size_t nextAudio = 0;
+    // The picture: an HEVC test clip (176x144, 25 a second), its access
+    // units sent over and over.
+    std::vector<std::vector<std::uint8_t> > aus;
+    {
+        std::vector<std::uint8_t> es;
+        readFile("tests/data/dtv/hevc-default.265", es);
+        std::vector<std::size_t> starts;
+        bool inSlices = false;
+        for (std::size_t i = 0; i + 5 < es.size(); ++i) {
+            if (!(es[i] == 0 && es[i + 1] == 0 && es[i + 2] == 1)) continue;
+            const std::size_t at = i > 0 && es[i - 1] == 0 ? i - 1 : i;
+            const int type = (es[i + 3] >> 1) & 63;
+            if (type < 32) {
+                if (es[i + 5] & 0x80) {  // first_slice_segment_in_pic_flag
+                    if (!inSlices) {
+                        if (starts.empty()) starts.push_back(0);
+                    } else {
+                        starts.push_back(at);
+                    }
+                }
+                inSlices = true;
+            } else if (inSlices && (type <= 34 || type == 39)) {
+                starts.push_back(at);
+                inSlices = false;
+            }
+        }
+        for (std::size_t k = 0; k < starts.size(); ++k)
+            aus.push_back(std::vector<std::uint8_t>(es.begin() + static_cast<std::ptrdiff_t>(starts[k]),
+                                                    k + 1 < starts.size() ? es.begin() + static_cast<std::ptrdiff_t>(starts[k + 1]) : es.end()));
+    }
+    std::size_t nextVideo = 0;
     double nextSi = 0;
     const double t0 = 0.5;
     for (int f = 0; f * frameSec < t0 + 2.6; ++f) {
@@ -1639,6 +1836,14 @@ void testT2Tv() {
             ts.insert(ts.end(), s2.begin(), s2.end());
             ++nextAudio;
         }
+        // The picture 0.3 s ahead of its time too.  (The clip's pictures
+        // are in decoding order: their PTS follow display order per group,
+        // which x265's 12-picture clip keeps for the decoder to sort.)
+        while (!aus.empty() && t0 + nextVideo * 0.04 <= t + 0.3) {
+            const std::vector<std::uint8_t>& au = aus[nextVideo % aus.size()];
+            mux.putPes(vpid, 0xe0, &au[0], au.size(), P0 + 3600LL * static_cast<long long>(nextVideo), -1, -1, ts);
+            ++nextVideo;
+        }
         if (!ts.empty()) tx.push(0, &ts[0], ts.size());
         tx.frame(sig);
     }
@@ -1646,7 +1851,7 @@ void testT2Tv() {
     const double rf = 570e6;
     const std::vector<Cf> iq = t2Channel(sig, 24, 6884, -6884 / 570.0, 0, 21);
     std::unique_ptr<dec::Decoder> d = dec::makeDecoder(dec::Kind::Dvbt2);
-    check(d && d->kind() == dec::Kind::Dvbt2 && d->wantsIq() && d->hasAudio() && !d->hasVideo() &&
+    check(d && d->kind() == dec::Kind::Dvbt2 && d->wantsIq() && d->hasAudio() && d->hasVideo() &&
               std::string(dec::kindName(dec::Kind::Dvbt2)) == "DVBT2",
           "T2 TV: makeDecoder(Kind::Dvbt2)");
     if (!d) return;
@@ -1656,10 +1861,17 @@ void testT2Tv() {
     std::vector<float> sound;
     dec::Status st;  // (the status while the signal is there, not after it)
     dec::TvInfo live;
+    int frames = 0, frameW = 0, frameH = 0;
+    dec::Decoder::VideoFrame frame;
     for (std::size_t at = 0; at < iq.size(); at += 40000) {
         d->processIq(&iq[at], std::min<std::size_t>(40000, iq.size() - at), 64e6 / 7, rf, rf);
         d->takeAudio(sound);
         d->takeText(text);
+        while (d->takeVideoFrame(frame, 0.1)) {
+            ++frames;
+            frameW = frame.width, frameH = frame.height;
+            if (frame.rgb.size() != static_cast<std::size_t>(frame.width * frame.height * 3)) frameW = -1;
+        }
         if (at + 400000 < iq.size()) {
             st = d->status();
             live = tv->tv();
@@ -1689,6 +1901,11 @@ void testT2Tv() {
     check(secs > 2.0 && secs < 2.2 && std::fabs(rms - 0.0607) < 0.003 && info.audioFormat == "HE-AAC v2 48 kHz" && info.audioErrors == 0, b);
     check(text.find("Playing NPO 1 (channel 1); picture HEVC") != std::string::npos && text.find("Service 42 Betaal Radio (radio), encrypted") != std::string::npos,
           "T2 TV: the log says what it plays and which service is encrypted");
+    std::snprintf(b, sizeof b, "T2 TV: the HEVC picture: %d frames shown of %llu decoded (%dx%d, %s, %llu sent)", frames, info.pictures,
+                  frameW, frameH, info.videoFormat.c_str(), static_cast<unsigned long long>(nextVideo));
+    check(frames >= 20 && info.pictures >= 40 && frameW == 176 && frameH == 144 && info.videoFormat == "HEVC 176x144" &&
+              info.concealedMbs == 0 && info.videoRefusal.empty(),
+          b);
     check(d->selectService(720) && tv->tv().encrypted && !d->selectService(0x4321), "T2 TV: choosing the encrypted service says so; an unknown one refused");
     // A HackRF at 20 MS/s, the channel 5 MHz above the centre: the same
     // signal upsampled (windowed sinc, made in blocks) must lock and play.
@@ -1743,6 +1960,7 @@ void testT2Tv() {
 int main(int argc, char** argv) {
     if (argc > 1) {  // one part
         if (std::strcmp(argv[1], "h264") == 0) testH264();
+        if (std::strcmp(argv[1], "hevc") == 0) testHevc();
         if (std::strcmp(argv[1], "latm") == 0) {
             testLatm();
             testLatmCut();
@@ -1766,6 +1984,7 @@ int main(int argc, char** argv) {
     testTmcc();
     testChain();
     testH264();
+    testHevc();
     testLatm();
     testLatmCut();
     testTv();

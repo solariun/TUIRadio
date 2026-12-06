@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -127,11 +128,24 @@ int headless(app::Radio& radio, const app::Options& o) {
     std::printf("source: %s\naudio: %s\ntuned: %s Hz %s\n", app::printable(radio.sourceName()).c_str(), app::printable(radio.audioName()).c_str(),
                 app::formatFrequency(s.frequency).c_str(), dsp::modeName(s.mode));
     std::fflush(stdout);
+    if (!o.recordTs.empty()) {
+        std::string error, used;
+        if (radio.startTsRecording(o.recordTs, error, false, &used)) std::printf("recording the transport stream to %s\n", used.c_str());
+        else std::printf("cannot record the transport stream: %s\n", app::printable(error).c_str());
+    }
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     int second = 0;
     unsigned reconnects = 0;
+    // TV pictures shown (the UI's 10 Hz look at the newest one), counted per second.
+    std::shared_ptr<const dec::Decoder::VideoFrame> lastVideo;
+    unsigned videoShown = 0;
     while (!gStop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::shared_ptr<const dec::Decoder::VideoFrame> video = radio.videoFrame();
+        if (video && video != lastVideo) {
+            lastVideo = video;
+            ++videoShown;
+        }
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
         if (elapsed >= second + 1) {
             ++second;
@@ -154,6 +168,10 @@ int headless(app::Radio& radio, const app::Options& o) {
             if (snap.decoderOn)
                 std::printf("  %s %s%s", snap.decoder.mode.empty() ? dec::kindName(snap.decoderKind) : snap.decoder.mode.c_str(),
                             snap.decoder.locked ? "locked" : "searching", snap.decoder.info.empty() ? "" : (" " + snap.decoder.info).c_str());
+            if (lastVideo) {
+                std::printf("  picture %dx%d #%u, %u shown", lastVideo->width, lastVideo->height, lastVideo->number, videoShown);
+                videoShown = 0;
+            }
             if (snap.rds.groups > 0)
                 std::printf("  RDS groups %u PI %04X PS \"%s\" PTY %s RT \"%s\"", snap.rds.groups, snap.rds.pi, snap.rds.ps.c_str(),
                             snap.rds.ptyName.c_str(), snap.rds.radioText.c_str());
@@ -189,9 +207,20 @@ int headless(app::Radio& radio, const app::Options& o) {
         }
         if (elapsed >= o.headlessSeconds) break;
     }
+    if (radio.tsRecording()) radio.stopTsRecording();
     app::Snapshot last;
     radio.snapshot(last);
     pictures.save(dec::kindName(last.decoderKind));  // the picture in progress
+    if (lastVideo && lastVideo->width > 0 && lastVideo->rgb.size() == static_cast<size_t>(lastVideo->width) * lastVideo->height * 3) {
+        // The last TV picture, as a PNG (a new file, never over another).
+        PictureSaver tv;
+        tv.id = lastVideo->number;
+        tv.width = lastVideo->width;
+        for (int y = 0; y < lastVideo->height; ++y)
+            tv.rows.push_back(std::vector<unsigned char>(lastVideo->rgb.begin() + static_cast<long>(y) * lastVideo->width * 3,
+                                                         lastVideo->rgb.begin() + static_cast<long>(y + 1) * lastVideo->width * 3));
+        tv.save(dec::kindName(last.decoderKind));
+    }
     return 0;
 }
 

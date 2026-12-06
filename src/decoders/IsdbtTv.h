@@ -67,6 +67,7 @@ struct TvInfo {
     unsigned long long pictures = 0, concealedMbs = 0, audioUnits = 0, audioErrors = 0;
     dtv::TsStats ts;
     std::string refusal;                  // why a picture or sound cannot be decoded ("" if none)
+    std::string videoRefusal;             // the picture's format when it cannot be shown (DVB-T2), or why
     std::vector<std::complex<float> > constellation;  // the last symbol's data carriers
 };
 

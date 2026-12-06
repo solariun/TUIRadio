@@ -214,4 +214,68 @@ bool Profiles::save(const std::string& path, std::string& error) const {
     return true;
 }
 
+// ---------------------------------------------------------------- ProfileStore
+
+bool ProfileStore::list(std::vector<Profile>& out, std::string& error) const {
+    Profiles ps;
+    if (!ps.load(path_, error)) return false;
+    out = ps.all();
+    return true;
+}
+
+bool ProfileStore::get(const std::string& name, Profile& out, std::string& error) const {
+    Profiles ps;
+    if (!ps.load(path_, error)) return false;
+    const int i = ps.find(name);
+    if (i < 0) {
+        error = "there is no profile called " + name;
+        return false;
+    }
+    out = ps.all()[static_cast<std::size_t>(i)];
+    return true;
+}
+
+bool ProfileStore::add(const Profile& p, std::string& error) {
+    Profiles ps;
+    if (!ps.load(path_, error)) return false;
+    const std::string problem = p.problem();
+    if (!problem.empty()) {
+        error = problem;
+        return false;
+    }
+    return ps.put(std::string(), p, error) && write(ps, error);
+}
+
+bool ProfileStore::update(const std::string& name, const Profile& p, std::string& error) {
+    Profiles ps;
+    if (!ps.load(path_, error)) return false;
+    if (ps.find(name) < 0) {
+        error = "there is no profile called " + name;
+        return false;
+    }
+    const std::string problem = p.problem();
+    if (!problem.empty()) {
+        error = problem;
+        return false;
+    }
+    return ps.put(name, p, error) && write(ps, error);
+}
+
+bool ProfileStore::remove(const std::string& name, std::string& error) {
+    Profiles ps;
+    if (!ps.load(path_, error)) return false;
+    if (!ps.remove(name)) {
+        error = "there is no profile called " + name;
+        return false;
+    }
+    return write(ps, error);
+}
+
+// The file's folder is made (0700) if it is not there yet.
+bool ProfileStore::write(const Profiles& ps, std::string& error) const {
+    const std::size_t slash = path_.rfind('/');
+    if (slash != std::string::npos && slash > 0) ::mkdir(path_.substr(0, slash).c_str(), 0700);
+    return ps.save(path_, error);
+}
+
 }  // namespace icom

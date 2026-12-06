@@ -275,6 +275,56 @@ void testProfiles() {
     rmdir(dir);
 }
 
+// icom::ProfileStore: the file as an API (each change written at once).
+void testProfileStore() {
+    char dir[] = "/tmp/tuiradio-icomstore-XXXXXX";
+    if (!mkdtemp(dir)) {
+        check(false, "store: temporary directory");
+        return;
+    }
+    const std::string path = std::string(dir) + "/sub/icom.ini";
+    icom::ProfileStore radios(path);
+    std::vector<icom::Profile> all;
+    std::string err;
+    check(radios.list(all, err) && all.empty(), "store: no file, no radios");
+    icom::Profile p;
+    p.name = "IC-705";
+    p.host = "192.168.1.50";
+    p.user = "ham";
+    p.password = "pw";
+    check(radios.add(p, err), "store: add (the folder made)" + (err.empty() ? std::string() : ": " + err));
+    struct stat st;
+    check(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "store: written at once, mode 0600");
+    check(!radios.add(p, err) && err.find("already") != std::string::npos, "store: the same name again refused: " + err);
+    icom::Profile noHost = p;
+    noHost.name = "broken";
+    noHost.host.clear();
+    check(!radios.add(noHost, err) && err.find("address") != std::string::npos, "store: an unusable profile refused: " + err);
+    // A second store on the same file (another TUIRadio) sees it, and its
+    // change is not undone by the first one's next change.
+    icom::ProfileStore other(path);
+    icom::Profile q;
+    check(other.get("ic-705", q, err) && q.host == "192.168.1.50" && q.password == "pw", "store: get (case ignored), from another store");
+    icom::Profile usb;
+    usb.name = "IC-7300";
+    usb.network = false;
+    usb.serial = "/dev/cu.usbserial-1";
+    check(other.add(usb, err), "store: add from the other one");
+    p.host = "192.168.1.51";
+    p.name = "IC-705 portable";
+    check(radios.update("IC-705", p, err), "store: update with a rename");
+    check(radios.list(all, err) && all.size() == 2 && all[0].name == "IC-705 portable" && all[0].host == "192.168.1.51" &&
+              all[1].name == "IC-7300",
+          "store: both changes kept, renamed in place");
+    check(!radios.update("nope", p, err) && err.find("no profile") != std::string::npos, "store: update of a missing one: " + err);
+    check(radios.remove("IC-7300", err) && radios.list(all, err) && all.size() == 1, "store: remove");
+    check(!radios.remove("IC-7300", err), "store: remove twice refused: " + err);
+    check(!radios.get("IC-7300", q, err), "store: get of a removed one");
+    std::remove(path.c_str());
+    rmdir((std::string(dir) + "/sub").c_str());
+    rmdir(dir);
+}
+
 void testSource() {
     IcomSim sim;
     if (!sim.start()) {
@@ -407,6 +457,7 @@ int main() {
     testPasscode();
     testLan();
     testProfiles();
+    testProfileStore();
     testSource();
     testRadio();
     std::printf("\n%d checks, %d failed\n", checks, failures);

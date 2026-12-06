@@ -66,6 +66,7 @@
 #include "dtv/Dvbt2Rx.h"
 #include "dtv/Dvbt2Tx.h"
 #include "dtv/H264.h"
+#include "dtv/Hevc.h"
 #include "dtv/IsdbtDemo.h"
 #include "dtv/Latm.h"
 #include "dtv/Ts.h"
@@ -73,6 +74,8 @@
 #include "dsp/Receiver.h"
 #include "dsp/SignalMonitor.h"
 
+#include <fstream>
+#include <iterator>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -924,6 +927,142 @@ std::size_t drain(dtv::h264::Decoder& d, int& maxW, int& maxH) {
     return n;
 }
 
+// HEVC NAL units from RBSP bits (a two-byte header).
+Bytes hevcNal(Bw& w, int type) {
+    Bytes o = w.nal(static_cast<unsigned char>(type << 1));
+    o.insert(o.begin() + 5, 1);
+    return o;
+}
+
+// An SPS: width x height, CTB 1 << log2Ctb, min CB 8, transforms 4..32.
+Bytes hevcSps(unsigned width, unsigned height, unsigned log2Ctb, unsigned bitDepth = 8) {
+    Bw w;
+    w.u(0, 4), w.u(0, 3), w.bit(1);
+    w.u(0, 2), w.bit(0), w.u(1, 5);             // Main
+    w.u(0x60000000u, 32), w.u(0, 32), w.u(0, 16), w.u(120, 8);
+    w.ue(0), w.ue(1), w.ue(width), w.ue(height), w.bit(0);
+    w.ue(bitDepth - 8), w.ue(bitDepth - 8), w.ue(4), w.bit(0), w.ue(4), w.ue(2), w.ue(0);
+    w.ue(0), w.ue(log2Ctb - 3), w.ue(0), w.ue(3), w.ue(1), w.ue(1);
+    w.bit(0), w.bit(0), w.bit(1), w.bit(0);     // scaling, amp, SAO, PCM
+    w.ue(0), w.bit(0), w.bit(1), w.bit(1), w.bit(0), w.bit(0);
+    return hevcNal(w, 33);
+}
+
+Bytes hevcPps(unsigned tileCols, unsigned tileRows, bool wpp) {
+    Bw w;
+    w.ue(0), w.ue(0), w.bit(0), w.bit(0), w.u(0, 3), w.bit(1), w.bit(0), w.ue(0), w.ue(0), w.ue(0);
+    w.bit(0), w.bit(0), w.bit(1), w.ue(1), w.ue(0), w.ue(0), w.bit(0), w.bit(0), w.bit(0), w.bit(0);
+    const bool tiles = tileCols > 1 || tileRows > 1;
+    w.bit(tiles ? 1 : 0), w.bit(wpp ? 1 : 0);
+    if (tiles) w.ue(tileCols - 1), w.ue(tileRows - 1), w.bit(1), w.bit(1);
+    w.bit(0), w.bit(0), w.bit(0), w.bit(0), w.ue(0), w.bit(0), w.bit(0);
+    return hevcNal(w, 34);
+}
+
+// An IDR slice whose data is garbage; entryPoints offsets of `epSize` bytes.
+Bytes hevcIdr(bool needEntryPoints, unsigned entryPoints, unsigned epSize, Lcg& r) {
+    Bw w;
+    w.bit(1), w.bit(0), w.ue(0), w.ue(2), w.bit(1), w.bit(1), w.ue(0);  // I, SAO on, QP delta 0
+    if (needEntryPoints) {
+        w.ue(entryPoints);
+        if (entryPoints) {
+            w.ue(19);
+            for (unsigned i = 0; i < entryPoints; ++i) w.u(epSize - 1, 20);
+        }
+    }
+    w.bit(1);
+    while (w.used != 8) w.bit(0);
+    for (int i = 0; i < 3000; ++i) w.u(static_cast<unsigned>(r.next() & 0xff), 8);
+    return hevcNal(w, 19);
+}
+
+std::size_t drainHevc(dtv::hevc::Decoder& d, int& maxW, int& maxH) {
+    std::size_t n = 0;
+    dtv::hevc::Picture p;
+    while (d.takePicture(p)) {
+        ++n;
+        maxW = std::max(maxW, p.width);
+        maxH = std::max(maxH, p.height);
+        if (p.y.size() != static_cast<std::size_t>(p.width * p.height)) maxW = 1 << 30;
+    }
+    return n;
+}
+
+void testHevc() {
+    Lcg r(5);
+    // Garbage slice data in pictures with tiles, wavefronts, entry points
+    // past the slice; on 1 and 4 threads.
+    struct Case {
+        unsigned w, h, ctb, cols, rows;
+        bool wpp;
+        unsigned eps, epSize;
+    } cases[] = {{1920, 1088, 5, 2, 2, 0, 3, 500}, {1920, 1088, 5, 2, 2, 0, 3, 100000}, {640, 360, 4, 4, 3, 0, 11, 1},
+                 {640, 368, 6, 1, 1, 1, 5, 900},   {64, 64, 4, 1, 1, 1, 0, 0},           {1920, 1088, 6, 1, 1, 0, 0, 0}};
+    std::size_t pictures = 0;
+    int w = 0, h = 0;
+    for (const Case& c : cases)
+        for (int threads = 1; threads <= 4; threads += 3)
+            for (int round = 0; round < 4; ++round) {
+                dtv::hevc::Decoder d;
+                d.setThreads(threads);
+                Bytes all = hevcSps(c.w, c.h, c.ctb);
+                const Bytes p = hevcPps(c.cols, c.rows, c.wpp);
+                all.insert(all.end(), p.begin(), p.end());
+                for (int k = 0; k < 2; ++k) {
+                    const Bytes s = hevcIdr(c.cols > 1 || c.rows > 1 || c.wpp, c.eps, c.epSize, r);
+                    all.insert(all.end(), s.begin(), s.end());
+                }
+                d.decode(&all[0], all.size());
+                d.flush();
+                pictures += drainHevc(d, w, h);
+            }
+    check(pictures > 0 && w <= 1920 && h <= 1088, "HEVC: garbage slices with tiles, wavefronts and wild entry points, 1 and 4 threads (" +
+                                                       std::to_string(pictures) + " pictures)");
+    // Refused: too big, 12-bit, more tile rows than CTB rows.
+    {
+        int rw = 0, rh = 0;
+        std::size_t n = 0;
+        const Bytes s1 = hevcSps(16384, 64, 4), s2 = hevcSps(64, 64, 4, 12), s3 = hevcSps(256, 64, 6);
+        const Bytes* bad[] = {&s1, &s2, &s3};
+        std::string why;
+        for (int k = 0; k < 3; ++k) {
+            dtv::hevc::Decoder d;
+            Bytes all(*bad[k]);
+            const Bytes p = hevcPps(2, 4, false);  // (4 tile rows in 1 CTB row for the third)
+            all.insert(all.end(), p.begin(), p.end());
+            const Bytes s = hevcIdr(true, 0, 0, r);
+            all.insert(all.end(), s.begin(), s.end());
+            d.decode(&all[0], all.size());
+            d.flush();
+            n += drainHevc(d, rw, rh);
+            why += std::string(k ? " / " : "") + d.lastRefusal();
+        }
+        check(n == 0, "HEVC: 16384 wide, 12-bit and impossible tiles refused", why);
+    }
+    // Mutated real streams (the test clips, when run from the repository root).
+    {
+        std::ifstream f("tests/data/dtv/hevc-bpyramid.265", std::ios::binary);
+        Bytes es((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (!es.empty()) {
+            std::size_t n = 0;
+            int mw = 0, mh = 0;
+            for (int round = 0; round < 300; ++round) {
+                const Bytes b = mutate(es, r);
+                dtv::hevc::Decoder d;
+                d.setThreads(1 + round % 2);
+                d.setSkipNonReference(round % 5 == 0);
+                for (std::size_t at = 0; at < b.size(); at += 1021) {
+                    d.decode(&b[at], std::min<std::size_t>(1021, b.size() - at), static_cast<long long>(at));
+                    n += drainHevc(d, mw, mh);
+                }
+                d.flush();
+                n += drainHevc(d, mw, mh);
+            }
+            check(n > 300 && mw <= 176 && mh <= 144, "HEVC: 300 mutated clips (" + std::to_string(n) + " pictures)");
+        }
+    }
+}
+
 void testDtv() {
     // H.264: the largest picture (256 x 256 macroblocks) with a damaged slice;
     // cropping past the picture; an absurd size is refused.
@@ -1252,6 +1391,7 @@ int main() {
     testCodecs();
     testRates();
     testDtv();
+    testHevc();
     testDvbt2();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

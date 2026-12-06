@@ -257,7 +257,13 @@ struct Ui::Impl {
     // it, in place of the spectrum and waterfall while the decoder runs.
     Panel tvPanel;
     ImageView tvPicture;
+    gfx::ui::Label tvNoPicture;  // in the picture's place while there is none (why)
     gfx::ui::Label tvNow;
+    // The radio's view with a TV decoder on (p): the picture small, beside
+    // the decoder's text (as the FT8 map), so it is always in sight.
+    Panel tvMiniPanel;
+    ImageView tvMini;
+    gfx::ui::Label tvMiniNote;
     Table tvSignal;
     Scatter tvIq;
     bool tvFull = true;                   // the TV screen shown (else the usual one)
@@ -272,6 +278,7 @@ struct Ui::Impl {
         return snap.decoderKind == dec::Kind::Dvbt2 ? dec::dvbtChannelNear(hz, ch, within) : dec::isdbtChannelNear(hz, ch, within);
     }
     bool tvScreen() const { return decoderShown && tvOn() && tvFull; }
+    bool tvMiniOn() const { return decoderShown && tvOn() && !tvFull; }
     void updateTv(const Theme& t);
     // The TV channel scan (n with ISDB-T on): every channel, what was found.
     struct TvFound {
@@ -372,6 +379,17 @@ struct Ui::Impl {
     void buildIcomSection();
     void icomSave(bool connect);
     void icomDelete();
+    // Device > ICOM radios...: the list, one radio's actions, editing, all
+    // through icom::ProfileStore (icom.ini).
+    Menu icomMenu;
+    Dialog icomAsk;
+    std::vector<std::string> icomListed;  // icomMenu's rows: the profile names
+    void icomReload();
+    void icomConnect(const std::string& name);
+    void icomAskDelete(const std::string& name, bool backToList);
+    void openIcomRadios();
+    void icomActions(const std::string& name);
+    void icomEdit(const std::string& name);
     int setDevice = 0, setRate = 0, setDirect = 0, setPpm = 0, setOffsetMode = 0, setModeIdx = 0, setStep = 0, setDeemph = 1,
         setNr = 0, setRecType = 0;
     double setOffsetMhz = 0;
@@ -548,6 +566,7 @@ struct Ui::Impl {
     double step() const { return kSteps[stepIndex]; }
     void passband(double& lo, double& hi) const;
     void fillList();
+    double channelsTabHz = -1;  // the dial the decoder's channels tab was filled for
     // The side list's sixth tab, the decoder's channels (Channels.h): there while a decoder runs.
     void syncChannelsTab();
     std::string channelsTabFor;    // the decoder it lists ("" = no tab)
@@ -873,6 +892,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         tvFull = store.get("tv_screen", "1") == "1";
         tvShownFrame.reset();
         tvPicture.image = Image();
+        tvMini.image = Image();
         tvIq.points.clear();
         // On a channel or near one: that one; else the one that worked last
         // time; else channel 14.
@@ -892,6 +912,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         tvFull = store.get("tv_screen", "1") == "1";
         tvShownFrame.reset();
         tvPicture.image = Image();
+        tvMini.image = Image();
         tvIq.points.clear();
         dec::TvChannel ch;
         const double saved = std::atof(store.get(tvChannelKey(kind), "").c_str());
@@ -1132,6 +1153,7 @@ void Ui::Impl::fillDeviceMenu(Menu& m) {
     m.addSeparator();
     m.addItem("rtl_tcp server...");
     m.addItem("SDRconnect (SDRplay)...");
+    m.addItem("ICOM radios...", "add, edit, connect, delete");
     m.addSeparator();
     m.addItem("Network servers...", "found on the network");
     m.addItem("Share this receiver on the network",
@@ -1153,9 +1175,11 @@ void Ui::Impl::fillDeviceMenu(Menu& m) {
             ask("SDRconnect", "Host:port", "localhost:5454", [this](const std::string& text) {
                 if (!text.empty()) useSource(makeSdrConnectSource(text), "SDRconnect " + printable(text));
             });
-        } else if (i == n + 4) {
-            openServers();
+        } else if (i == n + 3) {
+            openIcomRadios();
         } else if (i == n + 5) {
+            openServers();
+        } else if (i == n + 6) {
             toggleShare();
         }
     };
@@ -1709,10 +1733,21 @@ void Ui::Impl::fillList() {
         list.items.push_back(note);
         const std::vector<app::Channel>& c = app::channelsFor(snap.decoderKind);
         const double f = radio.settings().frequency;
+        channelsTabHz = f;
+        // The channel the dial is in (TV: anywhere in its 6-8 MHz, so tuning
+        // by hand keeps it marked and selected), else one within 500 Hz.
+        const double within = !isTvKind(snap.decoderKind) ? 500 : snap.decoderKind == dec::Kind::Dvbt2 ? 4e6 : 3e6;
+        int here = -1;
+        for (size_t i = 0; i < c.size(); ++i)
+            if (std::fabs(c[i].hz - f) < within && (here < 0 || std::fabs(c[i].hz - f) < std::fabs(c[static_cast<size_t>(here)].hz - f)))
+                here = static_cast<int>(i);
         for (size_t i = 0; i < c.size(); ++i) {
-            const bool here = std::fabs(c[i].hz - f) < 500;
-            ListBox::Item it = {(here ? "\xE2\x96\xB8" : " ") + c[i].name, formatShort(c[i].hz), false, rgb(0, 0, 0)};
+            ListBox::Item it = {(static_cast<int>(i) == here ? "\xE2\x96\xB8" : " ") + c[i].name, formatShort(c[i].hz), false, rgb(0, 0, 0)};
             list.items.push_back(it);
+        }
+        if (here >= 0) {
+            list.selected = here + 1;  // (row 0: the note)
+            list.ensureVisible();
         }
         return;
     }
@@ -2057,6 +2092,13 @@ void Ui::Impl::build() {
         tvPicture.mode = px == "quadrants" ? PixelMode::Quadrants : px == "braille" ? PixelMode::Braille : PixelMode::HalfBlocks;
     }
     tvNow.wrap = true;
+    tvNoPicture.align = Align::Center;
+    tvNoPicture.wrap = true;
+    tvMini.keepAspect = true;
+    tvMiniNote.align = Align::Center;
+    tvMiniNote.wrap = true;
+    tvMiniPanel.title = "TV";
+    tvMiniPanel.onTitleClick = [this]() { openDecoderMenu(); };
     tvSignal.title = "signal";
     tvSignal.addColumn("", 9);
     tvSignal.addColumn("", 26);
@@ -2328,7 +2370,13 @@ void Ui::Impl::buildLayout() {
                                                                .add(decServices, percent(25).atLeast(18).atMost(34))
                                                                .add(spacer(), fixed(1))
                                                                .add(decServiceText, flex())
-                                                               .add(decSlide, percent(35))))
+                                                               .add(decSlide, percent(35))
+                                                               .add(framed(tvMiniPanel, stack()
+                                                                                            .add(tvMini)
+                                                                                            .add(column().add(spacer(), flex()).add(tvMiniNote, fit()).add(spacer(), flex()))
+                                                                                            .page([this]() { return tvMini.image.empty() ? 1 : 0; }))
+                                                                        .showIf([this]() { return tvMiniOn() && app.screen().width >= 60; }),
+                                                                    percent(40).atLeast(30))))
                              .add(framed(decVaraPanel,
                                          column()
                                              .add(varaTimeline, fixed(5))
@@ -2416,15 +2464,22 @@ void Ui::Impl::buildLayout() {
                                                            .add(spacer(), fixed(1))
                                                            .add(column().add(adsbTable, flex(2)).add(adsbLog, flex(1)), percent(42).atLeast(58)))
                                             .otherwise(column().add(adsbMap, flex(3)).add(adsbTable, flex(2)).add(adsbLog, fixed(5))));
+    // The picture, or (none yet) why not, in the middle of its place.
+    auto tvPictureArea = [this]() {
+        return stack()
+            .add(tvPicture)
+            .add(column().add(spacer(), flex()).add(tvNoPicture, fit()).add(spacer(), flex()))
+            .page([this]() { return tvPicture.image.empty() ? 1 : 0; });
+    };
     // ISDB-T / DVB-T2 TV (p): the picture, the programme and the signal beside it
     // (under it, the programme only, in narrow windows).
     Layout tvArea = framed(tvPanel, responsive()
                                         .when(110, row()
-                                                       .add(tvPicture, flex())
+                                                       .add(tvPictureArea(), flex())
                                                        .add(spacer(), fixed(1))
                                                        .add(column().add(tvNow, fixed(6)).add(tvSignal, flex(3)).add(tvIq, flex(2)),
                                                             percent(30).atLeast(36).atMost(48)))
-                                        .otherwise(column().add(tvPicture, flex()).add(tvNow, fixed(4))));
+                                        .otherwise(column().add(tvPictureArea(), flex()).add(tvNow, fixed(4))));
     Layout mainArea = stack()
                           .add(radioArea)
                           .add(column().add(strip(), fixed(kStripRows)).add(adsbArea, flex()))
@@ -4016,9 +4071,7 @@ bool Ui::Impl::icomFromForm(icom::Profile& p) {
 
 void Ui::Impl::buildIcomSection() {
     if (!icomLoaded) {
-        icomLoaded = true;
-        std::string err;
-        if (!icomProfiles.load(icomProfilesPath(), err)) say(err);
+        icomReload();
         // The radio in use, else the first (none: a new one).
         int pick = 0;
         const std::string id = radio.sourceId();
@@ -4100,26 +4153,18 @@ void Ui::Impl::buildIcomSection() {
 void Ui::Impl::icomSave(bool connect) {
     icom::Profile p;
     if (!icomFromForm(p)) return;
-    icom::Profiles next = icomProfiles;
+    icom::ProfileStore radios(icomProfilesPath());
     std::string err;
-    if (!next.put(icomEditing, p, err)) {
-        showMessage("ICOM radios", "Not saved: " + err + ".");
+    const bool existing = !icomEditing.empty() && icomProfiles.find(icomEditing) >= 0;
+    if (!(existing ? radios.update(icomEditing, p, err) : radios.add(p, err))) {
+        showMessage("ICOM radios", "Not saved: " + printable(err) + ".");
         return;
     }
-    ::mkdir(Store::directory().c_str(), 0700);  // (made on the first save)
-    if (!next.save(icomProfilesPath(), err)) {
-        showMessage("ICOM radios", "Not saved: " + err + ".");
-        return;
-    }
-    icomProfiles = next;
+    icomReload();
     icomSel = icomProfiles.find(p.name);
     icomToForm(icomSel);
-    if (connect) {
-        const int i = icomProfiles.find(p.name);
-        useSource(makeIcomSource(icomProfiles.all()[static_cast<size_t>(i)]), "ICOM " + printable(p.name, false, 32));
-    } else {
-        say("ICOM profile saved: " + printable(p.name, false, 32));
-    }
+    if (connect) icomConnect(p.name);
+    else say("ICOM profile saved: " + printable(p.name, false, 32));
     buildSettings();
 }
 
@@ -4128,23 +4173,136 @@ void Ui::Impl::icomDelete() {
         say("nothing to delete: this radio is not saved");
         return;
     }
-    const std::string name = icomEditing;
+    icomAskDelete(icomEditing, false);
+}
+
+// Reads icom.ini again (the store is the file: another TUIRadio or an edit
+// by hand may have changed it).
+void Ui::Impl::icomReload() {
+    std::string err;
+    if (!icomProfiles.load(icomProfilesPath(), err)) say(printable(err));
+    icomLoaded = true;
+}
+
+void Ui::Impl::icomConnect(const std::string& name) {
+    icom::Profile p;
+    std::string err;
+    if (!icom::ProfileStore(icomProfilesPath()).get(name, p, err)) {
+        showMessage("ICOM radios", printable(err) + ".");
+        return;
+    }
+    useSource(makeIcomSource(p), "ICOM " + printable(p.name, false, 32));
+}
+
+// Asks, then removes it from icom.ini; back to the ICOM radios list if
+// that is where it was asked from.
+void Ui::Impl::icomAskDelete(const std::string& name, bool backToList) {
     app.confirm("Delete ICOM profile", "Delete the ICOM radio " + printable(name, false, 32) + " (its address, user name and password)?",
-                [this, name]() {
-                    icom::Profiles next = icomProfiles;
-                    next.remove(name);
+                [this, name, backToList]() {
                     std::string err;
-                    if (!next.save(icomProfilesPath(), err)) {
-                        showMessage("ICOM radios", "Not deleted: " + err + ".");
+                    if (!icom::ProfileStore(icomProfilesPath()).remove(name, err)) {
+                        showMessage("ICOM radios", "Not deleted: " + printable(err) + ".");
                         return;
                     }
-                    icomProfiles = next;
+                    icomReload();
                     icomSel = 0;
                     icomToForm(0);
                     buildSettings();
                     say("ICOM profile deleted: " + printable(name, false, 32));
+                    if (backToList) openIcomRadios();
                 },
                 "Delete", "Cancel");
+}
+
+// Device > ICOM radios...: the saved radios (Enter: Connect / Edit /
+// Delete) and New radio...; the fields themselves are Settings > ICOM radios.
+void Ui::Impl::openIcomRadios() {
+    icomReload();
+    const std::vector<icom::Profile>& all = icomProfiles.all();
+    icomListed.clear();
+    icomMenu.title = "ICOM radios";
+    icomMenu.items.clear();
+    const std::string current = radio.sourceId();
+    int sel = static_cast<int>(all.size());  // (New radio, after the separator)
+    for (size_t i = 0; i < all.size(); ++i) {
+        const icom::Profile& p = all[i];
+        const std::string where = p.network ? "network " + printable(p.host, false, 40) + ":" + std::to_string(p.port)
+                                            : "USB " + printable(p.serial, false, 40);
+        const bool on = current == "icom:" + p.name;
+        icomMenu.addItem(printable(p.name, false, 32) + "  \xC2\xB7  " + where + (p.model.empty() ? std::string() : "  \xC2\xB7  " + printable(p.model, false, 32)),
+                         on ? "connected" : std::string(), on);
+        icomListed.push_back(p.name);
+        if (i == 0 || on) sel = static_cast<int>(i);
+    }
+    if (all.empty()) {
+        icomMenu.addItem("No radio yet: add one below");
+        icomMenu.items.back().disabled = true;
+    }
+    icomMenu.addSeparator();
+    icomMenu.addItem("New radio...", "network or USB");
+    const int newItem = static_cast<int>(icomMenu.items.size()) - 1;
+    if (all.empty()) sel = newItem;
+    icomMenu.onPick = [this, newItem](int pick) {
+        if (pick < 0) return;
+        if (pick == newItem) {
+            icomEdit(std::string());
+        } else if (pick < static_cast<int>(icomListed.size())) {
+            icomActions(icomListed[static_cast<size_t>(pick)]);
+        }
+    };
+    icomMenu.place(0, 0, app.screen());
+    icomMenu.bounds.width = std::max(icomMenu.bounds.width, std::min(64, app.screen().width - 4));
+    icomMenu.bounds.x = std::max(0, (app.screen().width - icomMenu.bounds.width) / 2);
+    icomMenu.bounds.y = std::max(1, app.screen().height / 5);
+    icomMenu.selected = sel;
+    app.openPopup(icomMenu, true);
+}
+
+// One saved radio: Connect, Edit, Delete (or back to the list).
+void Ui::Impl::icomActions(const std::string& name) {
+    const int i = icomProfiles.find(name);
+    if (i < 0) return;
+    const icom::Profile& p = icomProfiles.all()[static_cast<size_t>(i)];
+    std::string text = p.network ? "Network: " + printable(p.host, false, 64) + ", port " + std::to_string(p.port) + ", user " +
+                                       printable(p.user, false, 16) + fmt(", %d kHz audio", p.rate / 1000)
+                                 : "USB: " + printable(p.serial, false, 64) + ", " + std::to_string(p.baud) + " baud";
+    if (!p.model.empty()) text += "\nModel: " + printable(p.model, false, 32);
+    if (p.civ) text += fmt("\nCI-V address: %02X", p.civ);
+    if (radio.sourceId() == "icom:" + p.name) text += "\n\nConnected now.";
+    icomAsk.title = "ICOM: " + printable(p.name, false, 32);
+    icomAsk.message = text;
+    icomAsk.buttons.clear();
+    icomAsk.buttons.push_back("Connect");
+    icomAsk.buttons.push_back("Edit");
+    icomAsk.buttons.push_back("Delete");
+    icomAsk.buttons.push_back("Back");
+    icomAsk.selected = 0;
+    const std::string keep = p.name;
+    icomAsk.onClose = [this, keep](int b) {
+        if (b == 0) icomConnect(keep);
+        else if (b == 1) icomEdit(keep);
+        else if (b == 2) icomAskDelete(keep, true);
+        else if (b == 3) openIcomRadios();
+    };
+    icomAsk.place(app.screen(), std::min(64, app.screen().width - 2));
+    app.openPopup(icomAsk, true);
+}
+
+// The radio's fields in Settings > ICOM radios ("" = a new radio), opened
+// and focused (narrow windows: the Settings panel in the spectrum's place).
+void Ui::Impl::icomEdit(const std::string& name) {
+    icomReload();
+    const int i = name.empty() ? -1 : icomProfiles.find(name);
+    icomSel = i >= 0 ? i : static_cast<int>(icomProfiles.all().size());
+    icomToForm(icomSel);
+    sectionFolds["ICOM radios"] = true;
+    if (app.screen().width < 90) settingsShown = true;  // (narrow: no side bar, the panel in the spectrum's place)
+    buildSettings();
+    settings.setSectionOpen("ICOM radios", true);
+    app.focus(settings);
+    settings.focusField("Profile name");
+    say(name.empty() ? std::string("new ICOM radio: fill in its fields, then Connect to it or Save profile")
+                     : "editing " + printable(name, false, 32) + ": Save profile or Connect to it when done");
 }
 
 void Ui::Impl::fmDeleteList() {
@@ -4272,13 +4430,16 @@ void Ui::Impl::updateTv(const Theme& t) {
     std::shared_ptr<const dec::Decoder::VideoFrame> f = radio.videoFrame();
     if (f && f != tvShownFrame && f->width > 0 && f->height > 0 && f->rgb.size() >= static_cast<size_t>(f->width) * f->height * 3) {
         tvPicture.image = Image::fromRgb24(&f->rgb[0], f->width, f->height);
+        tvMini.image = tvPicture.image;
+        tvMini.mode = tvPicture.mode;
         tvShownFrame = f;
     }
     std::shared_ptr<const dec::TvInfo> info = radio.tvInfo();
     const double hz = radio.settings().frequency;
     dec::TvChannel ch;
     std::string title = snap.decoderKind == dec::Kind::Dvbt2 ? "DVB-T2 TV" : "TV";
-    if (tvNear(hz, ch)) title += fmt(" %.0f", static_cast<double>(ch.number));
+    const double tvWithin = snap.decoderKind == dec::Kind::Dvbt2 ? 4e6 : 3e6;  // (in the channel: tuned by hand too)
+    if (tvNear(hz, ch, tvWithin)) title += fmt(" %.0f", static_cast<double>(ch.number));
     title += " \xC2\xB7 " + formatShort(hz);
     if (info && !info->serviceName.empty())
         title += " \xC2\xB7 " + (info->lcn >= 0 ? fmt("%.0f ", static_cast<double>(info->lcn)) : std::string()) +
@@ -4303,9 +4464,30 @@ void Ui::Impl::updateTv(const Theme& t) {
         if (info->clockValid) now += "\nStation clock " + hhmmLocal(info->stationTime + 60LL * info->localOffsetMinutes) + " local";
         if (!info->refusal.empty()) now += "\nCannot decode the " + printable(info->refusal, false, 80);
         if (info->encrypted) now += "\nEncrypted (CA): no picture or sound. Pick a free-to-air service (Services).";
-        else if (info->standard == "DVB-T2" && !info->videoFormat.empty()) now += "\nPicture: " + printable(info->videoFormat, false, 80);
     }
     tvNow.text = now;
+    // No picture: why, in the picture's place (and the small panel's).
+    std::string why;
+    if (!info || !snap.decoder.locked) {
+        why = snap.decoder.info.empty() ? std::string("Searching for the TV signal...") : printable(snap.decoder.info, false, 120);
+    } else if (info->encrypted) {
+        why = "This service is encrypted: no picture or sound.\nPick a free-to-air one (Services).";
+    } else if (!info->videoRefusal.empty()) {
+        why = "Picture: " + printable(info->videoFormat, false, 40) + "\nTUIRadio cannot show it (" +
+              printable(info->videoRefusal, false, 80) + "): sound only.";
+    } else if (info->videoFormat.empty() && !info->audioFormat.empty()) {
+        why = "Sound only (no picture on this service).";
+    } else {
+        why = "Waiting for the first picture...";
+    }
+    tvNoPicture.text = why;
+    tvMiniNote.text = why;
+    {
+        std::string mini = snap.decoderKind == dec::Kind::Dvbt2 ? "DVB-T2" : "TV";
+        if (tvNear(hz, ch, tvWithin)) mini += fmt(" %.0f", static_cast<double>(ch.number));
+        if (info && !info->serviceName.empty()) mini += " \xC2\xB7 " + printable(info->serviceName, false, 40);
+        tvMiniPanel.title = mini + " \xC2\xB7 p: big";
+    }
     std::vector<std::vector<std::string> > rows;
     if (info) {
         const dtv::isdbt::RxStatus& r = info->rx;
@@ -4897,6 +5079,7 @@ void Ui::Impl::update() {
     meter.valueText = fmt("%5.1f dB", snap.channelDbfs) + fmt("  SNR %4.1f", snap.channelDbfs - snap.noiseDbfs);
     if (framesSinceStart % 3 == 0) levelHistory.push(snap.channelDbfs, 512);
     if (listTabs.selected == 3 && framesSinceStart % 90 == 0) fillList();
+    if (listTabs.selected == 5 && snap.decoderOn && radio.settings().frequency != channelsTabHz) fillList();  // (the dial moved: the channel follows)
     if (listTabs.selected == 4 && framesSinceStart % 10 == 0) fillList();
     surveyStep();
     autoStep();
@@ -5108,7 +5291,7 @@ void Ui::Impl::update() {
             if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) adsbLog.append(text);
         }
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) updateAdsb(t);
-        if (tvScreen()) updateTv(t);
+        if (tvScreen() || tvMiniOn()) updateTv(t);
         if (ft8MapOn()) updateFt8Map(t);
         if (ftxDashScreen()) updateFtxDash();
         if (decoderPage == PageVara) updateVara(t);

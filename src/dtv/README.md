@@ -14,6 +14,14 @@ The error correction and the transport stream are generic, for DVB-T and ATSC la
 | `IsdbtRx.h/.cpp` | The one-seg receiver: IQ at 512/63/8 MS/s in, 188-byte packets out |
 | `H264.h/.cpp` | H.264 Baseline decoder: Annex B, SPS / PPS / slice headers, CAVLC, macroblock parsing, motion-vector prediction, reference lists and marking (sliding window, MMCO, frame_num gaps), POC types 0–2, concealment, output with PTS, `toRgb` |
 | `H264Recon.cpp` | Its sample work: dequantisation and inverse transforms, intra 4x4 / 16x16 / chroma prediction, quarter-pel luma and eighth-pel chroma motion compensation, the deblocking filter |
+| `Hevc.h` | The HEVC (H.265) decoder's interface: `Decoder` (Annex B in with PTS, pictures out in display order), `Picture`, `Stats`, `toRgb` |
+| `HevcParse.cpp` | Annex B, VPS / SPS / PPS, slice headers, reference picture sets and lists, POC, the picture buffer and bumping, concealment, tiles on worker threads |
+| `HevcSlice.cpp` | CABAC slice data: SAO syntax, coding and transform trees, prediction units, residuals, PCM |
+| `HevcIntra.cpp` | Intra prediction: reference samples, their filtering, planar / DC / 33 angles |
+| `HevcInter.cpp` | Merge and AMVP candidates, temporal motion vectors, luma / chroma interpolation, weighted prediction |
+| `HevcTransform.cpp` | Dequantisation, scaling lists, the 4–32 point inverse transforms, transform skip |
+| `HevcFilter.cpp` | Deblocking and SAO |
+| `HevcCabac.cpp`, `HevcInternal.h`, `HevcDecoder.h` | The arithmetic decoder and its context tables; the decoder's inner types |
 | `Latm.h/.cpp` | `LatmParser`: LOAS / LATM (audioMuxVersion 0 and 1, in-band StreamMuxConfig) to the AudioSpecificConfig and raw AAC access units (`dropPending` forgets a frame cut short); `AdtsSplitter`: whole ADTS frames |
 | `H264Tables.h/.cpp` | The CAVLC code tables, CBP mapping, deblocking and chroma-QP tables (generated) |
 | `IsdbtDemo.h/.cpp` | The demo band's one-seg station: `TestCardEncoder` (an H.264 test card, I_PCM macroblocks, with a clock and a moving ball) and `IsdbtDemoStation` (that card with PAT / PMT / SDT / NIT / EIT / TOT, modulated and resampled to any rate) |
@@ -58,6 +66,19 @@ bad macroblock; macroblocks no slice reached are copied from the previous pictur
 reception errors show as frozen patches. Pictures come out in decoding order (Baseline does
 not reorder), each with the PTS of the access unit that started it.
 
+## The HEVC decoder
+
+Main and Main 10, 4:2:0, up to 8192x4352: every tool of those profiles, including tiles,
+wavefronts, dependent slice segments, scaling lists, transform skip, lossless blocks, PCM,
+weighted prediction, long-term references, deblocking and SAO. It is bit-exact with FFmpeg
+on the test clips and on a Digitenne recording (NPO 1, 1080p50 with tiles), on one and four
+threads. A slice that fails is concealed from the nearest picture; missing references are
+made up as grey; decoding starts at the first random access point and skips the RASL
+pictures of a CRA it starts at. `setThreads(n)` decodes a picture's tiles in parallel;
+`setSkipNonReference(true)` drops the non-reference pictures of the top temporal sub-layer
+when the computer cannot keep up. About 85 pictures a second of 1080p on one Apple M2
+core.
+
 ## Tests
 
 `make bin/test_dtv && ./bin/test_dtv` runs numbered packets through `IsdbtTx`, then noise,
@@ -70,8 +91,11 @@ paced in real time through `IsdbtTx` at 2.03 MS/s with noise, into `dec::IsdbtDe
 picture shown must be bit-exact. `./bin/test_dtv t2` runs the DVB-T2 part: FEC at every
 rate, interleaver permutations, L1 and BB header round trips, Annex A text, LCNs and CA,
 four whole chains through `Dvbt2Tx`, a channel model and `Dvbt2Rx` (2K–32K, QPSK–256QAM,
-offsets, clock errors, echoes, noise), and `dec::Dvbt2Decoder` end to end. `./bin/test_dtv
-h264`, `latm` or `tv` runs one of the others.
+offsets, clock errors, echoes, noise), and `dec::Dvbt2Decoder` end to end with sound and an
+HEVC picture. `./bin/test_dtv hevc` decodes seven x265 clips (intra, P / B, B pyramid, the
+coding tools, slices, open GOP, no WPP with 16 / 32 CTBs, Main 10) on one and two threads,
+each picture's MD5 against FFmpeg's, plus skipping, joining mid-stream and damaged copies.
+`./bin/test_dtv h264`, `latm` or `tv` runs one of the others.
 
 The TV decoders themselves (front end, service choice, sound and picture timing) are
 `src/decoders/IsdbtTv.h` and `src/decoders/Dvbt2Tv.h`, in libtuiradio-decoders.
@@ -90,3 +114,6 @@ ffmpeg, which are not linked or needed to build.
 The DVB-T2 tables were extracted by a script (`tools/dvbt2-tables.py`) from **GNU Radio
 gr-dtv** (GPL-3.0-or-later; Ron Economos and the GNU Radio project) and checked against ETSI
 EN 302 755. No gr-dtv code is used.
+
+The HEVC decoder is written from ITU-T H.265. Its test clips were made once with x265 and
+their MD5s taken with FFmpeg, offline; neither is linked or needed to build or test.

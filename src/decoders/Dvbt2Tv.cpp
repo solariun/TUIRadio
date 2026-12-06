@@ -15,9 +15,17 @@
 //  carrier and clock offsets, one crystal on a HackRF).
 //
 //  Sound.  The service chosen is the user's, else the first free-to-air one
-//  with sound it can play (by logical channel number).  Its PTS are not
-//  used to pace anything (there is no picture yet): the sound goes out as
-//  it is decoded.
+//  with sound it can play (by logical channel number).  The sound goes out
+//  as it is decoded; its PTS say which picture is due.
+//
+//  Picture.  HEVC (src/dtv/Hevc) or H.264 (src/dtv/H264), decoded on a
+//  thread of its own (VideoWorker) since an HD picture takes milliseconds:
+//  the PES go in, pictures come out as small RGB frames (640 wide at most,
+//  for the terminal) with their PTS; takeVideoFrame gives the one due when
+//  the sound being heard was sent.  When the computer cannot keep up the
+//  pictures nothing refers to are skipped (half the frame rate, no
+//  damage); far behind, the waiting PES are dropped and decoding starts
+//  again at the next random access point.
 // ============================================================================
 #include "Dvbt2Tv.h"
 
@@ -28,12 +36,18 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <thread>
 
 #include "codecs/Aac.h"
 #include "codecs/Mp2.h"
 #include "dsp/Filters.h"
 #include "dtv/Dvbt2Fec.h"
+#include "dtv/H264.h"
+#include "dtv/Hevc.h"
 #include "dtv/Latm.h"
 #include "dtv/Ts.h"
 
@@ -48,6 +62,171 @@ const double kMinRate = FS - 1, kMaxRate = 20.1e6;
 const double kNoSignalSeconds = 4;  // searching this long: "No DVB-T2 signal"
 const double kPassHz = 3.81e6, kStopHz = FS - kPassHz, kAttenDb = 50;  // 7.61 MHz occupied
 const double kMaxAudioSeconds = 8;
+const long long kTick = 90000;     // PTS units per second
+const int kMaxRgbWidth = 640;      // pictures are shrunk to this for the terminal
+const std::size_t kBehindSkip = 40, kBehindOk = 8, kBehindDrop = 400;  // waiting PES (about 50 a second)
+
+long long ptsDiff(long long a, long long b) {  // a - b, across the 33-bit wrap
+    long long d = (a - b) & ((1LL << 33) - 1);
+    if (d >= (1LL << 32)) d -= (1LL << 33);
+    return d;
+}
+long long ptsWrap(long long v) { return v & ((1LL << 33) - 1); }
+
+// An RGB picture shrunk (nearest sample) to at most kMaxRgbWidth wide.
+void shrinkRgb(const std::vector<std::uint8_t>& in, int w, int h, std::vector<unsigned char>& out, int& ow, int& oh) {
+    ow = std::min(w, kMaxRgbWidth);
+    oh = std::max(1, static_cast<int>(static_cast<long long>(h) * ow / std::max(1, w)));
+    out.resize(static_cast<std::size_t>(ow) * static_cast<std::size_t>(oh) * 3);
+    for (int y = 0; y < oh; ++y) {
+        const int sy = static_cast<int>(static_cast<long long>(y) * h / oh);
+        for (int x = 0; x < ow; ++x) {
+            const int sx = static_cast<int>(static_cast<long long>(x) * w / ow);
+            const std::uint8_t* s = &in[(static_cast<std::size_t>(sy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(sx)) * 3];
+            unsigned char* d = &out[(static_cast<std::size_t>(y) * static_cast<std::size_t>(ow) + static_cast<std::size_t>(x)) * 3];
+            d[0] = s[0], d[1] = s[1], d[2] = s[2];
+        }
+    }
+}
+
+// The picture decoder on its own thread.
+class VideoWorker {
+public:
+    struct Pic {
+        int width = 0, height = 0;           // of rgb
+        int codedWidth = 0, codedHeight = 0;  // the stream's
+        std::vector<unsigned char> rgb;
+        long long pts = -1;
+    };
+    ~VideoWorker() { stop(); }
+
+    void start(std::uint8_t streamType) {
+        stop();
+        type_ = streamType;
+        quit_ = false;
+        th_ = std::thread([this]() { run(); });
+    }
+    void stop() {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            quit_ = true;
+        }
+        cv_.notify_all();
+        if (th_.joinable()) th_.join();
+        std::lock_guard<std::mutex> l(mu_);
+        in_.clear();
+        out_.clear();
+        type_ = 0;
+    }
+    bool running() const { return type_ != 0; }
+    void feed(const std::uint8_t* p, std::size_t n, long long pts) {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            if (in_.size() >= kBehindDrop) {  // far behind: start again at the next random access point
+                in_.clear();
+                resetWanted_ = true;
+                ++drops_;
+            }
+            in_.push_back(Chunk());
+            in_.back().bytes.assign(p, p + n);
+            in_.back().pts = pts;
+            if (in_.size() > kBehindSkip) skip_ = true;
+        }
+        cv_.notify_one();
+    }
+    // Pictures in display order; the caller pops what is due.
+    std::mutex& lock() { return mu_; }
+    std::deque<Pic>& pictures() { return out_; }  // (under lock())
+    unsigned long long decoded() const { return decoded_; }
+    unsigned long long concealed() const { return concealed_; }
+    unsigned long long drops() const { return drops_; }
+    bool skipping() const { return skip_; }
+    std::string refusal() const {
+        std::lock_guard<std::mutex> l(mu_);
+        return refusal_;
+    }
+
+private:
+    struct Chunk {
+        std::vector<std::uint8_t> bytes;
+        long long pts = -1;
+    };
+    std::thread th_;
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<Chunk> in_;
+    std::deque<Pic> out_;
+    std::uint8_t type_ = 0;
+    bool quit_ = false, resetWanted_ = false;
+    std::atomic<bool> skip_{false};
+    std::atomic<unsigned long long> decoded_{0}, concealed_{0}, drops_{0};
+    std::string refusal_;
+
+    void run() {
+        dtv::hevc::Decoder hevc;
+        dtv::h264::Decoder avc;
+        const unsigned hc = std::thread::hardware_concurrency();
+        // The tiles of a picture in parallel: two threads at most, as more barely help (a
+        // 1080p50 picture is ~13 ms on one core) and take the cores the demodulator needs.
+        hevc.setThreads(hc >= 8 ? 2 : 1);
+        std::vector<std::uint8_t> rgb;
+        for (;;) {
+            Chunk c;
+            bool reset = false;
+            {
+                std::unique_lock<std::mutex> l(mu_);
+                cv_.wait(l, [this]() { return quit_ || !in_.empty(); });
+                if (quit_) return;
+                c = std::move(in_.front());
+                in_.pop_front();
+                if (in_.size() < kBehindOk) skip_ = false;
+                reset = resetWanted_;
+                resetWanted_ = false;
+            }
+            if (type_ == dtv::StreamHevc) {
+                if (reset) hevc.reset();
+                hevc.setSkipNonReference(skip_);
+                hevc.decode(&c.bytes[0], c.bytes.size(), c.pts);
+                dtv::hevc::Picture p;
+                while (hevc.takePicture(p)) {
+                    Pic o;
+                    o.codedWidth = p.width, o.codedHeight = p.height, o.pts = p.pts;
+                    int ow = std::min(p.width, kMaxRgbWidth);
+                    int oh = std::max(1, static_cast<int>(static_cast<long long>(p.height) * ow / std::max(1, p.width)));
+                    dtv::hevc::toRgb(p, rgb, ow, oh);
+                    o.rgb.assign(rgb.begin(), rgb.end());
+                    o.width = ow, o.height = oh;
+                    concealed_ += static_cast<unsigned long long>(p.concealedCtbs);
+                    push(std::move(o));
+                }
+                setRefusal(hevc.lastRefusal());
+            } else {
+                if (reset) avc.reset();
+                avc.decode(&c.bytes[0], c.bytes.size(), c.pts);
+                dtv::h264::Picture p;
+                while (avc.takePicture(p)) {
+                    Pic o;
+                    o.codedWidth = p.width, o.codedHeight = p.height, o.pts = p.pts;
+                    dtv::h264::toRgb(p, rgb);
+                    shrinkRgb(rgb, p.width, p.height, o.rgb, o.width, o.height);
+                    concealed_ += static_cast<unsigned long long>(p.concealedMbs);
+                    push(std::move(o));
+                }
+                setRefusal(avc.lastRefusal());
+            }
+        }
+    }
+    void push(Pic&& o) {
+        ++decoded_;
+        std::lock_guard<std::mutex> l(mu_);
+        out_.push_back(std::move(o));
+        while (out_.size() > 50) out_.pop_front();
+    }
+    void setRefusal(const char* r) {
+        std::lock_guard<std::mutex> l(mu_);
+        refusal_ = r ? r : "";
+    }
+};
 
 std::string hhmm(long long t) {
     const std::time_t tt = static_cast<std::time_t>(t);
@@ -134,6 +313,7 @@ const dtv::EsInfo* soundOf(const dtv::Service& s) {
         if (isSound(s.streams[i])) return &s.streams[i];
     return 0;
 }
+bool decodable(const dtv::EsInfo& e) { return e.type == dtv::StreamHevc || e.type == dtv::StreamH264; }
 const dtv::EsInfo* pictureOf(const dtv::Service& s) {
     for (std::size_t i = 0; i < s.streams.size(); ++i)
         if (dtv::isVideoStream(s.streams[i].type)) return &s.streams[i];
@@ -166,12 +346,13 @@ const std::vector<TvChannel>& dvbtChannels() {
 
 bool dvbtChannelNear(double hz, TvChannel& out, double within) {
     const std::vector<TvChannel>& l = dvbtChannels();
-    for (std::size_t i = 0; i < l.size(); ++i)
-        if (std::fabs(l[i].hz - hz) <= within) {
+    bool found = false;
+    for (std::size_t i = 0; i < l.size(); ++i)  // (the nearest: within may span two channels)
+        if (std::fabs(l[i].hz - hz) <= within && (!found || std::fabs(l[i].hz - hz) < std::fabs(out.hz - hz))) {
             out = l[i];
-            return true;
+            found = true;
         }
-    return false;
+    return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -199,12 +380,26 @@ struct Dvbt2Decoder::Impl {
     unsigned wanted = 0;
     bool userChose = false;
     unsigned shown = 0;
-    std::uint16_t aPid = 0;
-    std::uint8_t aType = 0;
+    std::uint16_t aPid = 0, vPid = 0;
+    std::uint8_t aType = 0, vType = 0;
     unsigned demuxGen = ~0u;
+
+    // Picture.
+    VideoWorker video;
+    int lastW = 0, lastH = 0;
+    unsigned pictureNumber = 0;
+    bool videoMap = false;       // no sound clock: pictures paced by the IQ clock from mapPts
+    long long mapPts = 0;
+    double mapIq = 0;
 
     // Sound.
     std::vector<float> audio;  // stereo, waiting for takeAudio
+    long long pesPts = -1;       // of the audio PES being decoded
+    long long basePts = -1;      // PTS of the sound from where baseFrames counts
+    unsigned long long baseFrames = 0;
+    long long bufferEndPts = -1;  // PTS just past audio's last sample
+    long long audioEnd = -1;      // PTS just past the last sample handed out
+    double lastAudioIq = -1;      // IQ seconds when sound was last handed out
     int rate = 48000;
     unsigned long long audioUnits = 0, audioErrors = 0;
     std::vector<float> pcm;
@@ -257,6 +452,13 @@ struct Dvbt2Decoder::Impl {
         demux.unsubscribeAll();
         aPid = 0;
         aType = 0;
+        vPid = 0;
+        vType = 0;
+        video.stop();
+        videoMap = false;
+        pesPts = basePts = bufferEndPts = audioEnd = -1;
+        baseFrames = 0;
+        lastAudioIq = -1;
         latm.reset();
         adts.reset();
         aac.close();
@@ -288,13 +490,21 @@ struct Dvbt2Decoder::Impl {
         if (!pick) return;
         const dtv::EsInfo* a = soundOf(*pick);
         const std::uint16_t pid = a ? a->pid : 0;
-        if (pick->id == shown && pid == aPid) return;
+        const dtv::EsInfo* v = pick->scrambled() ? 0 : pictureOf(*pick);
+        const std::uint16_t vpid = v && decodable(*v) ? v->pid : 0;
+        if (pick->id == shown && pid == aPid && vpid == vPid) return;
         const bool sameService = pick->id == shown;
         stopService();
         shown = pick->id;
         aPid = pid;
         aType = a ? a->type : 0;
         if (a && playable(*a)) demux.subscribe(aPid, true);
+        if (vpid) {
+            vPid = vpid;
+            vType = v->type;
+            demux.subscribe(vPid, true);
+            video.start(vType);
+        }
         if (!sameService) {
             saidPlaying.clear();
             saidNow.clear();
@@ -312,12 +522,18 @@ struct Dvbt2Decoder::Impl {
         if (s->scrambled()) line += ": encrypted (CA), no sound or picture";
         else if (!a) line += ": no sound";
         else if (!playable(*a)) line += std::string(": its sound is ") + dtv::streamName(*a) + ", not decoded";
-        if (const dtv::EsInfo* v = pictureOf(*s)) line += std::string("; picture ") + dtv::streamName(*v) + ": decoded in the HEVC phase";
+        if (const dtv::EsInfo* v = pictureOf(*s))
+            line += std::string("; picture ") + dtv::streamName(*v) + (s->scrambled() || decodable(*v) ? "" : ", not decoded");
         return line;
     }
 
     void onPes(const dtv::Pes& pes) {
+        if (pes.pid == vPid && vPid) {
+            if (pes.size) video.feed(pes.data, pes.size, pes.pts);
+            return;
+        }
         if (pes.pid != aPid || !aPid) return;
+        if (pes.pts >= 0) pesPts = pes.pts;
         if (aType == dtv::StreamAacLatm) {
             latm.feed(pes.data, pes.size);
             while (latm.takeUnit(unit)) {
@@ -360,6 +576,7 @@ struct Dvbt2Decoder::Impl {
             audio.push_back(l);
             audio.push_back(r);
         }
+        added(frames);
         keepRecent();
     }
 
@@ -377,6 +594,7 @@ struct Dvbt2Decoder::Impl {
             if (mp2.decode(&mpaBuf[i], len, pcm) && !pcm.empty()) {
                 if (mp2.sampleRate()) rate = static_cast<int>(mp2.sampleRate());
                 audio.insert(audio.end(), pcm.begin(), pcm.end());
+                added(pcm.size() / 2);
                 keepRecent();
             } else {
                 ++audioErrors;
@@ -385,6 +603,17 @@ struct Dvbt2Decoder::Impl {
         }
         mpaBuf.erase(mpaBuf.begin(), mpaBuf.begin() + static_cast<std::ptrdiff_t>(i));
         if (mpaBuf.size() > 65536) mpaBuf.clear();
+    }
+
+    // The PTS just past the sound decoded: from the newest PES's PTS.
+    void added(std::size_t frames) {
+        if (pesPts >= 0) {
+            basePts = pesPts;
+            baseFrames = 0;
+            pesPts = -1;
+        }
+        baseFrames += frames;
+        if (basePts >= 0) bufferEndPts = ptsWrap(basePts + static_cast<long long>(baseFrames * kTick / static_cast<unsigned>(rate)));
     }
 
     void keepRecent() {  // nobody takes the sound: keep the newest seconds
@@ -574,7 +803,62 @@ int Dvbt2Decoder::audioRate() const { return d_->rate; }
 void Dvbt2Decoder::takeAudio(std::vector<float>& stereo) {
     Impl& m = *d_;
     stereo.insert(stereo.end(), m.audio.begin(), m.audio.end());
+    if (!m.audio.empty()) {
+        m.audioEnd = m.bufferEndPts;
+        m.lastAudioIq = m.iqSeconds();
+    }
     m.audio.clear();
+}
+
+// The newest picture due: the sound heard now (sent audioDelaySeconds ago)
+// says the time; without sound, the IQ clock from the first picture.
+bool Dvbt2Decoder::takeVideoFrame(VideoFrame& f, double audioDelaySeconds) {
+    Impl& m = *d_;
+    if (!m.video.running()) return false;
+    const double iqNow = m.iqSeconds();
+    const bool audioClock = m.audioEnd >= 0 && m.lastAudioIq >= 0 && iqNow - m.lastAudioIq < 2.0;
+    std::lock_guard<std::mutex> lock(m.video.lock());
+    std::deque<VideoWorker::Pic>& q = m.video.pictures();
+    if (q.empty()) return false;
+    long long now;
+    if (audioClock) {
+        m.videoMap = false;
+        now = ptsWrap(m.audioEnd - static_cast<long long>(std::max(0.0, audioDelaySeconds) * kTick));
+    } else {
+        if (!m.videoMap && q.front().pts >= 0) {
+            m.videoMap = true;
+            m.mapPts = q.front().pts;
+            m.mapIq = iqNow + 0.3;
+        }
+        now = m.videoMap ? ptsWrap(m.mapPts + static_cast<long long>((iqNow - m.mapIq) * kTick)) : 0;
+    }
+    bool got = false;
+    VideoWorker::Pic chosen;
+    while (!q.empty()) {
+        VideoWorker::Pic& p = q.front();
+        const long long d = p.pts >= 0 ? ptsDiff(p.pts, now) : 0;
+        if (d > 5 * kTick) {  // the clocks disagree (a new stream, a jump): take it, follow it from here
+            if (!audioClock) {
+                m.mapPts = p.pts;
+                m.mapIq = iqNow;
+            }
+        } else if (d > 0) {
+            break;  // not due yet
+        }
+        chosen = std::move(p);
+        q.pop_front();
+        got = true;
+        if (d > 5 * kTick) break;
+    }
+    if (!got) return false;
+    m.lastW = chosen.codedWidth;
+    m.lastH = chosen.codedHeight;
+    f.width = chosen.width;
+    f.height = chosen.height;
+    f.pts = chosen.pts;
+    f.number = ++m.pictureNumber;
+    f.rgb.swap(chosen.rgb);
+    return true;
 }
 
 std::vector<Service> Dvbt2Decoder::services() const {
@@ -645,7 +929,11 @@ TvInfo Dvbt2Decoder::tv() const {
         t.following = s->following;
         t.lcn = s->lcn;
         t.encrypted = s->scrambled();
-        if (const dtv::EsInfo* v = pictureOf(*s)) t.videoFormat = std::string(dtv::streamName(*v)) + " (picture in the HEVC phase)";
+        if (const dtv::EsInfo* v = pictureOf(*s)) {
+            t.videoFormat = dtv::streamName(*v);
+            if (m.lastW > 0 && decodable(*v)) t.videoFormat += fmt(" %.0f", static_cast<double>(m.lastW)) + fmt("x%.0f", static_cast<double>(m.lastH));
+            if (!decodable(*v) && !s->scrambled()) t.videoRefusal = dtv::streamName(*v);
+        }
         if (const dtv::EsInfo* a = soundOf(*s)) t.audioFormat = dtv::streamName(*a);
     }
     if (m.aacReady && m.aac.sampleRate()) {
@@ -662,6 +950,13 @@ TvInfo Dvbt2Decoder::tv() const {
     t.clockValid = m.demux.hasClock();
     t.localOffsetMinutes = m.demux.clockOffsetMinutes();
     if (t.clockValid) t.stationTime = m.demux.clock();
+    t.pictures = m.video.decoded();
+    t.concealedMbs = m.video.concealed();
+    if (m.video.running()) {
+        const std::string why = m.video.refusal();
+        if (!why.empty()) t.videoRefusal = why;
+    }
+    if (m.video.skipping()) t.signal.push_back(Row("Picture", "the computer is behind: every other picture shown"));
     t.audioUnits = m.audioUnits;
     t.audioErrors = m.audioErrors;
     t.ts = m.demux.stats();

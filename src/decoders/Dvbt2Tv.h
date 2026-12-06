@@ -13,8 +13,8 @@
 //  transport stream; this file chooses a service, plays its sound (AAC in
 //  LATM or ADTS, MPEG-1 / 2 Layer II) and says what the multiplex holds:
 //  the services with their logical channel numbers, which are encrypted,
-//  now / next, the station clock.  The picture (HEVC or H.264 in HD) is
-//  named, not decoded: that comes with the HEVC phase.
+//  now / next, the station clock.  The picture (HEVC, or H.264) is decoded
+//  on a thread of its own and shown in step with the sound.
 //
 //  The FEC (LDPC, BCH) runs on worker threads (about half the cores), a
 //  frame or two behind the demodulator.
@@ -56,7 +56,8 @@ public:
     bool hasAudio() const { return true; }
     int audioRate() const;
     void takeAudio(std::vector<float>& stereo);
-    bool hasVideo() const { return false; }
+    bool hasVideo() const { return true; }
+    bool takeVideoFrame(VideoFrame& f, double audioDelaySeconds);
     std::vector<Service> services() const;
     bool selectService(unsigned id);
     void setTimestamp(double unixSeconds);

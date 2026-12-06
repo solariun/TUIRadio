@@ -844,7 +844,8 @@ std::shared_ptr<const dec::vara::VaraView> Radio::varaView() const {
 
 std::shared_ptr<const dec::Decoder::VideoFrame> Radio::videoFrame() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return decoderOn_ && decoderKind_ == dec::Kind::Isdbt ? video_ : std::shared_ptr<const dec::Decoder::VideoFrame>();
+    return decoderOn_ && (decoderKind_ == dec::Kind::Isdbt || decoderKind_ == dec::Kind::Dvbt2) ? video_
+                                                                                                   : std::shared_ptr<const dec::Decoder::VideoFrame>();
 }
 
 std::shared_ptr<const dec::TvInfo> Radio::tvInfo() const {
@@ -1493,7 +1494,7 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             if (fresh) video_ = frame;
             if (info) tv_ = info;
         }
-        // DVB-T2 (no picture yet): what it receives, twice a second.
+        // DVB-T2: what it receives, twice a second (its picture: above).
         if (dec::Dvbt2Decoder* t2 = dynamic_cast<dec::Dvbt2Decoder*>(decoder_.get())) {
             const double now = steadySeconds();
             if (now - tvCopiedAt_ >= 0.5 || now < tvCopiedAt_) {

@@ -306,6 +306,9 @@ struct Dvbt2Rx::Impl {
 
     // timing / frequency
     int state = Dvbt2Status::Searching;
+    // Locked frame after frame: between frames the state passes through
+    // Signalling (the next P2), which is still the same lock for the status.
+    bool tracking = false;
     long long scanPos = 0;
     double t0 = 0;    // the current frame's P1 (absolute raw index)
     double cfo = 0;   // Hz
@@ -1185,10 +1188,12 @@ struct Dvbt2Rx::Impl {
             if (!beginFrame(fail)) return false;
             if (fail) {
                 state = Dvbt2Status::Searching;
+                tracking = false;
                 scanPos = static_cast<long long>(t0) + 2048;
                 return true;
             }
             state = Dvbt2Status::Locked;
+            tracking = true;
             l = f.np2;
             decoded = false;
             {
@@ -1232,6 +1237,7 @@ struct Dvbt2Rx::Impl {
         if (best < 0.4f) {
             // FEF part or a lost lock: search
             state = Dvbt2Status::Searching;
+            tracking = false;
             scanPos = e0 - 4000;
             log("lost the frame timing: searching");
             return true;
@@ -1241,6 +1247,7 @@ struct Dvbt2Rx::Impl {
         decodeP1(bestT, s1, s2, c);
         if (s1 != 0) {  // a FEF: skip it
             state = Dvbt2Status::Searching;
+            tracking = false;
             scanPos = bestT + 2048;
             return true;
         }
@@ -1304,7 +1311,7 @@ void Dvbt2Rx::process(const Cf* x, std::size_t n) {
     d.collect(false);
     d.trim();
     std::lock_guard<std::mutex> g(d.mu);
-    d.st.state = d.state;
+    d.st.state = d.tracking && d.state == Dvbt2Status::Signalling ? static_cast<int>(Dvbt2Status::Locked) : d.state;
     d.st.p1 = d.p1;
     d.st.shape = d.f;
     d.st.l1 = d.haveShape;

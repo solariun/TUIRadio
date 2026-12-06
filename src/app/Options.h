@@ -49,6 +49,7 @@ struct Options {
     bool help, version;
     double headlessSeconds;  // --headless N: no interface, print status lines
     std::string wav;         // --wav out.wav: record the demodulated sound
+    std::string recordTs;    // --record-ts FILE: with --headless and a TV decoder, the transport stream
     std::string decoder;     // --decoder cw|rtty|psk|navtex|dsc|hell
     bool fresh;              // --fresh: ignore the saved settings
     std::string locator;     // --locator GRID (e.g. JO21): distances and bearings

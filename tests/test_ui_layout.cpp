@@ -63,6 +63,7 @@
 #include "app/Source.h"
 #include "app/Store.h"
 #include "app/Ui.h"
+#include "icom/Profiles.h"
 
 namespace {
 
@@ -661,6 +662,44 @@ int main() {
                 std::ifstream g(ini.c_str());
                 const std::string after((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
                 check(after.find("[Shack]") == std::string::npos && after.find("s3cretPW") == std::string::npos, "ICOM radios: deleted", after);
+                // Device > ICOM radios...: the list from icom.ini (written by
+                // the API), a radio's Connect / Edit / Delete, New radio.
+                {
+                    icom::ProfileStore radios(ini);
+                    icom::Profile p;
+                    p.name = "Attic";
+                    p.host = "192.168.9.9";
+                    p.user = "op";
+                    p.password = "pw9";
+                    std::string err;
+                    check(radios.add(p, err), "ICOM panel: a radio added through the API: " + err);
+                    check(screen.clickText("Device \xE2\x96\xBE") && screen.contains("ICOM radios...") && screen.clickText("ICOM radios..."),
+                          "ICOM panel: in the Device menu", screen.text());
+                    run(ui, screen, 0.1);
+                    check(screen.contains("Attic") && screen.contains("192.168.9.9:50001") && screen.contains("New radio..."),
+                          "ICOM panel: the saved radio and New radio", screen.text());
+                    check(screen.clickText("Attic"), "ICOM panel: a radio picked");
+                    run(ui, screen, 0.1);
+                    check(screen.contains("Connect") && screen.contains("Edit") && screen.contains("Delete") && !screen.contains("pw9"),
+                          "ICOM panel: Connect, Edit, Delete (no password shown)", screen.text());
+                    check(screen.clickText("Edit"), "ICOM panel: Edit", screen.text());
+                    run(ui, screen, 0.2);
+                    check(screen.contains("Radio address") && screen.contains("192.168.9.9"),
+                          "ICOM panel: Edit opens its fields in Settings", screen.text());
+                    check(screen.clickText("Device \xE2\x96\xBE") && screen.clickText("ICOM radios...") && screen.clickText("Attic"),
+                          "ICOM panel: picked again", screen.text());
+                    run(ui, screen, 0.1);
+                    check(screen.clickText("Delete"), "ICOM panel: Delete", screen.text());
+                    run(ui, screen, 0.1);
+                    check(screen.contains("Delete the ICOM radio Attic") && screen.clickText("[ Delete ]"), "ICOM panel: asked first", screen.text());
+                    run(ui, screen, 0.2);
+                    std::vector<icom::Profile> left;
+                    check(radios.list(left, err) && left.empty(), "ICOM panel: removed from icom.ini");
+                    check(screen.contains("No radio yet") && screen.contains("New radio..."), "ICOM panel: back to the (empty) list", screen.text());
+                    check(screen.clickText("New radio..."), "ICOM panel: New radio");
+                    run(ui, screen, 0.2);
+                    check(screen.contains("Profile name") && screen.contains("Radio address"), "ICOM panel: a new radio's fields", screen.text());
+                }
                 screen.clickText("\xE2\x96\xBC ICOM radios");
                 run(ui, screen, 0.1);
             }
@@ -968,7 +1007,8 @@ int main() {
             }
             screen.key('p');
             run(ui, screen, 0.5);
-            check(pictureCells() < 20 && screen.contains("TUIRadio TV"), "p: back to the radio's view, the service in the decoder panel");
+            check(screen.contains("TUIRadio TV") && screen.contains("p: big") && pictureCells() > 5,
+                  "p: back to the radio's view; the picture stays in sight in a small TV panel", std::to_string(pictureCells()) + " bar cells; " + screen.text());
             screen.key('p');
             run(ui, screen, 0.5);
             // The strip: the spectrum's trace (Braille) in the rows just above
@@ -1017,6 +1057,19 @@ int main() {
             run(ui, screen, 0.3);
             check(std::fabs(up - 578e6) < 1 && std::fabs(radio.settings().frequency - 562e6) < 1 && screen.contains("DVB-T2 TV 32"),
                   "DVB-T2: Right / Left step the 8 MHz channels (578, then 562 MHz)", std::to_string(up));
+            // Tuned by hand inside a channel: the title and the channels list
+            // still say which channel it is.
+            radio.tune(587.25e6);
+            run(ui, screen, 0.3);
+            check(screen.contains("DVB-T2 TV 35"), "DVB-T2: tuned by hand into channel 35 (586 MHz): the title follows", screen.text());
+            check(screen.contains("\xE2\x96\xB8TV 35"), "DVB-T2: the channels list marks channel 35 too", [&]() { std::string o; for (int y = 0; y < 60; ++y) if (screen.row(y).find("TV 3") != std::string::npos) o += screen.row(y).substr(screen.row(y).find("TV 3") > 4 ? screen.row(y).find("TV 3") - 4 : 0, 40) + "|"; return o; }());
+            check(screen.contains("DVB-T2 needs a receiver") && !screen.contains("reading its signalling"),
+                  "DVB-T2: the picture's place says why there is none", screen.text());
+            screen.key('p');
+            run(ui, screen, 0.3);
+            check(screen.contains("DVB-T2 35") && screen.contains("p: big"), "DVB-T2: p gives the radio's view with the small TV panel", screen.text());
+            screen.key('p');
+            run(ui, screen, 0.3);
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("DVB-T2 TV"), "decoder off: the radio's view again");

@@ -212,6 +212,9 @@ std::string parse(int argc, char** argv, Options& o) {
         } else if (a == "--headless" && hasValue) {
             if (!number(v, o.headlessSeconds) || o.headlessSeconds <= 0) return "--headless: seconds, more than 0: " + v;
             ++i;
+        } else if (a == "--record-ts" && hasValue) {
+            o.recordTs = v;
+            ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;
             if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar";
@@ -331,6 +334,8 @@ std::string usage() {
            "\n"
            "Other\n"
            "  --headless SECONDS      no interface: print the signal, RDS and status each second\n"
+           "  --record-ts FILE        with --headless and --decoder isdbt / dvbt2: write the\n"
+           "                          transport stream (all of the multiplex) to FILE\n"
            "  --wav FILE              record the sound to a WAV file (also R in the interface)\n"
            "  --decoder NAME          start a decoder (d in the interface): cw, rtty, psk, navtex,\n"
            "                          dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4,\n"

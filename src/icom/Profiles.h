@@ -27,6 +27,19 @@
 //
 //  Names are unique (case ignored), printable, at most 32 characters, and
 //  hold no '[' or ']'.  Values are one line each (no newline, no NUL).
+//
+//  icom::ProfileStore is the file as an API: list, get, add, update (and
+//  rename), remove.  Each call reads the file as it is on disk and each
+//  change is written back at once, so the TUI, a second TUIRadio and a
+//  hand edit never undo one another:
+//
+//      icom::ProfileStore radios(path);
+//      std::string error;
+//      icom::Profile p;  p.name = "IC-705";  p.host = "192.168.1.50";
+//      radios.add(p, error);                    // [IC-705] appears in the file
+//      p.host = "192.168.1.51";
+//      radios.update("IC-705", p, error);       // edited in place
+//      radios.remove("IC-705", error);          // gone
 // ============================================================================
 #ifndef TUIRADIO_ICOM_PROFILES_H
 #define TUIRADIO_ICOM_PROFILES_H
@@ -73,6 +86,28 @@ public:
 
 private:
     std::vector<Profile> list_;
+};
+
+class ProfileStore {
+public:
+    explicit ProfileStore(const std::string& path) : path_(path) {}
+    const std::string& path() const { return path_; }
+
+    // Every profile in the file now (a missing file: none, true).
+    bool list(std::vector<Profile>& out, std::string& error) const;
+    // The profile called name (case ignored); false + error if none.
+    bool get(const std::string& name, Profile& out, std::string& error) const;
+    // A new profile (its name not taken).  Refused, with the reason, if
+    // the name is not valid or the profile cannot be used (problem()).
+    bool add(const Profile& p, std::string& error);
+    // Replaces the profile called name with p (p.name may rename it).
+    bool update(const std::string& name, const Profile& p, std::string& error);
+    // Removes it; false + error if there is none.
+    bool remove(const std::string& name, std::string& error);
+
+private:
+    bool write(const Profiles& ps, std::string& error) const;
+    std::string path_;
 };
 
 }  // namespace icom

@@ -15,6 +15,10 @@ or "USB Keying" can be set to them.
 
 ## Setting a radio up
 
+**Device ▾ > ICOM radios...** is the quick way in: it lists the saved radios (the one in use
+ticked). Pick one for **Connect**, **Edit** (its fields in Settings), **Delete** (asked first)
+or **Back**; **New radio...** opens empty fields. Every change is written to `icom.ini` at once.
+
 *Settings > ICOM radios* holds the profiles:
 
 | Field | Network | USB |
