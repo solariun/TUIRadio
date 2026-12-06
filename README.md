@@ -296,7 +296,9 @@ too; it also fetches SpeedX's own submodules, which TUIRadio does not use.)
   `make check-static` shows the list.
 
 `make tools` builds `bin/rtl-probe` and `bin/hackrf-probe` (find a stick or a
-board, stream 2 s, report the rate); `make test` runs every test.
+board, stream 2 s, report the rate) and `bin/dvbt2-testfile` (a DVB-T2 multiplex with
+sound as an IQ file, to try the DVB-T2 decoder with no antenna:
+[docs/DVB-T2.md](docs/DVB-T2.md)); `make test` runs every test.
 `bin/tuiradio --list` shows every RTL-SDR stick and HackRF board; `--device N`
 or `--hackrf N` picks one. Without one of those, TUIRadio opens the stick or
 board used last (saved by serial as `device`, with its sample rate) when it is
@@ -525,7 +527,7 @@ src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls 
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
               labels, log), Bands, Options, WorldMap (the built-in map), main
-tools/        rtl-probe, hackrf-probe, screenshots, embed, mapgen (the world map from Natural Earth)
+tools/        rtl-probe, hackrf-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
               test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara, test_speedx,

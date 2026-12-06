@@ -64,6 +64,21 @@ reports its MER in the signal table.
 The demo band has no DVB-T2 multiplex (it runs at one rate, 2.048 MS/s); there the decoder
 says the rate it needs.
 
+**Try it with no hardware:** `make tools` builds `bin/dvbt2-testfile`, which writes a test
+multiplex as a raw IQ file (18 MB a second; 20 s by default):
+
+```bash
+bin/dvbt2-testfile dvbt2-test-570M.cu8 20
+bin/tuiradio --file dvbt2-test-570M.cu8 --center 570M -f 570M -r 9.142857 --decoder dvbt2
+```
+
+It holds "Digitenne (test)" on channel 33: NPO 1 (LCN 1, TV, HE-AAC v2 music), Radio Test
+(LCN 2, AAC-LC) and Betaal Radio (LCN 42, scrambled: shown as encrypted, no sound), with
+now / next, the network name and the clock. 8K, guard 1/8, PP7, 64QAM 2/3 at 30 dB SNR:
+lighter than the real Digitenne, so it plays in real time. The file is a whole number of
+T2 frames and loops; j / k change the service. (Run it from the TUIRadio folder: it takes
+its sound from `tests/data/dtv`.)
+
 ## Channels
 
 | Band | Channels | Centre | Width |

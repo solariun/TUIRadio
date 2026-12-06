@@ -16,7 +16,8 @@
 #   make                 bin/tuiradio (static on Linux; OS libraries only on macOS)
 #   make libs            only the libraries
 #   make examples        bin/example-* (small programs using one or two libraries)
-#   make tools           bin/rtl-probe, bin/hackrf-probe, bin/mapgen (the world map's maker)
+#   make tools           bin/rtl-probe, bin/hackrf-probe, bin/mapgen (the world map's maker),
+#                        bin/dvbt2-testfile (a DVB-T2 multiplex as an IQ file, to try the decoder)
 #   make screenshots     docs/img/*.png, the README's pictures (demo band, offscreen)
 #   make test            build and run every test
 #   make install         libraries + headers into $(PREFIX) (default /usr/local), VARA data in share/tuiradio
@@ -133,7 +134,7 @@ bin/example-%: build/examples/%.o $(LIBS)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_AUDIO) $(LIB_ICOM) $(SYSLIBS) -o $@
 
-tools: bin/rtl-probe bin/hackrf-probe bin/mapgen
+tools: bin/rtl-probe bin/hackrf-probe bin/mapgen bin/dvbt2-testfile
 
 bin/rtl-probe: build/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 	@mkdir -p bin
@@ -186,6 +187,11 @@ bin/test_icom: build/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 bin/test_server: build/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+# A DVB-T2 multiplex with sound as a raw IQ file (no antenna needed; docs/DVB-T2.md).
+bin/dvbt2-testfile: build/tools/dvbt2-testfile.o $(LIB_DTV) $(LIB_DSP)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
