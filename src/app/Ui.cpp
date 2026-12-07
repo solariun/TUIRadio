@@ -201,6 +201,7 @@ struct Ui::Impl {
 
     // header
     SegmentDisplay freqText;  // the dial, as an old seven-segment LCD
+    Gauge swrGauge;           // a transceiver's SWR from its last TUNE (top right)
     gfx::ui::Label unitLabel, infoLabel, clockLabel;
     RadioGroup modes;
     Led ledStereo, ledRds, ledSquelch, ledOverload, ledRecord, ledMute, ledScan, ledDecoder;
@@ -332,7 +333,10 @@ struct Ui::Impl {
     BarChart ftxDistChart, ftxDirChart;
     bool ftxDashFull = false;
     double ftxDashAt = -1e9;
-    bool ftxDashScreen() const { return ft8MapOn() && ftxDashFull; }
+    bool ftxDashScreen() const { return ft8MapOn() && ftxDashFull && !ftxMapFull; }
+    // The FT8 / FT4 map big (m), in the same place, under the same strip.
+    bool ftxMapFull = false;
+    bool ftxMapScreen() const { return ft8MapOn() && ftxMapFull; }
     void setupFtxDash();
     void updateFtxDash();
     ListBox decServices;
@@ -501,6 +505,8 @@ struct Ui::Impl {
     void setupControlBar();
     void syncControlBar();
     StatusBar status;
+    StatusBar ftxLegend;  // the big FT8 map's colours: SNR, dim = older
+    int ftxLegendWidth = 0;
     // popups (message, ask and confirm are the App's own: app.message() ...)
     Dialog help;
     // the toolbar (every action, by mouse) and the header's background
@@ -865,6 +871,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         ft8SelectedCall.clear();
         if (ft8Map.lines().empty()) ft8Map.setLines(world());
         ftxDashFull = store.get("ftx_dash", "0") == "1";
+        ftxMapFull = store.get("ftx_map", "0") == "1";
         ftxDashAt = -1e9;
     }
     if (kind == dec::Kind::Adsb) {
@@ -1107,7 +1114,8 @@ void Ui::Impl::calibrate() {
 // ----------------------------------------------------------------- actions --
 
 void Ui::Impl::askFrequency() {
-    app.ask("Frequency", "MHz / kHz / Hz:", std::string(), [this](const std::string& text) {
+    // (starts with the dial as shown, 1.840.000 = Hz with the group dots, to edit)
+    app.ask("Frequency", "MHz / kHz / Hz:", formatFrequency(radio.settings().frequency), [this](const std::string& text) {
         double hz;
         if (!parseFrequency(text, hz)) return;
         stopScan();
@@ -1894,6 +1902,10 @@ void Ui::Impl::saveState() {
 
 void Ui::Impl::build() {
     unitLabel.text = "MHz";
+    // (5 rows: no room for a label under the value, so the value says what it is)
+    swrGauge.setRange(1, 3).setZones(1.5, 2.0).setShowLimits(false).setNoValue("SWR -").setValue(NAN);
+    swrGauge.setFormat([](double v) { return v >= 3 ? std::string("SWR 3+") : fmt("SWR %.1f", v); });
+    swrGauge.tooltip = "SWR measured during the last TUNE (1.5 and up amber, 2 and up red)";
     for (int i = 0; i < kModeCount; ++i) modes.options.push_back(dsp::modeName(kModes[i]));
     modes.onChange = [this](int i) {
         stopScan();
@@ -2324,6 +2336,8 @@ void Ui::Impl::buildLayout() {
                                  .add(meter, fixed(2))
                                  .add(row().add(spacer(), fixed(2)).add(levelHistory, flex()).add(clockLabel, fixed(13)), fixed(1)),
                              flex().atMost(45))
+                        // A transceiver's SWR dial, beside the tall dial (the ATU's TUNE measures it).
+                        .add(Layout(swrGauge).showIf([this]() { return radio.hasTuner() && freqText.digitHeight > 3; }), fixed(12))
                         .add(spacer(), fixed(1));
     // The control bar: one row when it fits, two below 120 columns.
     Layout bar1 = row().gap(2).add(tuneSpin, fit()).add(stepSpin, fit()).add(filterSpin, fit());
@@ -2357,7 +2371,7 @@ void Ui::Impl::buildLayout() {
                              .add(row()
                                       .add(decText, flex())
                                       .add(framed(ft8Panel, Layout(ft8Map)).showIf([this]() {
-                                               return ft8MapOn() && app.screen().width >= 100;
+                                               return ft8MapOn() && !ftxMapFull && app.screen().width >= 100;  // (m: big, above)
                                            }),
                                            percent(36).atLeast(34).atMost(90)))
                              .add(decStrip)
@@ -2448,7 +2462,16 @@ void Ui::Impl::buildLayout() {
                                              .add(spectrum, flex(2))
                                              .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3)))  // under the plot area
                                     .add(column().add(strip(), fixed(kStripRows)).add(ftxDashArea, flex()))
-                                    .page([this]() { return ftxDashScreen() ? 1 : 0; }),
+                                    .add(column()
+                                             .add(strip(), fixed(kStripRows))
+                                             .add(overlay()
+                                                      .add(framed(ft8Panel, Layout(ft8Map)))
+                                                      .add(column()  // the colour legend, top left inside the frame
+                                                               .add(spacer(), fixed(1))
+                                                               .add(row().add(spacer(), fixed(1)).add(ftxLegend, fixed(ftxLegendWidth)).add(spacer(), flex()), fixed(1))
+                                                               .add(spacer(), flex())),
+                                                  flex()))
+                                    .page([this]() { return ftxMapScreen() ? 2 : ftxDashScreen() ? 1 : 0; }),
                                 flex(5))
                            .add(audio, fixed(6))
                            .add(decoderArea, percent(33.4).atLeast(5));
@@ -2591,6 +2614,20 @@ void Ui::Impl::registerActions() {
     a.add("tune.stepUp", "Larger step", [this]() { stepIndex = std::min(kStepCount - 1, stepIndex + 1); }).key(KeyUp).group("Tuning");
     a.add("tune.stepDown", "Smaller step", [this]() { stepIndex = std::max(0, stepIndex - 1); }).key(KeyDown).group("Tuning");
     a.add("tune.type", "Type a frequency...", [this]() { askFrequency(); }).key(KeyEnter).key('f').keyText("Enter, f").group("Tuning");
+    // (before Next mode: m is the FT8 / FT4 map while that decoder shows, the next mode otherwise)
+    a.add("ftx.map", "FT8 / FT4 map, big", [this]() {
+         ftxMapFull = !ftxMapFull;
+         if (ftxMapFull) ftxDashFull = false;  // (one full view at a time)
+         store.set("ftx_map", ftxMapFull ? "1" : "0");
+         store.set("ftx_dash", ftxDashFull ? "1" : "0");
+         ft8MapAt = -1e9;
+         app.relayout();
+     })
+        .key('m')
+        .group("Decoders")
+        .checked([this]() { return ftxMapFull; })
+        .enabled([this]() { return ft8MapOn(); })
+        .help("FT8 / FT4: the stations' map big, the spectrum and waterfall a strip above (m again: the spectrum)");
     a.add("mode.next", "Next mode", [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); })
         .key('m')
         .group("Tuning");
@@ -2742,7 +2779,9 @@ void Ui::Impl::registerActions() {
         });
     a.add("ftx.dashboard", "FT8 / FT4 dashboard", [this]() {
          ftxDashFull = !ftxDashFull;
+         if (ftxDashFull) ftxMapFull = false;  // (one full view at a time)
          store.set("ftx_dash", ftxDashFull ? "1" : "0");
+         store.set("ftx_map", ftxMapFull ? "1" : "0");
          ftxDashAt = -1e9;
          app.relayout();
      })
@@ -2757,6 +2796,7 @@ void Ui::Impl::registerActions() {
     decoderIds.push_back("tv.pixels");
     decoderIds.push_back("tv.record");
     decoderIds.push_back("ftx.dashboard");
+    decoderIds.push_back("ftx.map");
     decoderIds.push_back("decoder.off");
     a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
     a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
@@ -4399,6 +4439,11 @@ std::vector<MapView::Point> greatCircle(double lat1, double lon1, double lat2, d
 // The FT8 / FT4 map: the stations heard in the last 30 minutes with a
 // locator, coloured by signal (weak blue to strong red), the newest decode's
 // line from the receiver drawn; remade once a second.
+// A heard station's marker colour by its SNR (-24..+10 dB on Turbo).
+static Rgb ft8SnrColor(double snr) {
+    return colormap(Colormap::Turbo, 0.1 + 0.85 * std::max(0.0, std::min(1.0, (snr + 24) / 34.0)));
+}
+
 void Ui::Impl::updateFt8Map(const Theme& t, bool force) {
     const double pc = pcNow();
     if (!force && pc - ft8MapAt < 1) return;
@@ -4425,14 +4470,16 @@ void Ui::Impl::updateFt8Map(const Theme& t, bool force) {
         m.detail = std::to_string(s.snr) + " dB " + s.band;
         m.useColor = true;
         const bool fresh = s.t >= newest - 1;  // heard in the latest slot
-        m.color = colormap(Colormap::Turbo, 0.1 + 0.85 * std::max(0.0, std::min(1.0, (s.snr + 24) / 34.0)));
+        m.color = ft8SnrColor(s.snr);
         if (!fresh) m.color = blend(m.color, t.background, 0.35);
         if (home && (fresh || s.call == ft8SelectedCall)) m.trail = greatCircle(hl, ho, s.lat, s.lon, 32);
         if (s.call == ft8SelectedCall) ft8Map.selected = static_cast<int>(i);
         ft8Map.markers.push_back(m);
     }
-    ft8Panel.title = proto + " map \xC2\xB7 " + std::to_string(ft8Spots.size()) + (ft8Spots.size() == 1 ? " station" : " stations") +
-                     " \xC2\xB7 30 min" + (home ? std::string() : std::string(" \xC2\xB7 locator unset"));
+    // The key that switches it first, so a narrow title never cuts it.
+    ft8Panel.title = proto + " map " + (ftxMapFull ? "[m - mini]" : "[m - full]") + " \xC2\xB7 " + std::to_string(ft8Spots.size()) +
+                     (ft8Spots.size() == 1 ? " station" : " stations") + " \xC2\xB7 30 min" +
+                     (home ? std::string() : std::string(" \xC2\xB7 locator unset"));
 }
 
 // The ADS-B screen from the decoder's table (copied twice a second): the
@@ -4672,6 +4719,18 @@ void Ui::Impl::setupFtxDash() {
             " \xC2\xB7 heard " + r[6] + " times, best " + r[7] + " dB, last " + r[8] + " dB at " + r[9] + " UTC \xC2\xB7 " + r[10] + " \xC2\xB7 " + r[11]);
     };
     ftxSummary.wrap = true;
+    ftxLegend.showNotices = false;
+    ftxLegend.showTooltips = false;
+    ftxLegend.left.push_back(StatusBar::Segment{"SNR dB", Rgb(), Rgb(), false});
+    const int legendSnr[] = {-24, -15, -5, 5, 10};
+    for (int snr : legendSnr) {
+        const Rgb bg = ft8SnrColor(snr);
+        const bool light = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b > 140;
+        ftxLegend.left.push_back(StatusBar::Segment{(snr > 0 ? "+" : "") + std::to_string(snr), light ? rgb(0, 0, 0) : rgb(255, 255, 255), bg, true});
+    }
+    ftxLegend.left.push_back(StatusBar::Segment{"dim = older slot", Rgb(), Rgb(), false});
+    for (size_t i = 0; i < ftxLegend.left.size(); ++i) ftxLegendWidth += static_cast<int>(ftxLegend.left[i].text.size()) + 2;
+    ftxLegend.tooltip = "map colours: the station's SNR; dimmed ones were heard before the last slot";
     ftxDistPanel.title = "stations by distance (km)";
     ftxDirPanel.title = "stations by direction";
     ftxDistChart.barWidth = 5;
@@ -5048,6 +5107,7 @@ void Ui::Impl::update() {
     // The ATU button: lit while the radio tunes.
     if (radio.hasTuner()) {
         const int t = radio.tunerState();
+        swrGauge.setValue(radio.swr());
         tuneButton.active = t == 1;
         tuneButton.label = t == 1 ? "\xE2\x9A\xA1 TUNING\xE2\x80\xA6" : t < 0 ? "\xE2\x9A\xA1 TUNE (refused)" : "\xE2\x9A\xA1 TUNE ATU";
         if (t != lastTuner_ && lastTuner_ == 1)

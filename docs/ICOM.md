@@ -76,6 +76,16 @@ follow. The IC-7300 sends 475 points, about 2.1 kHz each at ±500 kHz.
 The spectrum and waterfall show these levels as dB: 160 is -20, 0 is -100. They are the
 radio's drawing (its scope's REF level and averaging apply), not a measurement.
 
+**The REF level.** The radio draws everything under its scope's REF level as 0. At a low REF
+(an IC-7300MK2 came at -9.5 dB) almost the whole sweep is 0: a flat line, with weak signals
+flickering through as dashes in the waterfall. TUIRadio reads the REF (`27 19 00`) and raises
+it 2.5 dB at a time while over a quarter of a sweep is 0. It lowers it while the top of the
+scale clips (and little is 0); the limit is ±20 dB. The levels shown have the REF taken out
+(about 2 levels a dB), so moving it doesn't move the signals. When TUIRadio disconnects, the
+radio's own REF is put back. A radio just connected can ignore what it's sent and keep sweeping
+as the last session left it, so the span and the REF are asked again until the sweeps and an
+answer show them.
+
 **Settings > Source > Scope span** sets its width: 5, 10, 20, 50, 100 or 200 kHz, 500 kHz or
 1 MHz (the radio's ±2.5 … ±500 kHz, sent as `27 15 00`). For an ICOM radio this row replaces
 *Sample rate*, since the sound's rate is fixed. The choice is kept for the next start. Narrow
@@ -132,6 +142,13 @@ second); the status line then says "Antenna tuned". A radio without an ATU, or o
 tune on that frequency, answers NG: the button reads **TUNE (refused)**. Tune on a clear
 frequency, inside a band you may transmit on.
 
+While it tunes TUIRadio reads the radio's SWR meter (`15 12`) four times a second and shows it
+on the **SWR dial** at the top right of the header: a needle from 1.0 to 3+, yellow from 1.5,
+red from 2.0, the value under it ("SWR 1.4"; "SWR -" before the first TUNE). The radio reads 0
+when it is not transmitting, so a 0 never replaces a reading: the dial keeps the last TUNE's
+SWR. The meter's scale is the radio's own: 0 = 1.0, 48 = 1.5, 80 = 2.0, 120 = 3.0
+(`icom::meterToSwr`, straight lines between those points).
+
 ## CI-V
 
 Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller address is `E0`.
@@ -143,10 +160,12 @@ Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller addr
 | `04` / `01` | read the mode / the radio's announcement |
 | `06` | set the mode (the radio keeps its filter) |
 | `15 02` | S-meter, 0000-0255: S0 = 0, S9 = 120 (-73 dBm), S9+60 = 241 |
+| `15 12` | SWR meter, 0000-0255: 0 = 1.0, 48 = 1.5, 80 = 2.0, 120 = 3.0 (0 when not transmitting) |
 | `19 00` | read the radio's address (AUTO on USB: asked of `00`, then of each known model's address) |
 | `1C 01 02` / `1C 01` | start the antenna tuner / read it (`02` tuning, `01` on, `00` off) |
 | `27 10 01`, `27 11 01`, `27 14 00 00`, `27 15 00 …` | the band scope on, its data to us, centred, ±500 kHz |
 | `27 00` | a scope sweep (or one piece of it) |
+| `27 19 00` [+ dB, hundredths, sign] | read / set the scope's REF level (-20 … +20 dB) |
 | `FB` / `FA` | OK / NG |
 
 A radio with *CI-V Transceive* off (an IC-7300MK2 as it comes) sends nothing until asked; the

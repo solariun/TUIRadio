@@ -25,6 +25,7 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -41,7 +42,7 @@ public:
     IcomSim()
         : user("ham"), password("secret"), name("IC-705"), address(0xA4), atu(true), quiet(false), freqHz(14074000), mode(icom::ModeUsb), meter(120),
           loggedIn(false), loginFailed(false), streamRequests(0), civOpened(false), civClosed(false), tokenReturned(false),
-          disconnects(0), civFramesIn(0), tunes(0), rate(48000), hasScope(true), scopeHalfSpan(0), scopeOut(false), running_(false) {
+          disconnects(0), civFramesIn(0), tunes(0), rate(48000), hasScope(true), scopeHalfSpan(0), scopeOut(false), scopeRef(-9.5), deafMs(0), swrReading(48), running_(false) {
         for (int i = 0; i < 3; ++i) {
             fd_[i] = -1;
             seq_[i] = 1;
@@ -72,6 +73,15 @@ public:
     bool hasScope;  // (false: 27 answered NG, a radio without a scope)
     std::atomic<int> scopeHalfSpan;
     std::atomic<bool> scopeOut;
+    // Its REF level (27 19 00, dB): levels are about 2 per dB, everything
+    // under it drawn as 0, as the IC-7300MK2 does; the noise floor shows from
+    // about -5 dB up (at the radio's -9.5 the sweep is nearly all 0).
+    std::atomic<double> scopeRef;
+    // A radio just connected that ignores scope commands for this long after
+    // the CI-V stream opens (as the IC-7300MK2 did once), still sweeping.
+    int deafMs;
+    // The SWR meter (15 12) while the ATU tunes, 0000-0255 (48 = SWR 1.5); 0 otherwise.
+    std::atomic<int> swrReading;
 
     int controlPort() const { return port_[0]; }
 
@@ -217,6 +227,7 @@ private:
             if (p[0x15] == 0x04) {
                 if (!civOpened) {
                     civOpened = true;
+                    civOpenedAt_ = std::chrono::steady_clock::now();
                     if (!quiet) civOut(icom::civFrame(0x00, address, icom::CmdFreqTransceive, icom::freqToBcd(freqHz)));
                 }
             } else {
@@ -251,6 +262,11 @@ private:
                 const std::vector<unsigned char> v = icom::intToBcd2(meter);
                 m.insert(m.end(), v.begin(), v.end());
                 civOut(icom::civFrame(me, address, icom::CmdMeter, m));
+            } else if (f.cmd == icom::CmdMeter && !f.data.empty() && f.data[0] == 0x12) {
+                std::vector<unsigned char> m(1, 0x12);
+                const std::vector<unsigned char> v = icom::intToBcd2(std::chrono::steady_clock::now() < tuneUntil_ ? swrReading.load() : 0);
+                m.insert(m.end(), v.begin(), v.end());
+                civOut(icom::civFrame(me, address, icom::CmdMeter, m));
             } else if (f.cmd == icom::CmdTuner && atu && !f.data.empty() && f.data[0] == 0x01) {
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
                 if (f.data.size() >= 2 && f.data[1] == 0x02) {
@@ -262,8 +278,23 @@ private:
                     m.push_back(now < tuneUntil_ ? 0x02 : 0x01);
                     civOut(icom::civFrame(me, address, icom::CmdTuner, m));
                 }
+            } else if (f.cmd == icom::CmdScope && hasScope && deafMs > 0 &&
+                       std::chrono::steady_clock::now() - civOpenedAt_ < std::chrono::milliseconds(deafMs)) {
+                continue;  // (ignored, no answer)
             } else if (f.cmd == icom::CmdScope && hasScope && f.data.size() >= 2) {
                 if (f.data[0] == 0x11) scopeOut = f.data[1] == 0x01;
+                if (f.data[0] == 0x19 && f.data.size() == 2) {  // read the REF level
+                    const double r = scopeRef, a = std::fabs(r);
+                    const int w = static_cast<int>(a), h = static_cast<int>((a - w) * 100 + 0.5);
+                    const unsigned char d[] = {0x19, 0x00, static_cast<unsigned char>(((w / 10) << 4) | (w % 10)),
+                                               static_cast<unsigned char>(((h / 10) << 4) | (h % 10)), static_cast<unsigned char>(r < 0 ? 1 : 0)};
+                    civOut(icom::civFrame(me, address, icom::CmdScope, std::vector<unsigned char>(d, d + 5)));
+                    continue;
+                }
+                if (f.data[0] == 0x19 && f.data.size() >= 5) {
+                    const int w = (f.data[2] >> 4) * 10 + (f.data[2] & 15), h = (f.data[3] >> 4) * 10 + (f.data[3] & 15);
+                    scopeRef = (w + h / 100.0) * (f.data[4] ? -1 : 1);
+                }
                 if (f.data[0] == 0x15 && f.data.size() >= 7) {
                     double hz = 0;
                     icom::bcdToFreq(&f.data[2], 5, hz);
@@ -324,7 +355,11 @@ private:
                 d.insert(d.end(), sp.begin(), sp.end());
                 d.push_back(0x00);
                 const int peak = static_cast<int>(475 * (0.5 + 100000.0 / (2.0 * scopeHalfSpan)));
-                for (int k = 0; k < 475; ++k) d.push_back(static_cast<unsigned char>(k == peak ? 0x90 : 0x10));
+                const double floorLevel = 2 * (scopeRef + 5);
+                for (int k = 0; k < 475; ++k) {
+                    const double v = floorLevel + (k * 7) % 5 + (k == peak ? 80 : 0);
+                    d.push_back(static_cast<unsigned char>(std::max(0.0, std::min(160.0, v))));
+                }
                 civOut(icom::civFrame(0xE0, address, icom::CmdScope, d));
             }
             if (now - lastAudio >= std::chrono::milliseconds(20)) {
@@ -352,7 +387,7 @@ private:
     unsigned seq_[3];
     sockaddr_in peer_[3];
     bool peerOk_[3];
-    std::chrono::steady_clock::time_point tuneUntil_, lastScope_;
+    std::chrono::steady_clock::time_point tuneUntil_, lastScope_, civOpenedAt_;
     bool here_[3];
     icom::CivParser parser_;
     std::mutex m_;

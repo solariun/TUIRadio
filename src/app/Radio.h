@@ -337,6 +337,7 @@ public:
     bool hasTuner() const;
     bool startTuner();
     int tunerState() const;
+    double swr() const;  // (Source::swr)
     // The transceiver's band scope width (Source::scopeSpans / scopeSpan / setScopeSpan).
     std::vector<double> scopeSpans() const;
     double scopeSpan() const;

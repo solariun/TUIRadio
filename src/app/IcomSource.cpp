@@ -91,6 +91,12 @@ public:
         heard_ = false;
         scopeAt_ = -1e9;
         scopeNext_ = 0;
+        ref_ = NAN;
+        origRef_ = NAN;
+        stopping_ = false;
+        spanSeen_ = 0;
+        zeroFrac_ = 0;
+        clipFrac_ = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             scopeNew_ = false;
@@ -150,6 +156,14 @@ public:
     }
 
     void stop() {
+        // The scope's REF level as the radio had it (TUIRadio moved it to see
+        // the noise floor); work() stops moving it first, or it would raise it
+        // again from the restored level's empty sweeps.
+        stopping_ = true;
+        if (running_ && std::isfinite(origRef_.load()) && std::isfinite(ref_.load()) && std::fabs(origRef_ - ref_) > 0.1) {
+            sendRef(origRef_);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
         running_ = false;
         if (thread_.joinable()) thread_.join();
         if (lan_) lan_->stop();
@@ -202,6 +216,7 @@ public:
     bool startTuner() {
         if (!running_) return false;
         tuneAt_ = steadyNow();
+        swrThisTune_ = false;
         tuner_ = 1;
         std::vector<unsigned char> d;
         d.push_back(0x01);
@@ -210,6 +225,7 @@ public:
         return true;
     }
     int tunerState() const { return tuner_; }
+    double swr() const { return swr_; }
     // The IC-7300's (and most ICOM scopes') centre-mode widths: +-2.5 kHz .. +-500 kHz.
     std::vector<double> scopeSpans() const {
         const double k[] = {5e3, 10e3, 20e3, 50e3, 100e3, 200e3, 500e3, 1e6};
@@ -297,6 +313,16 @@ private:
                 }
             } else if (f.cmd == icom::CmdMeter && f.data.size() >= 3 && f.data[0] == 0x02) {
                 meterDbm_ = icom::meterToDbm(icom::bcdToInt(&f.data[1], 2));
+            } else if (f.cmd == icom::CmdMeter && f.data.size() >= 3 && f.data[0] == 0x12) {
+                const int r = icom::bcdToInt(&f.data[1], 2);
+                // (only transmitting means anything: 0 is also what the radio says
+                // before and after the carrier, so it never replaces a reading;
+                // a reading above 0 counts even when it comes just after the
+                // TUNE ended, since 15 12 is only asked while tuning)
+                if (r > 0 || (r == 0 && tuner_ == 1 && !swrThisTune_)) {
+                    swr_ = icom::meterToSwr(r);
+                    swrThisTune_ = swrThisTune_ || r > 0;
+                }
             } else if (f.cmd == icom::CmdTuner && f.data.size() >= 2 && f.data[0] == 0x01) {
                 // (the first second after a start: the radio may still say "on" before it begins)
                 if (f.data[1] == 0x02) tuner_ = 1;
@@ -305,10 +331,32 @@ private:
                 tuner_ = -1;  // (refused: no ATU, or it cannot tune here)
             } else if (f.cmd == icom::CmdScope && f.data.size() >= 4 && f.data[0] == 0x00) {
                 scopeIn(f.data);
+            } else if (f.cmd == icom::CmdScope && f.data.size() >= 5 && f.data[0] == 0x19) {
+                // REF level: 27 19 00 <dB, 2 BCD digits> <hundredths, 2 BCD digits> <00 + / 01 ->
+                const int whole = icom::bcdToInt(&f.data[2], 1), hundredths = icom::bcdToInt(&f.data[3], 1);
+                if (whole >= 0 && hundredths >= 0) {
+                    const double r = (whole + hundredths / 100.0) * (f.data[4] ? -1 : 1);
+                    if (!std::isfinite(origRef_.load())) origRef_ = r;  // (the radio's own, put back at the end)
+                    ref_ = r;
+                }
             } else if (f.cmd == icom::CmdReadId && f.data.size() >= 2 && f.data[0] == 0x00) {
                 if (!address_) address_ = f.data[1];
             }
         }
+    }
+
+    // The scope's REF level (-20 .. +20 dB, 0.5 dB steps): 27 19 00 <dB> <hundredths> <sign>.
+    void sendRef(double dB) {
+        dB = std::max(-20.0, std::min(20.0, std::floor(dB * 2 + 0.5) / 2));
+        const double a = std::fabs(dB);
+        const int whole = static_cast<int>(a), hundredths = static_cast<int>((a - whole) * 100 + 0.5);
+        std::vector<unsigned char> d(1, 0x19);
+        d.push_back(0x00);
+        d.push_back(static_cast<unsigned char>(((whole / 10) << 4) | (whole % 10)));
+        d.push_back(static_cast<unsigned char>(((hundredths / 10) << 4) | (hundredths % 10)));
+        d.push_back(dB < 0 ? 0x01 : 0x00);
+        send(icom::CmdScope, d);
+        ref_ = dB;
     }
 
     // The scope's width: 27 15 00 and the half span (5 BCD bytes).
@@ -355,8 +403,18 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             scope_.centerHz = scopeCenter_;
             scope_.spanHz = scopeSpan_;
+            spanSeen_ = scopeSpan_;
             scope_.db.resize(scopeLevels_.size());
-            for (std::size_t i = 0; i < scopeLevels_.size(); ++i) scope_.db[i] = static_cast<float>(scopeLevels_[i] * 0.5 - 100);
+            // (about 2 levels a dB: the REF level taken out, so moving it leaves the signals where they are)
+            const double ref = std::isfinite(ref_.load()) ? ref_.load() : 0.0;
+            std::size_t zeros = 0, clipped = 0;
+            for (std::size_t i = 0; i < scopeLevels_.size(); ++i) {
+                scope_.db[i] = static_cast<float>(scopeLevels_[i] * 0.5 - 100 - ref);
+                zeros += scopeLevels_[i] == 0;
+                clipped += scopeLevels_[i] >= 160;
+            }
+            zeroFrac_ = static_cast<double>(zeros) / scopeLevels_.size();
+            clipFrac_ = static_cast<double>(clipped) / scopeLevels_.size();
             scopeNew_ = true;
             scopeNext_ = 0;
             scopeAt_ = steadyNow();
@@ -379,7 +437,7 @@ private:
 
     void work() {
         unsigned char buf[512];
-        double lastMeter = 0, lastPoll = 0, askedAt = -1, lastTunerPoll = 0, scopeAskedAt = -1e9;
+        double lastMeter = 0, lastPoll = 0, askedAt = -1, lastTunerPoll = 0, scopeAskedAt = -1e9, lastRef = 0, lastFix = 0;
         std::size_t scan = 0;  // the next model address tried
         const double startedAt = steadyNow();
         const std::vector<icom::Model>& known = icom::models();
@@ -449,6 +507,32 @@ private:
                 send(icom::CmdScope, std::vector<unsigned char>(centre, centre + 3));
                 sendSpan();
                 send(icom::CmdScope, std::vector<unsigned char>(out, out + 2));
+                const unsigned char askRef[] = {0x19, 0x00};
+                send(icom::CmdScope, std::vector<unsigned char>(askRef, askRef + 2));
+            }
+            // The scope's REF level kept where its noise floor shows: the radio
+            // draws everything under its REF as 0, so a low one leaves a flat
+            // line with weak signals flickering through (dashes in the
+            // waterfall).  Up 2.5 dB while over a quarter of a sweep is 0,
+            // down while its top clips (and little is 0); +-20 dB at most.
+            // A radio just connected can ignore what it is sent (and keep
+            // sweeping as the last session left it): the width and the REF
+            // level asked again until the sweeps and an answer show them.
+            if (!stopping_ && heard_ && now - scopeAt_ < 1 && now - lastFix >= 2) {
+                if (std::fabs(spanSeen_ - wantSpan_) > 1) {
+                    sendSpan();
+                    lastFix = now;
+                }
+                if (!std::isfinite(ref_.load())) {
+                    const unsigned char askRef[] = {0x19, 0x00};
+                    send(icom::CmdScope, std::vector<unsigned char>(askRef, askRef + 2));
+                    lastFix = now;
+                }
+            }
+            if (!stopping_ && now - scopeAt_ < 1 && std::isfinite(ref_.load()) && now - lastRef >= 0.7) {
+                lastRef = now;
+                if (zeroFrac_ > 0.25 && ref_ < 20) sendRef(ref_ + 2.5);
+                else if (clipFrac_ > 0.01 && zeroFrac_ < 0.05 && ref_ > -20) sendRef(ref_ - 2.5);
             }
             if (now - lastPoll >= 1.0) {  // the dial and mode (the radio may not announce them)
                 lastPoll = now;
@@ -463,6 +547,7 @@ private:
             if (now - lastMeter >= 0.25) {
                 lastMeter = now;
                 send(icom::CmdMeter, std::vector<unsigned char>(1, 0x02));
+                if (tuner_ == 1) send(icom::CmdMeter, std::vector<unsigned char>(1, 0x12));  // SWR, while TUNE transmits
             }
             if (now - lastAudioAt_ > 5) {
                 fail("no sound from the radio for 5 s");
@@ -501,6 +586,12 @@ private:
     std::atomic<double> tuneAt_;
     std::atomic<double> scopeAt_;  // the last whole sweep (steadyNow)
     std::atomic<double> wantSpan_{1e6};  // the scope's width asked for (Hz, whole span)
+    std::atomic<bool> stopping_{false};  // stop() is putting the radio back: work() leaves the scope alone
+    std::atomic<double> ref_{NAN}, origRef_{NAN};  // the scope's REF level now / as the radio had it (dB)
+    std::atomic<double> zeroFrac_{0}, clipFrac_{0};  // the last sweep: share at 0, share at the top
+    std::atomic<double> spanSeen_{0};  // the last sweep's width (Hz)
+    std::atomic<double> swr_{NAN};       // the SWR measured during the last TUNE
+    std::atomic<bool> swrThisTune_{false};  // a reading above 0 in this TUNE
     // The sweep being assembled (civIn's thread), and the last whole one (mutex_).
     bool scopeNew_;
     int scopeNext_;  // the last piece taken (0: waiting for a first piece)

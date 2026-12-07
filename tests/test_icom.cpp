@@ -109,6 +109,12 @@ void testCiv() {
     check(std::string(modeName(ModeUsb)) == "USB" && std::string(modeName(0x7E)) == "?", "mode names");
 }
 
+void testSwr() {
+    check(icom::meterToSwr(0) == 1.0 && icom::meterToSwr(48) == 1.5 && icom::meterToSwr(80) == 2.0 && icom::meterToSwr(120) == 3.0,
+          "SWR meter: ICOM's points (0 1.0, 48 1.5, 80 2.0, 120 3.0)");
+    check(std::fabs(icom::meterToSwr(64) - 1.75) < 1e-9 && icom::meterToSwr(255) > 3 && icom::meterToSwr(-5) == 1.0, "SWR meter: between, beyond, below");
+}
+
 void testPasscode() {
     std::set<std::string> seen;
     bool all = true;
@@ -433,6 +439,7 @@ void testQuietRadio() {
     check(src->hasTuner() && src->startTuner() && src->tunerState() == 1, "ATU: TUNE started");
     check(waitFor([&]() { return sim.tunes == 1; }, 1000), "ATU: the radio got 1C 01 02");
     check(waitFor([&]() { return src->tunerState() == 0; }, 4000), "ATU: done once the radio says so");
+    check(std::fabs(src->swr() - 1.5) < 0.01, "ATU: the SWR read while it tuned (15 12: 48 = 1.5), kept after: " + std::to_string(src->swr()));
     sim.atu = false;
     check(src->startTuner() && waitFor([&]() { return src->tunerState() == -1; }, 2000), "ATU: a radio without one refuses (NG)");
     // The band scope: turned on, +-500 kHz around the dial; a sweep's peak
@@ -452,7 +459,54 @@ void testQuietRadio() {
     check(src->setScopeSpan(100e3) && waitFor([&]() { return sim.scopeHalfSpan == 50000; }, 2000), "scope span: 100 kHz sent (27 15 00, +-50 kHz)");
     check(waitFor([&]() { return src->takeScope(sf) && sf.spanHz == 100e3; }, 2000), "scope span: the sweeps are 100 kHz wide");
     check(!src->setScopeSpan(123e3) && src->scopeSpan() == 100e3, "scope span: a width the radio lacks refused");
+    // The REF level: the radio's -9.5 dB leaves the sweep nearly all 0 (a flat
+    // line, weak signals flickering); it is raised until the noise floor shows,
+    // the levels shown do not move with it, and the radio's own comes back at
+    // the end.
+    src->setScopeSpan(1e6);
+    auto peakDb = [&]() {
+        app::Source::ScopeFrame f;
+        if (!waitFor([&]() { return src->takeScope(f) && f.spanHz == 1e6; }, 2000) || f.db.empty()) return -999.0f;
+        return *std::max_element(f.db.begin(), f.db.end());
+    };
+    check(waitFor([&]() { return sim.scopeRef >= -5 && sim.scopeRef <= -2.5; }, 8000), "scope REF: raised until the noise floor shows (-9.5 -> " +
+                                                                                       std::to_string(sim.scopeRef.load()) + " dB)");
+    sleepMs(1500);
+    const double settled = sim.scopeRef;
+    check(sim.scopeRef == settled && std::fabs(peakDb() - (-55)) < 1.5, "scope REF: settled, a signal's level unchanged by it (-55 dB)");
     src->stop();
+    check(sim.scopeRef == -9.5, "scope REF: the radio's own put back at the end");
+    sim.stop();
+}
+
+// A radio that ignores the first scope commands (just connected) and keeps
+// sweeping as the last session left it (100 kHz): the width and the REF
+// level are asked again until they hold.
+void testScopeLateRadio() {
+    IcomSim sim;
+    sim.scopeOut = true;
+    sim.scopeHalfSpan = 50000;
+    sim.deafMs = 1500;
+    if (!sim.start()) {
+        check(false, "late scope: simulator");
+        return;
+    }
+    icom::Profile p;
+    p.name = "sim";
+    p.host = "127.0.0.1";
+    p.port = sim.controlPort();
+    p.user = "ham";
+    p.password = "secret";
+    std::unique_ptr<app::Source> src = app::makeIcomSource(p);
+    std::string err;
+    if (!src->start(err)) {
+        check(false, "late scope: started: " + err);
+        return;
+    }
+    check(waitFor([&]() { return sim.scopeHalfSpan == 500000 && sim.scopeRef > -9; }, 8000),
+          "late scope: the width and REF level sent again until the radio takes them");
+    src->stop();
+    check(sim.scopeRef == -9.5, "late scope: the radio's REF level put back");
     sim.stop();
 }
 
@@ -552,6 +606,7 @@ void testRadioScope() {
 int main() {
     testCiv();
     testPasscode();
+    testSwr();
     testLan();
     testProfiles();
     testProfileStore();
@@ -559,6 +614,7 @@ int main() {
     testQuietRadio();
     testRadio();
     testRadioScope();
+    testScopeLateRadio();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

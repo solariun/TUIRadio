@@ -55,6 +55,7 @@
 #include <graphicx/actions.h>
 #include <graphicx/testing.h>
 
+#include "app/Bands.h"
 #include "app/Bookmarks.h"
 #include "decoders/Decoder.h"
 #include "app/Options.h"
@@ -514,7 +515,7 @@ int main() {
             bool mapped = false;
             for (int k = 0; k < 50 && !mapped; ++k) {  // a slot is 15 s: up to two slots and the decode
                 run(ui, screen, 1.0);
-                mapped = screen.contains("FT8 map \xC2\xB7 ") && !screen.contains("FT8 map \xC2\xB7 0 stations");
+                mapped = screen.contains("FT8 map [m - full] \xC2\xB7 ") && !screen.contains("FT8 map [m - full] \xC2\xB7 0 stations");
             }
             check(mapped, "FT8: the map beside the text, stations on it", screen.text());
             int mapX = -1, callX = -1;
@@ -557,6 +558,28 @@ int main() {
             ui.app().trigger("ftx.dashboard");
             run(ui, screen, 0.3);
             check(!screen.contains("FT8 dashboard") && store.get("ftx_dash", "") == "0", "FT8 dashboard: P again: the spectrum back");
+            // m: the map big in place of the spectrum (the strip above), not the next mode
+            {
+                int mx = 0, myBefore = -1, myBig = -1, myAfter = -1;
+                screen.find("FT8 map", mx, myBefore);
+                const dsp::Mode modeBefore = radio.settings().mode;
+                screen.key('m');
+                run(ui, screen, 0.5);
+                screen.find("FT8 map", mx, myBig);
+                check(myBig >= 0 && myBig < myBefore - 10 && radio.settings().mode == modeBefore && store.get("ftx_map", "") == "1",
+                      "FT8 map: m shows it big above the decoder panel (the mode unchanged)",
+                      std::to_string(myBefore) + " -> " + std::to_string(myBig));
+                check(screen.contains("[m - mini]") && !screen.contains("[m - full]"), "FT8 map: big, its title says m goes back to mini");
+                check(screen.contains("SNR dB") && screen.contains("dim = older slot") && screen.contains("+10"), "FT8 map: big, the colour legend at its top left");
+                check(myBig >= 9 && screen.contains("FT8 ") && !screen.contains("FT8 dashboard"),
+                      "FT8 map: the spectrum and waterfall a strip above it", screen.text());
+                screen.key('m');
+                run(ui, screen, 0.3);
+                screen.find("FT8 map", mx, myAfter);
+                check(myAfter == myBefore && store.get("ftx_map", "") == "0", "FT8 map: m again: back beside the text");
+                check(screen.contains("[m - full]"), "FT8 map: small, its title says m makes it full", screen.row(myAfter));
+                check(!screen.contains("dim = older slot"), "FT8 map: small, no colour legend");
+            }
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.2);
             check(!screen.contains("FT8 map"), "FT8 off: the map goes");
@@ -775,10 +798,13 @@ int main() {
         // ---- the frequency prompt, by a click on the big frequency
         screen.click(5, 1);
         check(screen.contains("MHz / kHz / Hz:"), "a click on the frequency asks for one");
+        run(ui, screen, 0.05);
+        const std::string dialText = app::formatFrequency(radio.settings().frequency);
+        check(screen.contains(dialText), "the prompt starts with the dial, to edit", dialText);
         screen.type("abc");
         screen.key(gfx::terminal::KeyEnter);
         check(screen.contains("not a frequency"), "a wrong frequency is refused, the prompt stays");
-        for (int i = 0; i < 3; ++i) screen.key(gfx::terminal::KeyBackspace);
+        for (size_t i = 0; i < 3 + dialText.size(); ++i) screen.key(gfx::terminal::KeyBackspace);
         screen.type("7312.5k");
         screen.key(gfx::terminal::KeyEnter);
         check(std::abs(radio.settings().frequency - 7312500) < 1 && !ui.app().popupOpen(), "a good one tunes and closes it");
