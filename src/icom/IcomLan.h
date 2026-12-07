@@ -8,8 +8,8 @@
 //  What this file does
 //  -------------------
 //  icom::IcomLan: a client of ICOM's network remote (the protocol of ICOM's
-//  RS-BA1, built into the IC-705, IC-7610, IC-9700, IC-R8600, IC-905 ...;
-//  the IC-7300 through a "RS-BA1 server" / wfserver).  Three UDP streams:
+//  RS-BA1, built into the IC-705, IC-7300MK2, IC-7610, IC-9700, IC-R8600,
+//  IC-905 ...; the original IC-7300 through a "RS-BA1 server" / wfserver).  Three UDP streams:
 //
 //    control (50001)  "are you there" / "I am ready", login with a user name
 //                     and password, a token renewed every minute, the
@@ -128,7 +128,7 @@ private:
     std::uint16_t authSeq_, tokRequest_;
     unsigned char token_[4];
     bool authenticated_, streamRequested_, streamOpen_, haveRadio_;
-    double streamRequestedAt_, tokenAt_, civDataAt_, civOpenAt_, startedAt_, capabilitiesAt_;
+    double streamRequestedAt_, tokenAt_, civDataAt_, civOpenAt_, startedAt_, capabilitiesAt_, civProbeAt_;
     sockaddr_in radioAddr_;
     bool useGuid_;
     unsigned char guid_[16], mac_[6];

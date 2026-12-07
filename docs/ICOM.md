@@ -9,8 +9,8 @@ TUIRadio can use an ICOM transceiver as its receiver, over the radio's **network
 * follows the radio when its own dial or mode is turned;
 * shows the radio's S-meter in the status bar.
 
-TUIRadio **never transmits**. On the network it asks only for receive audio (transmit is off
-in the stream request). On USB it holds the serial port's RTS and DTR low, because "USB SEND"
+TUIRadio transmits **only when you press TUNE** (the radio's antenna tuner, below). On the
+network it asks only for receive audio (transmit is off in the stream request). On USB it holds the serial port's RTS and DTR low, because "USB SEND"
 or "USB Keying" can be set to them.
 
 ## Setting a radio up
@@ -26,7 +26,7 @@ or **Back**; **New radio...** opens empty fields. Every change is written to `ic
 | Radio profile | the profile being edited, or *New radio...* | |
 | Profile name | any name (it shows as `ICOM: <name>` in *Device*) | |
 | Connection | Network (LAN / Wi-Fi) | USB cable |
-| Model | optional; it sets the CI-V address | needed unless the CI-V address is given |
+| Model | **AUTO** (default): the radio says which | **AUTO**, or the model (its usual CI-V address is tried first) |
 | Radio address | the radio's IP address or name | |
 | Control port | 50001 (the radio's *Control Port (UDP)*) | |
 | User, Password | the radio's *Network User* (the password is shown as dots) | |
@@ -34,7 +34,7 @@ or **Back**; **New radio...** opens empty fields. Every change is written to `ic
 | Serial port | | the radio's USB serial port (macOS `/dev/cu.*`, Linux `/dev/serial/by-id/*`) |
 | Baud | | the radio's *CI-V USB Baud Rate* |
 | Sound input | | *Automatic* picks the radio's "USB Audio CODEC" |
-| CI-V address | two hex digits (94, A4, ...), or empty for automatic | |
+| CI-V address | **AUTO** (empty): the radio's own, found by asking; or two hex digits (94, A4, B6, ...) | |
 
 * **Connect to it** saves the profile and switches to it.
 * **Save profile** saves it without connecting.
@@ -84,6 +84,27 @@ the decoders get is the sound itself. The mode selector sets the radio's mode:
 For an ICOM source, *Hide DC spike*, IQ recording, the IQ history (replay, *Save IQ*) and
 sharing on the network server are off. These features only make sense for IQ.
 
+**AUTO.** With the model and CI-V address on AUTO (the default; `model = AUTO`, `civ = AUTO`
+in `icom.ini`), TUIRadio finds the radio by itself:
+
+* **Network:** the radio sends its name and CI-V address when it logs in ("IC-7300MK2", B6).
+  That address is used whatever model the profile names, unless the profile sets a CI-V
+  address of its own.
+* **USB:** TUIRadio asks everyone (`19 00` to address `00`), then each known model's address
+  in turn, until one answers; the address that answers names the model. A model chosen in the
+  profile is tried first, and dropped if its usual address stays silent for 2 s (the radio set
+  to another address, or another model).
+
+## Antenna tuner (TUNE)
+
+With an ICOM radio connected, the control bar shows **⚡ TUNE ATU**. Pressing it starts the
+radio's antenna tuner (CI-V `1C 01 02`), exactly as the radio's own TUNE key: **the radio
+transmits a low-power carrier for a few seconds** on the dial frequency. The button lights
+up and reads **TUNING…** until the radio reports the tuner done (TUIRadio asks `1C 01` twice a
+second); the status line then says "Antenna tuned". A radio without an ATU, or one that cannot
+tune on that frequency, answers NG: the button reads **TUNE (refused)**. Tune on a clear
+frequency, inside a band you may transmit on.
+
 ## CI-V
 
 Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller address is `E0`.
@@ -95,8 +116,13 @@ Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller addr
 | `04` / `01` | read the mode / the radio's announcement |
 | `06` | set the mode (the radio keeps its filter) |
 | `15 02` | S-meter, 0000-0255: S0 = 0, S9 = 120 (-73 dBm), S9+60 = 241 |
-| `19 00` | read the radio's address (asked of `00` when neither the model nor the address is known) |
+| `19 00` | read the radio's address (AUTO on USB: asked of `00`, then of each known model's address) |
+| `1C 01 02` / `1C 01` | start the antenna tuner / read it (`02` tuning, `01` on, `00` off) |
 | `FB` / `FA` | OK / NG |
+
+A radio with *CI-V Transceive* off (an IC-7300MK2 as it comes) sends nothing until asked; the
+network client asks its frequency once a second until the first answer, so the connection
+does not wait on the dial being turned.
 
 TUIRadio reads the frequency and mode every second and the S-meter four times a second, so
 it does not depend on CI-V Transceive being on. It ignores a frequency report that arrives
@@ -105,8 +131,11 @@ the way.
 
 ## The network remote protocol
 
-This is ICOM's RS-BA1 protocol, built into the IC-705, IC-7610, IC-9700, IC-R8600, IC-905
-and IC-7851 (and the IC-7300 through an RS-BA1 / wfserver server). The layouts follow
+This is ICOM's RS-BA1 protocol, built into the IC-705, IC-7300MK2 (IC-7300MKII), IC-7610,
+IC-9700, IC-R8600, IC-905 and IC-7851 (and the original IC-7300 through an RS-BA1 / wfserver
+server). On the IC-7300MK2: *Menu > Set > Network > Network Control* ON, a Network User, Control
+Port 50001; the radio holds a session for about a minute after a client leaves, so a quick
+reconnect can be refused until then. The layouts follow
 [wfview](https://wfview.org) (GPL-3.0) and [kappanhang](https://github.com/nonoo/kappanhang)
 (MIT), rewritten here (`src/icom/IcomLan.cpp`). There are three UDP streams, each on its
 own local port:

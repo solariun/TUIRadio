@@ -698,6 +698,9 @@ std::string Radio::audioName() const { return audio_->name(); }
 std::vector<double> Radio::gains() const { return source_->gains(); }
 
 std::string Radio::sourceId() const { return source_->deviceId(); }
+bool Radio::hasTuner() const { return source_->hasTuner(); }
+bool Radio::startTuner() { return source_->startTuner(); }
+int Radio::tunerState() const { return source_->tunerState(); }
 
 double Radio::maxFrequency() const { return source_->maxFrequency(); }
 bool Radio::tunable() const { return source_->tunable(); }

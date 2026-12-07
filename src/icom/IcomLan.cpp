@@ -147,7 +147,7 @@ struct IcomLan::Stream {
 IcomLan::IcomLan()
     : running_(false), state_(State::Off), lost_(0), civAddress_(0), control_(new Stream), civ_(new Stream), audio_(new Stream), authSeq_(0),
       tokRequest_(0), authenticated_(false), streamRequested_(false), streamOpen_(false), haveRadio_(false), streamRequestedAt_(0),
-      tokenAt_(0), civDataAt_(-1e9), civOpenAt_(-1e9), startedAt_(0), capabilitiesAt_(0), useGuid_(false), civSendSeq_(0), audioOrder_(0), audioLe_(0), audioBe_(0),
+      tokenAt_(0), civDataAt_(-1e9), civOpenAt_(-1e9), startedAt_(0), capabilitiesAt_(0), civProbeAt_(-1e9), useGuid_(false), civSendSeq_(0), audioOrder_(0), audioLe_(0), audioBe_(0),
       audioPackets_(0) {
     std::memset(token_, 0, sizeof token_);
     std::memset(guid_, 0, sizeof guid_);
@@ -249,7 +249,7 @@ bool IcomLan::start(const Settings& s, std::string& error) {
     authSeq_ = 0;
     tokRequest_ = static_cast<std::uint16_t>((std::rand() & 0xff) | (std::rand() & 0xff) << 8);
     authenticated_ = streamRequested_ = streamOpen_ = haveRadio_ = false;
-    civDataAt_ = civOpenAt_ = -1e9;
+    civDataAt_ = civOpenAt_ = civProbeAt_ = -1e9;
     civSendSeq_ = 0;
     audioOrder_ = 0;
     audioLe_ = audioBe_ = 0;
@@ -405,6 +405,17 @@ void IcomLan::timers(double now) {
         (civDataAt_ < 0 || now - civOpenAt_ >= 0.5)) {
         openCivData(false);
         civOpenAt_ = now;
+    }
+    // A radio with CI-V transceive off (an IC-7300MK2 as it comes) says
+    // nothing until asked: once the stream is open and still silent, ask for
+    // the frequency (its address from the capabilities, else everyone's)
+    // every second, so that "streaming" does not wait on the radio's dial.
+    if (civ_->connected && civ_->here && civOpenAt_ > 0 && civDataAt_ < 0 && now - civProbeAt_ >= 1.0) {
+        const unsigned char to = civAddress_ ? static_cast<unsigned char>(civAddress_) : 0x00;
+        const unsigned char f[6] = {0xFE, 0xFE, to, 0xE0, 0x03, 0xFD};
+        std::lock_guard<std::mutex> lock(mutex_);
+        outgoing_.push_back(std::vector<unsigned char>(f, f + sizeof f));
+        civProbeAt_ = now;
     }
 }
 
@@ -566,6 +577,7 @@ void IcomLan::handleCiv(const unsigned char* p, std::size_t n) {
             s.remoteId = get32le(p + 8);
             openCivData(false);
             civOpenAt_ = nowSeconds();
+            if (civProbeAt_ < 0) civProbeAt_ = civOpenAt_ - 0.7;  // (the first ask 0.3 s on: a radio that announces has by then)
         }
         return;
     }

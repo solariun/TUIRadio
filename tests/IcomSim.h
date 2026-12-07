@@ -39,9 +39,9 @@
 class IcomSim {
 public:
     IcomSim()
-        : user("ham"), password("secret"), name("IC-705"), address(0xA4), freqHz(14074000), mode(icom::ModeUsb), meter(120),
+        : user("ham"), password("secret"), name("IC-705"), address(0xA4), atu(true), quiet(false), freqHz(14074000), mode(icom::ModeUsb), meter(120),
           loggedIn(false), loginFailed(false), streamRequests(0), civOpened(false), civClosed(false), tokenReturned(false),
-          disconnects(0), civFramesIn(0), rate(48000), running_(false) {
+          disconnects(0), civFramesIn(0), tunes(0), rate(48000), running_(false) {
         for (int i = 0; i < 3; ++i) {
             fd_[i] = -1;
             seq_[i] = 1;
@@ -56,13 +56,15 @@ public:
     // The radio's settings (set before start()).
     std::string user, password, name;
     unsigned char address;
+    bool atu;    // has an antenna tuner (default true): 1C 01 02 tunes for 0.8 s
+    bool quiet;  // CI-V transceive off (an IC-7300MK2 as it comes): says nothing until asked
     // Its state (the test reads these).
     std::atomic<double> freqHz;
     std::atomic<int> mode, meter;
     std::atomic<bool> loggedIn, loginFailed;
     std::atomic<int> streamRequests;
     std::atomic<bool> civOpened, civClosed, tokenReturned;
-    std::atomic<int> disconnects, civFramesIn;
+    std::atomic<int> disconnects, civFramesIn, tunes;
     std::atomic<int> rate;
 
     int controlPort() const { return port_[0]; }
@@ -209,7 +211,7 @@ private:
             if (p[0x15] == 0x04) {
                 if (!civOpened) {
                     civOpened = true;
-                    civOut(icom::civFrame(0x00, address, icom::CmdFreqTransceive, icom::freqToBcd(freqHz)));
+                    if (!quiet) civOut(icom::civFrame(0x00, address, icom::CmdFreqTransceive, icom::freqToBcd(freqHz)));
                 }
             } else {
                 civClosed = true;
@@ -243,6 +245,17 @@ private:
                 const std::vector<unsigned char> v = icom::intToBcd2(meter);
                 m.insert(m.end(), v.begin(), v.end());
                 civOut(icom::civFrame(me, address, icom::CmdMeter, m));
+            } else if (f.cmd == icom::CmdTuner && atu && !f.data.empty() && f.data[0] == 0x01) {
+                const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                if (f.data.size() >= 2 && f.data[1] == 0x02) {
+                    ++tunes;
+                    tuneUntil_ = now + std::chrono::milliseconds(800);
+                    civOut(icom::civFrame(me, address, icom::CmdOk));
+                } else {
+                    std::vector<unsigned char> m(1, 0x01);
+                    m.push_back(now < tuneUntil_ ? 0x02 : 0x01);
+                    civOut(icom::civFrame(me, address, icom::CmdTuner, m));
+                }
             } else if (f.cmd == icom::CmdReadId) {
                 std::vector<unsigned char> m(1, 0x00);
                 m.push_back(address);
@@ -313,6 +326,7 @@ private:
     unsigned seq_[3];
     sockaddr_in peer_[3];
     bool peerOk_[3];
+    std::chrono::steady_clock::time_point tuneUntil_;
     bool here_[3];
     icom::CivParser parser_;
     std::mutex m_;

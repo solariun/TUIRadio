@@ -159,8 +159,8 @@ bool Profiles::load(const std::string& path, std::string& error) {
         else if (k == "serial") cur->serial = clean(tv);
         else if (k == "baud") cur->baud = toInt(tv, 115200, 1200, 115200);
         else if (k == "audio") cur->audio = clean(tv);
-        else if (k == "model") cur->model = clean(tv, 32);
-        else if (k == "civ") cur->civ = static_cast<unsigned char>(std::strtoul(tv.c_str(), 0, 16) & 0xFF);
+        else if (k == "model") cur->model = lower(tv) == "auto" ? std::string() : clean(tv, 32);
+        else if (k == "civ") cur->civ = lower(tv) == "auto" ? 0 : static_cast<unsigned char>(std::strtoul(tv.c_str(), 0, 16) & 0xFF);
     }
     if (f.bad()) {
         error = "cannot read " + path;
@@ -175,8 +175,8 @@ bool Profiles::save(const std::string& path, std::string& error) const {
     o << "; TUIRadio's ICOM radios (Settings > ICOM radios). It holds passwords: keep it private (mode 0600).\n";
     for (std::size_t i = 0; i < list_.size(); ++i) {
         const Profile& p = list_[i];
-        char civ[8];
-        std::snprintf(civ, sizeof civ, "%02X", p.civ);
+        char civ[8] = "AUTO";
+        if (p.civ) std::snprintf(civ, sizeof civ, "%02X", p.civ);
         o << "\n[" << p.name << "]\n"
           << "link = " << (p.network ? "network" : "usb") << "\n"
           << "host = " << p.host << "\n"
@@ -187,7 +187,7 @@ bool Profiles::save(const std::string& path, std::string& error) const {
           << "serial = " << p.serial << "\n"
           << "baud = " << p.baud << "\n"
           << "audio = " << p.audio << "\n"
-          << "model = " << p.model << "\n"
+          << "model = " << (p.model.empty() ? std::string("AUTO") : p.model) << "\n"
           << "civ = " << civ << "\n";
     }
     const std::string text = o.str(), tmp = path + ".tmp";

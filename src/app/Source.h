@@ -136,6 +136,12 @@ public:
     // Turned on the radio itself since the last call: true, with hz (0:
     // unchanged) and mode ("": unchanged).
     virtual bool takeRadioChange(double&, std::string&) { return false; }
+    // The transceiver's antenna tuner (ICOM: its ATU, CI-V 1C 01 02; the
+    // radio transmits a low carrier while it tunes).  tunerState: 0 idle,
+    // 1 tuning, -1 the last start refused (no ATU, or not on this band).
+    virtual bool hasTuner() const { return false; }
+    virtual bool startTuner() { return false; }
+    virtual int tunerState() const { return 0; }
 
     SampleQueue& queue() { return queue_; }
 

@@ -69,7 +69,7 @@ class IcomSourceImpl : public Source {
 public:
     explicit IcomSourceImpl(const icom::Profile& p)
         : profile_(p), running_(false), address_(p.address()), rate_(p.network ? p.rate : 48000), dial_(0), mode_(-1), meterDbm_(NAN),
-          changedHz_(0), opened_(false), setAt_(-1e9), lastAudioAt_(0) {
+          changedHz_(0), opened_(false), setAt_(-1e9), lastAudioAt_(0), heard_(false), tuner_(0), tuneAt_(-1e9) {
         if (rate_ != 8000 && rate_ != 16000 && rate_ != 24000) rate_ = 48000;
         queue_.setMaxBlocks(200);
     }
@@ -88,6 +88,7 @@ public:
         }
         meterDbm_ = NAN;
         address_ = profile_.address();
+        heard_ = false;
         if (profile_.network) {
             lan_.reset(new icom::IcomLan);
             lan_->onCiv = [this](const unsigned char* b, std::size_t n) { civIn(b, n); };
@@ -106,7 +107,10 @@ public:
                 lan_.reset();
                 return false;
             }
-            if (!address_) address_ = lan_->civAddress();
+            // The radio says its own CI-V address: that one, unless the profile
+            // sets one (the model's default can be another model's: an IC-7300
+            // profile on an IC-7300MK2, 0x94 against its 0xB6).
+            if (!profile_.civ && lan_->civAddress()) address_ = lan_->civAddress();
             std::lock_guard<std::mutex> lock(mutex_);
             radioName_ = lan_->radioName();
         } else {
@@ -188,6 +192,18 @@ public:
         send(icom::CmdSetMode, std::vector<unsigned char>(1, static_cast<unsigned char>(code)));
         return true;
     }
+    bool hasTuner() const { return true; }  // (a radio without an ATU answers NG: tunerState -1)
+    bool startTuner() {
+        if (!running_) return false;
+        tuneAt_ = steadyNow();
+        tuner_ = 1;
+        std::vector<unsigned char> d;
+        d.push_back(0x01);
+        d.push_back(0x02);
+        send(icom::CmdTuner, d);
+        return true;
+    }
+    int tunerState() const { return tuner_; }
     bool takeRadioChange(double& hz, std::string& mode) {
         std::lock_guard<std::mutex> lock(mutex_);
         hz = changedHz_;
@@ -229,6 +245,7 @@ private:
             if (f.to != icom::kController && f.to != 0x00) continue;
             if (!address_) address_ = f.from;  // (the first radio heard)
             if (f.from != address_) continue;
+            heard_ = true;
             if ((f.cmd == icom::CmdFreqTransceive || f.cmd == icom::CmdReadFreq) && f.data.size() >= 4) {
                 double hz = 0;
                 if (!icom::bcdToFreq(&f.data[0], std::min<std::size_t>(5, f.data.size()), hz) || hz <= 0) continue;
@@ -251,6 +268,12 @@ private:
                 }
             } else if (f.cmd == icom::CmdMeter && f.data.size() >= 3 && f.data[0] == 0x02) {
                 meterDbm_ = icom::meterToDbm(icom::bcdToInt(&f.data[1], 2));
+            } else if (f.cmd == icom::CmdTuner && f.data.size() >= 2 && f.data[0] == 0x01) {
+                // (the first second after a start: the radio may still say "on" before it begins)
+                if (f.data[1] == 0x02) tuner_ = 1;
+                else if (tuner_ == 1 && steadyNow() - tuneAt_ > 1.0) tuner_ = 0;
+            } else if (f.cmd == icom::CmdNg && tuner_ == 1 && steadyNow() - tuneAt_ < 1.0) {
+                tuner_ = -1;  // (refused: no ATU, or it cannot tune here)
             } else if (f.cmd == icom::CmdReadId && f.data.size() >= 2 && f.data[0] == 0x00) {
                 if (!address_) address_ = f.data[1];
             }
@@ -273,8 +296,10 @@ private:
 
     void work() {
         unsigned char buf[512];
-        double lastMeter = 0, lastPoll = 0;
-        bool asked = false;
+        double lastMeter = 0, lastPoll = 0, askedAt = -1, lastTunerPoll = 0;
+        std::size_t scan = 0;  // the next model address tried
+        const double startedAt = steadyNow();
+        const std::vector<icom::Model>& known = icom::models();
         while (running_) {
             if (serial_) {
                 const int n = serial_->read(buf, sizeof buf, 25);
@@ -297,22 +322,47 @@ private:
                 }
             }
             const double now = steadyNow();
-            if (!address_ && lan_ && lan_->civAddress()) address_ = lan_->civAddress();
+            if (lan_ && !profile_.civ && lan_->civAddress() && address_ != lan_->civAddress()) address_ = lan_->civAddress();
             if (lan_ && radioName_.empty()) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 radioName_ = lan_->radioName();
             }
-            if (!address_ && !asked) {  // no model, no address: who is there?
-                const std::vector<unsigned char> f = icom::civFrame(0x00, icom::kController, icom::CmdReadId, std::vector<unsigned char>(1, 0x00));
-                if (lan_) lan_->sendCiv(f);
-                else serial_->write(f);
-                asked = true;
+            if (serial_ && !profile_.civ && heard_) {  // (USB, AUTO: the model the address found says)
+                const icom::Model* m = icom::modelByAddress(address_);
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (m && radioName_ != m->name) radioName_ = m->name;
+            }
+            // AUTO (no CI-V address in the profile): the network says the
+            // radio's address; on USB a model's usual one that stays silent
+            // (the radio set to another, or another model) is dropped, and
+            // the radio is found by asking everyone, then each known model's
+            // address in turn, until one answers.
+            if (serial_ && !profile_.civ && address_ && !heard_ && now - startedAt > 2.0) address_ = 0;
+            if (!address_) {
+                auto ask = [&](unsigned char to) {
+                    const std::vector<unsigned char> f = icom::civFrame(to, icom::kController, icom::CmdReadId, std::vector<unsigned char>(1, 0x00));
+                    if (lan_) lan_->sendCiv(f);
+                    else serial_->write(f);
+                };
+                if (askedAt < 0) {
+                    ask(0x00);
+                    askedAt = now;
+                } else if (now - askedAt >= 0.5 && !known.empty()) {
+                    ask(known[scan % known.size()].address);
+                    ++scan;
+                    if (scan % known.size() == 0) askedAt = now;  // (a pause, then round again)
+                }
             }
             if (!address_) continue;
             if (now - lastPoll >= 1.0) {  // the dial and mode (the radio may not announce them)
                 lastPoll = now;
                 send(icom::CmdReadFreq);
                 send(icom::CmdReadMode);
+            }
+            if (tuner_ == 1 && now - tuneAt_ >= 0.5 && now - lastTunerPoll >= 0.5) {  // tuning: until the radio says done
+                lastTunerPoll = now;
+                send(icom::CmdTuner, std::vector<unsigned char>(1, 0x01));
+                if (now - tuneAt_ > 30) tuner_ = 0;  // (no answer: not tuning any more, whatever it did)
             }
             if (now - lastMeter >= 0.25) {
                 lastMeter = now;
@@ -350,6 +400,9 @@ private:
     std::string changedMode_;
     bool opened_;  // started once already (a reconnect does not wait)
     std::atomic<double> setAt_, lastAudioAt_;
+    std::atomic<bool> heard_;  // a frame from address_ came in
+    std::atomic<int> tuner_;   // tunerState()
+    std::atomic<double> tuneAt_;
 };
 
 }  // namespace

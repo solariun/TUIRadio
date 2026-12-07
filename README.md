@@ -416,7 +416,7 @@ mouse to the terminal (text selection).
 ### ICOM transceivers
 
 An ICOM radio can be TUIRadio's receiver, over its **network remote** (IC-705, IC-7610,
-IC-9700, IC-R8600, IC-905, IC-7851; the IC-7300 through an RS-BA1 / wfserver server) or its
+IC-7300MK2, IC-9700, IC-R8600, IC-905, IC-7851; the original IC-7300 through an RS-BA1 / wfserver server) or its
 **USB cable** (CI-V on the radio's serial port, sound from its USB audio). Add it in
 *Device ▾ > ICOM radios...* (also *Settings > ICOM radios*):
 
@@ -424,7 +424,7 @@ IC-9700, IC-R8600, IC-905, IC-7851; the IC-7300 through an RS-BA1 / wfserver ser
 * network or USB;
 * for the network: the address, the radio's Network User name and password (shown as dots);
 * for USB: the serial port and baud rate;
-* the model.
+* the model and CI-V address: **AUTO** by default (the radio is asked which it is).
 
 Then press *Connect to it*. *Device ▾ > ICOM radios...* lists the saved radios: pick one
 for **Connect**, **Edit** or **Delete**, or **New radio...**. Profiles can be edited, saved, deleted and picked again later,
@@ -440,7 +440,8 @@ The radio demodulates and TUIRadio:
 * follows its dial when you turn it;
 * shows its S-meter in the status bar.
 
-TUIRadio never transmits. Details, the protocol and the radio's settings are in
+TUIRadio transmits only when you press **⚡ TUNE ATU** in the control bar: the radio's
+antenna tuner runs, as with its own TUNE key, sending a low carrier for a few seconds. Details, the protocol and the radio's settings are in
 [docs/ICOM.md](docs/ICOM.md).
 
 ### Network server

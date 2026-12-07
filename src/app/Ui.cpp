@@ -200,7 +200,7 @@ struct Ui::Impl {
     App app;
 
     // header
-    BigText freqText;
+    SegmentDisplay freqText;  // the dial, as an old seven-segment LCD
     gfx::ui::Label unitLabel, infoLabel, clockLabel;
     RadioGroup modes;
     Led ledStereo, ledRds, ledSquelch, ledOverload, ledRecord, ledMute, ledScan, ledDecoder;
@@ -494,6 +494,8 @@ struct Ui::Impl {
     // and the keys (they call the same set() / tune()).
     SpinBox tuneSpin, stepSpin, filterSpin, volSpin, sqlSpin, gainSpin;
     Toggle muteToggle;
+    Button tuneButton;  // the transceiver's ATU (ICOM), in the control bar
+    int lastTuner_ = 0;
     void setupControlBar();
     void syncControlBar();
     StatusBar status;
@@ -1889,8 +1891,6 @@ void Ui::Impl::saveState() {
 // ------------------------------------------------------------------- build --
 
 void Ui::Impl::build() {
-    freqText.font = Font::Font3x5;
-    freqText.mode = PixelMode::Quadrants;
     unitLabel.text = "MHz";
     for (int i = 0; i < kModeCount; ++i) modes.options.push_back(dsp::modeName(kModes[i]));
     modes.onChange = [this](int i) {
@@ -2316,7 +2316,13 @@ void Ui::Impl::buildLayout() {
                         .add(spacer(), fixed(1));
     // The control bar: one row when it fits, two below 120 columns.
     Layout bar1 = row().gap(2).add(tuneSpin, fit()).add(stepSpin, fit()).add(filterSpin, fit());
-    Layout bar2 = row().gap(2).add(volSpin, fit()).add(muteToggle, fit()).add(sqlSpin, fit()).add(gainSpin, fit());
+    Layout bar2 = row()
+                      .gap(2)
+                      .add(volSpin, fit())
+                      .add(muteToggle, fit())
+                      .add(sqlSpin, fit())
+                      .add(gainSpin, fit())
+                      .add(Layout(tuneButton).showIf([this]() { return radio.hasTuner(); }), fit());
     Layout controlBar = responsive()
                             .when(120, row().gap(3).add(bar1, fit()).add(bar2, fit()).padding(0, 0, 0, 1))
                             .otherwise(column().add(Layout(bar1).padding(0, 0, 0, 1), fixed(1)).add(Layout(bar2).padding(0, 0, 0, 1), fixed(1)));
@@ -3613,6 +3619,12 @@ void Ui::Impl::setupControlBar() {
     muteToggle.label = "Mute";
     muteToggle.tooltip = "mute (Space)";
     muteToggle.onChange = [this](bool on) { radio.setMuted(on); };
+    tuneButton.label = "\xE2\x9A\xA1 TUNE ATU";
+    tuneButton.tooltip = "start the radio's antenna tuner (it transmits a low carrier while it tunes)";
+    tuneButton.onPress = [this]() {
+        if (radio.tunerState() == 1) return;
+        if (radio.startTuner()) say("Tuning the antenna: the radio transmits a carrier for a few seconds");
+    };
     syncControlBar();
 }
 
@@ -4031,11 +4043,11 @@ bool Ui::Impl::icomFromForm(icom::Profile& p) {
     while (!civ.empty() && civ[civ.size() - 1] == ' ') civ.erase(civ.size() - 1);
     if (civ.size() > 2 && (civ[0] == '0') && (civ[1] == 'x' || civ[1] == 'X')) civ = civ.substr(2);
     p.civ = 0;
-    if (!civ.empty() && civ != "auto") {
+    if (!civ.empty() && civ != "auto" && civ != "AUTO" && civ != "Auto") {
         char* end = 0;
         const unsigned long v = std::strtoul(civ.c_str(), &end, 16);
         if (*end || v == 0 || v > 0xDF) {
-            showMessage("ICOM radios", "The CI-V address is two hex digits (the radio's CI-V Address, e.g. 94 or A4), or empty for automatic.");
+            showMessage("ICOM radios", "The CI-V address is two hex digits (the radio's CI-V Address, e.g. 94 or A4), or AUTO (empty) to find it by asking the radio.");
             return false;
         }
         p.civ = static_cast<unsigned char>(v);
@@ -4069,7 +4081,7 @@ void Ui::Impl::buildIcomSection() {
     names.push_back("New radio...");
     icomSel = std::max(0, std::min(static_cast<int>(names.size()) - 1, icomSel));
     const char* links[] = {"Network (LAN / Wi-Fi)", "USB cable"};
-    std::vector<std::string> models(1, "Unknown (ask the radio)");
+    std::vector<std::string> models(1, "AUTO (the radio says which)");
     const std::vector<icom::Model>& known = icom::models();
     icomModelIdx = 0;
     for (size_t i = 0; i < known.size(); ++i) {
@@ -4118,7 +4130,7 @@ void Ui::Impl::buildIcomSection() {
             .choice("Baud", bauds, &icomBaudIdx)
             .choice("Sound input", inputs, &icomAudioIdx);
     }
-    settings.text("CI-V address", &icomCivText, "auto")
+    settings.text("CI-V address", &icomCivText, "AUTO")
         .button("Connect to it", [this]() { icomSave(true); })
         .button("Save profile", [this]() { icomSave(false); })
         .button("Delete profile", [this]() { icomDelete(); })
@@ -4245,8 +4257,8 @@ void Ui::Impl::icomActions(const std::string& name) {
     std::string text = p.network ? "Network: " + printable(p.host, false, 64) + ", port " + std::to_string(p.port) + ", user " +
                                        printable(p.user, false, 16) + fmt(", %d kHz audio", p.rate / 1000)
                                  : "USB: " + printable(p.serial, false, 64) + ", " + std::to_string(p.baud) + " baud";
-    if (!p.model.empty()) text += "\nModel: " + printable(p.model, false, 32);
-    if (p.civ) text += fmt("\nCI-V address: %02X", p.civ);
+    text += "\nModel: " + (p.model.empty() ? std::string("AUTO") : printable(p.model, false, 32));
+    text += p.civ ? fmt("\nCI-V address: %02X", p.civ) : std::string("\nCI-V address: AUTO");
     if (radio.sourceId() == "icom:" + p.name) text += "\n\nConnected now.";
     icomAsk.title = "ICOM: " + printable(p.name, false, 32);
     icomAsk.message = text;
@@ -5008,9 +5020,26 @@ void Ui::Impl::update() {
         }
     }
 
+    // The ATU button: lit while the radio tunes.
+    if (radio.hasTuner()) {
+        const int t = radio.tunerState();
+        tuneButton.active = t == 1;
+        tuneButton.label = t == 1 ? "\xE2\x9A\xA1 TUNING\xE2\x80\xA6" : t < 0 ? "\xE2\x9A\xA1 TUNE (refused)" : "\xE2\x9A\xA1 TUNE ATU";
+        if (t != lastTuner_ && lastTuner_ == 1)
+            say(t < 0 ? "The radio refused to tune (no ATU, or the ATU cannot tune on this band)" : "Antenna tuned");
+        lastTuner_ = t;
+    }
+
     // Header.
     std::string ft = formatFrequency(s.frequency);
-    freqText.text = ft;
+    // (four MHz digits always: the display keeps its width, and the unlit
+    // leading digits show as an LCD's ghosts)
+    {
+        const int width = app.screen().width;
+        const std::size_t dot = ft.find('.');
+        freqText.digitWidth = width >= 160 ? 4 : 3;
+        freqText.text = (width >= 130 && dot != std::string::npos && dot < 4 ? std::string(4 - dot, ' ') : std::string()) + ft;
+    }
     const Band* band = bandAt(s.frequency);
     // The Bands list follows the dial: the band the frequency is in is
     // selected and scrolled into view when it changes (or the tab opens),

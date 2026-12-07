@@ -22,8 +22,8 @@
 //      serial = /dev/cu.usbmodem1101
 //      baud = 115200
 //      audio = AppleUSBAudioEngine:...   ; "" = the default input
-//      model = IC-705
-//      civ = A4                          ; hex, 00 = from the model / the radio
+//      model = IC-705                    ; AUTO = the radio says which
+//      civ = A4                          ; hex; AUTO = found by asking the radio
 //
 //  Names are unique (case ignored), printable, at most 32 characters, and
 //  hold no '[' or ']'.  Values are one line each (no newline, no NUL).
@@ -60,8 +60,8 @@ struct Profile {
     std::string serial;
     int baud;
     std::string audio;  // sound input id ("" = default)
-    std::string model;  // "IC-705" ("" = not known)
-    unsigned char civ;  // CI-V address (0 = from the model, or asked)
+    std::string model;  // "IC-705" ("" = AUTO: the radio says which)
+    unsigned char civ;  // CI-V address (0 = AUTO: the radio's own, found by asking)
     // The CI-V address to use: civ, else the model's, else 0 (broadcast).
     unsigned char address() const;
     // "" if it can be used, else why not ("no address", ...).

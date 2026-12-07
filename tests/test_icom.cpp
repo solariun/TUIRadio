@@ -103,6 +103,9 @@ void testCiv() {
           "S-meter: S0 -127 dBm, S9 -73 dBm, S9+60 -13 dBm");
     check(modelByAddress(0x94) && std::string(modelByAddress(0x94)->name) == "IC-7300", "models: 0x94 is the IC-7300");
     check(modelByName("ic705") && modelByName("ic705")->address == 0xA4, "models: 'ic705' found (case and dash ignored)");
+    check(modelByName("IC-7300MKII") && modelByName("IC-7300MKII")->address == 0xB6 && modelByName("ic7300mk2") &&
+              modelByName("ic7300mk2")->address == 0xB6 && modelByAddress(0xB6) && std::string(modelByAddress(0xB6)->name) == "IC-7300MK2",
+          "models: the IC-7300MK2 (or MKII) at B6, apart from the IC-7300");
     check(std::string(modeName(ModeUsb)) == "USB" && std::string(modeName(0x7E)) == "?", "mode names");
 }
 
@@ -184,7 +187,8 @@ void testLan() {
     lan.sendCiv(icom::civFrame(0xA4, icom::kController, icom::CmdSetFreq, icom::freqToBcd(7074000)));
     check(waitFor([&]() { return findFrame(icom::CmdOk, f); }, 2000) && sim.freqHz == 7074000, "LAN: set 7.074 MHz (OK)");
     lan.sendCiv(icom::civFrame(0xA4, icom::kController, icom::CmdReadFreq));
-    check(waitFor([&]() { return findFrame(icom::CmdReadFreq, f); }, 2000) && icom::bcdToFreq(&f.data[0], 5, hz) && hz == 7074000,
+    // (an earlier answer may still be queued: the client asks a silent radio's dial itself)
+    check(waitFor([&]() { return findFrame(icom::CmdReadFreq, f) && f.data.size() >= 5 && icom::bcdToFreq(&f.data[0], 5, hz) && hz == 7074000; }, 2000),
           "LAN: read the frequency back");
     lan.sendCiv(icom::civFrame(0xA4, icom::kController, icom::CmdSetMode, std::vector<unsigned char>(1, icom::ModeAm)));
     check(waitFor([&]() { return findFrame(icom::CmdOk, f); }, 2000) && sim.mode == icom::ModeAm, "LAN: set AM");
@@ -255,6 +259,13 @@ void testProfiles() {
     check(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "profiles: the file is private (0600)");
     icom::Profiles back;
     check(back.load(path, err) && back.all().size() == 2, "profiles: loaded back");
+    {
+        std::ifstream in(path.c_str());
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        check(text.find("model = AUTO") != std::string::npos && text.find("civ = AUTO") != std::string::npos && text.find("civ = 94") != std::string::npos,
+              "profiles: no model or address is written AUTO");
+        if (back.all().size() == 2) check(back.all()[1].model.empty() && back.all()[0].civ == 0, "profiles: AUTO read back as AUTO");
+    }
     if (back.all().size() == 2) {
         const icom::Profile& x = back.all()[0];
         check(x.name == "IC-705 shack" && x.network && x.host == "192.168.1.50" && x.user == "ham" && x.password == " pass word ",
@@ -391,6 +402,43 @@ void testSource() {
           "source: mode names both ways");
 }
 
+// An IC-7300MK2 as it comes: CI-V transceive off (silent until asked), at
+// B6, with a profile that says IC-7300 (whose address is 94): the source
+// still connects, asks, and talks to the address the radio reports.
+void testQuietRadio() {
+    IcomSim sim;
+    sim.name = "IC-7300MK2";
+    sim.address = 0xB6;
+    sim.quiet = true;
+    if (!sim.start()) {
+        check(false, "quiet radio: simulator");
+        return;
+    }
+    icom::Profile p;
+    p.name = "7300";
+    p.host = "127.0.0.1";
+    p.port = sim.controlPort();
+    p.user = "ham";
+    p.password = "secret";
+    p.model = "IC-7300";
+    std::unique_ptr<app::Source> src = app::makeIcomSource(p);
+    std::string err;
+    const bool up = src->start(err);
+    check(up, "quiet radio: connected" + (up ? std::string() : ": " + err + " opened " + std::to_string(sim.civOpened.load()) + " in " + std::to_string(sim.civFramesIn.load()) + " stream " + std::to_string(sim.streamRequests.load())));
+    if (!up) return;
+    check(waitFor([&]() { return src->centerFrequency() == 14074000; }, 3000), "quiet radio: its dial read by asking");
+    check(src->name().find("IC-7300MK2") != std::string::npos, "quiet radio: named by itself: " + src->name());
+    src->setCenterFrequency(7046000);
+    check(waitFor([&]() { return sim.freqHz == 7046000; }, 2000), "quiet radio: tuned at B6, not the profile model's 94");
+    check(src->hasTuner() && src->startTuner() && src->tunerState() == 1, "ATU: TUNE started");
+    check(waitFor([&]() { return sim.tunes == 1; }, 1000), "ATU: the radio got 1C 01 02");
+    check(waitFor([&]() { return src->tunerState() == 0; }, 4000), "ATU: done once the radio says so");
+    sim.atu = false;
+    check(src->startTuner() && waitFor([&]() { return src->tunerState() == -1; }, 2000), "ATU: a radio without one refuses (NG)");
+    src->stop();
+    sim.stop();
+}
+
 // The whole receiver on the simulated radio: TUIRadio's dial follows the
 // radio's, the 1 kHz tone shows 1 kHz above it (and not below), tuning and
 // the mode go to the radio.
@@ -459,6 +507,7 @@ int main() {
     testProfiles();
     testProfileStore();
     testSource();
+    testQuietRadio();
     testRadio();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

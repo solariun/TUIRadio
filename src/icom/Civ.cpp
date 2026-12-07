@@ -138,7 +138,7 @@ double meterToDbm(int r) {
 const std::vector<Model>& models() {
     // Default addresses from ICOM's CI-V reference guides.
     static const Model kModels[] = {
-        {0x94, "IC-7300", 74.8e6, false},  {0xA4, "IC-705", 470e6, true},     {0xA2, "IC-9700", 1.32e9, true},
+        {0xB6, "IC-7300MK2", 74.8e6, true}, {0x94, "IC-7300", 74.8e6, false},  {0xA4, "IC-705", 470e6, true},     {0xA2, "IC-9700", 1.32e9, true},
         {0x98, "IC-7610", 74.8e6, true},   {0x96, "IC-R8600", 3.0e9, true},   {0xAC, "IC-905", 10.5e9, true},
         {0x8E, "IC-7851", 74.8e6, true},   {0x88, "IC-7100", 470e6, false},   {0x7A, "IC-7600", 60e6, false},
         {0x80, "IC-7410", 60e6, false},    {0x7C, "IC-9100", 1.32e9, false},  {0x76, "IC-7200", 60e6, false},
@@ -161,7 +161,10 @@ const Model* modelByName(const std::string& name) {
     std::string want;
     for (std::size_t i = 0; i < name.size(); ++i)
         if (std::isalnum(static_cast<unsigned char>(name[i]))) want += static_cast<char>(std::toupper(static_cast<unsigned char>(name[i])));
-    const std::vector<Model>& m = models();
+    // "MKII" as ICOM writes it on the front panel, "MK2" as the radio names itself
+    const std::size_t mk = want.find("MKII");
+    if (mk != std::string::npos) want.replace(mk, 4, "MK2");
+    const std::vector<Model>& m = models();  // (longer names first: IC-7300MK2 before IC-7300)
     for (std::size_t i = 0; i < m.size(); ++i) {
         std::string have;
         for (const char* c = m[i].name; *c; ++c)

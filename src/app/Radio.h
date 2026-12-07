@@ -330,6 +330,10 @@ public:
     void snapshot(Snapshot& out) const;
     std::string sourceName() const;
     std::string sourceId() const;  // Source::deviceId()
+    // The transceiver's antenna tuner (Source::hasTuner / startTuner / tunerState).
+    bool hasTuner() const;
+    bool startTuner();
+    int tunerState() const;
     // The centre spike in the spectrum and waterfall (on by default): the
     // receiver's DC offset and the noise around it, strongest on zero-IF
     // tuners (E4000, HackRF), flattened to the floor around it in the
