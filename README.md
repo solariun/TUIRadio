@@ -68,7 +68,7 @@ again, offscreen, with no hardware).
 | **Band survey** | *Survey*: FT8 on every band from 80 m to 10 m in turn, so the Heard tab shows which bands are open |
 | **Replay, IQ, snapshot** | *Replay* plays the last 20 s again (tune around in it); *Save IQ* writes them as a `.cu8` recording (`--file` plays it); *Snapshot* saves the spectrum and waterfall as a PNG |
 | **Backup** | `--backup FILE` / `--restore FILE`: the settings, memories, labels and clock in one file |
-| **Mouse** | everything, every key included: a toolbar under the header (Decoder ▾, AUTO, Tune ▾, Radio ▾, Filters ▾, Monitor ▾, View ▾, Memory ▾, Label, Log, Scan, Calibrate, Record, Save picture, Set clock, Replay, Save IQ, Snapshot, Setup, Survey, Theme, Help, Quit; it wraps onto a second row in narrow windows; each menu item shows its key), OK / Cancel in prompts, the tabs, lists, sliders and check boxes; click the frequency to type one, the wheel over it tunes; click on the spectrum or waterfall to tune; click the decoder panel's title to change decoder |
+| **Mouse** | everything, every key included: a toolbar under the header (Decoder ▾, AUTO, Tune ▾, Radio ▾, Filters ▾, Monitor ▾, View ▾, Memory ▾, Tools ▾ (Settings, Setup, Theme · Label, Log, Calibrate, Set clock, Survey · Replay, Save IQ, Save picture, Snapshot), Scan, Record, Help, Quit; it wraps onto a second row in narrow windows; each menu item shows its key), OK / Cancel in prompts, the tabs, lists, sliders and check boxes; click the frequency to type one, the wheel over it tunes; click on the spectrum or waterfall to tune; click the decoder panel's title to change decoder |
 | **Memories, labels, log** | named memories (frequency, mode, filter); your own labels drawn on the spectrum; a logbook (`logbook.csv`: UTC time, frequency, mode, level, SNR, station, notes) |
 | **Scan** | the current band in its channel steps, or the memories; stops on a signal, goes on 2 s after it ends |
 | **Calibration** | K on a station of known frequency (FM broadcast, a time signal): the stick's error in ppm is measured and corrected |
@@ -433,7 +433,7 @@ kept only on this computer, in `icom.ini` (readable by you alone, not in `--back
 
 The radio demodulates and TUIRadio:
 
-* shows its sound as the spectrum above the dial;
+* shows the radio's own band scope (±500 kHz around the dial) as the spectrum and waterfall (a radio without a scope: its sound's spectrum);
 * plays it;
 * feeds it to the decoders (FT8 straight from the rig);
 * tunes the radio and sets its mode;

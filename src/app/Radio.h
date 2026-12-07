@@ -117,6 +117,9 @@ struct Snapshot {
     Snapshot();
     std::vector<float> spectrum;  // dBFS, full span, DC in the middle
     unsigned spectrumSerial;      // increments with every new frame
+    // The span it covers when not centerHz +- sampleRate / 2 (a transceiver's
+    // band scope); 0: centerHz / sampleRate.
+    double spectrumCenterHz, spectrumSpanHz;
     double centerHz, sampleRate;
     double channelDbfs, noiseDbfs;
     bool stereoPilot, squelchOpen;

@@ -69,7 +69,7 @@ class IcomSourceImpl : public Source {
 public:
     explicit IcomSourceImpl(const icom::Profile& p)
         : profile_(p), running_(false), address_(p.address()), rate_(p.network ? p.rate : 48000), dial_(0), mode_(-1), meterDbm_(NAN),
-          changedHz_(0), opened_(false), setAt_(-1e9), lastAudioAt_(0), heard_(false), tuner_(0), tuneAt_(-1e9) {
+          changedHz_(0), opened_(false), setAt_(-1e9), lastAudioAt_(0), heard_(false), tuner_(0), tuneAt_(-1e9), scopeAt_(-1e9), scopeNew_(false), scopeNext_(0) {
         if (rate_ != 8000 && rate_ != 16000 && rate_ != 24000) rate_ = 48000;
         queue_.setMaxBlocks(200);
     }
@@ -89,6 +89,12 @@ public:
         meterDbm_ = NAN;
         address_ = profile_.address();
         heard_ = false;
+        scopeAt_ = -1e9;
+        scopeNext_ = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            scopeNew_ = false;
+        }
         if (profile_.network) {
             lan_.reset(new icom::IcomLan);
             lan_->onCiv = [this](const unsigned char* b, std::size_t n) { civIn(b, n); };
@@ -204,6 +210,13 @@ public:
         return true;
     }
     int tunerState() const { return tuner_; }
+    bool takeScope(ScopeFrame& out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!scopeNew_) return false;
+        scopeNew_ = false;
+        out = scope_;
+        return true;
+    }
     bool takeRadioChange(double& hz, std::string& mode) {
         std::lock_guard<std::mutex> lock(mutex_);
         hz = changedHz_;
@@ -274,9 +287,54 @@ private:
                 else if (tuner_ == 1 && steadyNow() - tuneAt_ > 1.0) tuner_ = 0;
             } else if (f.cmd == icom::CmdNg && tuner_ == 1 && steadyNow() - tuneAt_ < 1.0) {
                 tuner_ = -1;  // (refused: no ATU, or it cannot tune here)
+            } else if (f.cmd == icom::CmdScope && f.data.size() >= 4 && f.data[0] == 0x00) {
+                scopeIn(f.data);
             } else if (f.cmd == icom::CmdReadId && f.data.size() >= 2 && f.data[0] == 0x00) {
                 if (!address_) address_ = f.data[1];
             }
+        }
+    }
+
+    // The band scope's waveform, CI-V 27 00: [main/sub] [piece] [of pieces]
+    // (BCD), the first piece then [00 centre / 01 fixed] [frequency, 5 BCD]
+    // [half span, or the upper edge: 5 BCD] [out of range], and the levels
+    // (0 .. 0xA0) after it and in the pieces that follow.  USB sends a
+    // sweep in 11 pieces (the first only the header), the network in one.
+    void scopeIn(const std::vector<unsigned char>& d) {
+        const int piece = icom::bcdToInt(&d[2], 1), pieces = icom::bcdToInt(&d[3], 1);
+        std::size_t at = 4;
+        if (piece == 1) {
+            if (d.size() < 16) return;
+            double f1 = 0, f2 = 0;
+            if (!icom::bcdToFreq(&d[5], 5, f1) || !icom::bcdToFreq(&d[10], 5, f2)) return;
+            if (d[4] == 0x00) {  // centre: f2 is the half span
+                scopeCenter_ = f1;
+                scopeSpan_ = 2 * f2;
+            } else {  // fixed: the edges
+                scopeCenter_ = (f1 + f2) / 2;
+                scopeSpan_ = f2 - f1;
+            }
+            scopeLevels_.clear();
+            scopeNext_ = 1;
+            at = 16;
+        } else if (piece != scopeNext_ + 1) {
+            scopeNext_ = 0;  // (a piece lost: wait for the next sweep)
+            return;
+        } else {
+            scopeNext_ = piece;
+        }
+        if (scopeNext_ == 0) return;
+        for (std::size_t i = at; i < d.size(); ++i) scopeLevels_.push_back(std::min(160, static_cast<int>(d[i])));
+        if (piece >= pieces && !scopeLevels_.empty() && scopeSpan_ > 0) {
+            // 0 .. 160 is the radio's screen height (about 80 dB): dB down from its top.
+            std::lock_guard<std::mutex> lock(mutex_);
+            scope_.centerHz = scopeCenter_;
+            scope_.spanHz = scopeSpan_;
+            scope_.db.resize(scopeLevels_.size());
+            for (std::size_t i = 0; i < scopeLevels_.size(); ++i) scope_.db[i] = static_cast<float>(scopeLevels_[i] * 0.5 - 100);
+            scopeNew_ = true;
+            scopeNext_ = 0;
+            scopeAt_ = steadyNow();
         }
     }
 
@@ -296,7 +354,7 @@ private:
 
     void work() {
         unsigned char buf[512];
-        double lastMeter = 0, lastPoll = 0, askedAt = -1, lastTunerPoll = 0;
+        double lastMeter = 0, lastPoll = 0, askedAt = -1, lastTunerPoll = 0, scopeAskedAt = -1e9;
         std::size_t scan = 0;  // the next model address tried
         const double startedAt = steadyNow();
         const std::vector<icom::Model>& known = icom::models();
@@ -354,6 +412,22 @@ private:
                 }
             }
             if (!address_) continue;
+            if (heard_ && now - scopeAskedAt >= 3 && now - scopeAt_ > 3) {
+                // The band scope on, its data sent to us, centred on the dial,
+                // +-500 kHz (the widest; radios without a scope answer NG).
+                // Asked again while no sweep comes (a radio still closing an
+                // old session can drop it), at most every 3 s.
+                scopeAskedAt = now;
+                const unsigned char on[] = {0x10, 0x01}, out[] = {0x11, 0x01}, centre[] = {0x14, 0x00, 0x00};
+                send(icom::CmdScope, std::vector<unsigned char>(on, on + 2));
+                send(icom::CmdScope, std::vector<unsigned char>(centre, centre + 3));
+                std::vector<unsigned char> span(1, 0x15);
+                span.push_back(0x00);  // (main)
+                const std::vector<unsigned char> bcd = icom::freqToBcd(500000);
+                span.insert(span.end(), bcd.begin(), bcd.end());
+                send(icom::CmdScope, span);
+                send(icom::CmdScope, std::vector<unsigned char>(out, out + 2));
+            }
             if (now - lastPoll >= 1.0) {  // the dial and mode (the radio may not announce them)
                 lastPoll = now;
                 send(icom::CmdReadFreq);
@@ -403,6 +477,13 @@ private:
     std::atomic<bool> heard_;  // a frame from address_ came in
     std::atomic<int> tuner_;   // tunerState()
     std::atomic<double> tuneAt_;
+    std::atomic<double> scopeAt_;  // the last whole sweep (steadyNow)
+    // The sweep being assembled (civIn's thread), and the last whole one (mutex_).
+    bool scopeNew_;
+    int scopeNext_;  // the last piece taken (0: waiting for a first piece)
+    double scopeCenter_ = 0, scopeSpan_ = 0;
+    std::vector<int> scopeLevels_;
+    ScopeFrame scope_;
 };
 
 }  // namespace

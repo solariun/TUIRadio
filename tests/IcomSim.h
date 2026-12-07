@@ -41,7 +41,7 @@ public:
     IcomSim()
         : user("ham"), password("secret"), name("IC-705"), address(0xA4), atu(true), quiet(false), freqHz(14074000), mode(icom::ModeUsb), meter(120),
           loggedIn(false), loginFailed(false), streamRequests(0), civOpened(false), civClosed(false), tokenReturned(false),
-          disconnects(0), civFramesIn(0), tunes(0), rate(48000), running_(false) {
+          disconnects(0), civFramesIn(0), tunes(0), rate(48000), hasScope(true), scopeHalfSpan(0), scopeOut(false), running_(false) {
         for (int i = 0; i < 3; ++i) {
             fd_[i] = -1;
             seq_[i] = 1;
@@ -66,6 +66,12 @@ public:
     std::atomic<bool> civOpened, civClosed, tokenReturned;
     std::atomic<int> disconnects, civFramesIn, tunes;
     std::atomic<int> rate;
+    // The band scope (27): its half span as set (27 15 00), its data sent
+    // (27 11 01): a sweep every 100 ms, 475 levels, one piece (as the network
+    // sends it), a peak 100 kHz above the dial.
+    bool hasScope;  // (false: 27 answered NG, a radio without a scope)
+    std::atomic<int> scopeHalfSpan;
+    std::atomic<bool> scopeOut;
 
     int controlPort() const { return port_[0]; }
 
@@ -256,6 +262,14 @@ private:
                     m.push_back(now < tuneUntil_ ? 0x02 : 0x01);
                     civOut(icom::civFrame(me, address, icom::CmdTuner, m));
                 }
+            } else if (f.cmd == icom::CmdScope && hasScope && f.data.size() >= 2) {
+                if (f.data[0] == 0x11) scopeOut = f.data[1] == 0x01;
+                if (f.data[0] == 0x15 && f.data.size() >= 7) {
+                    double hz = 0;
+                    icom::bcdToFreq(&f.data[2], 5, hz);
+                    scopeHalfSpan = static_cast<int>(hz);
+                }
+                civOut(icom::civFrame(me, address, icom::CmdOk));
             } else if (f.cmd == icom::CmdReadId) {
                 std::vector<unsigned char> m(1, 0x00);
                 m.push_back(address);
@@ -301,6 +315,18 @@ private:
             }
             // Audio: 20 ms packets of a 1 kHz tone once the audio stream is up.
             const auto now = std::chrono::steady_clock::now();
+            if (scopeOut && civOpened && scopeHalfSpan > 0 && now - lastScope_ >= std::chrono::milliseconds(100)) {
+                lastScope_ = now;
+                const unsigned char head[] = {0x00, 0x00, 0x01, 0x01, 0x00};
+                std::vector<unsigned char> d(head, head + 5);
+                const std::vector<unsigned char> f = icom::freqToBcd(freqHz), sp = icom::freqToBcd(scopeHalfSpan);
+                d.insert(d.end(), f.begin(), f.end());
+                d.insert(d.end(), sp.begin(), sp.end());
+                d.push_back(0x00);
+                const int peak = static_cast<int>(475 * (0.5 + 100000.0 / (2.0 * scopeHalfSpan)));
+                for (int k = 0; k < 475; ++k) d.push_back(static_cast<unsigned char>(k == peak ? 0x90 : 0x10));
+                civOut(icom::civFrame(0xE0, address, icom::CmdScope, d));
+            }
             if (now - lastAudio >= std::chrono::milliseconds(20)) {
                 lastAudio += std::chrono::milliseconds(20);
                 if (now - lastAudio > std::chrono::milliseconds(100)) lastAudio = now;
@@ -326,7 +352,7 @@ private:
     unsigned seq_[3];
     sockaddr_in peer_[3];
     bool peerOk_[3];
-    std::chrono::steady_clock::time_point tuneUntil_;
+    std::chrono::steady_clock::time_point tuneUntil_, lastScope_;
     bool here_[3];
     icom::CivParser parser_;
     std::mutex m_;

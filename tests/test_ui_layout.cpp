@@ -231,12 +231,14 @@ int main() {
         run(ui, screen, 1.5);
 
         // ---- layout, wide
-        check(rowHas(screen, 0, "WFM") && rowHas(screen, 0, "CW"), "header: the mode buttons", screen.row(0));
-        check(rowHas(screen, 2, "MHz") && rowHas(screen, 2, "RDS"), "header: unit and lights", screen.row(2));
-        check(rowHas(screen, 3, "Decoder \xE2\x96\xBE") && rowHas(screen, 3, "Tune \xE2\x96\xBE"), "toolbar under the header", screen.row(3));
-        check(screen.row(3).find("Device \xE2\x96\xBE") != std::string::npos &&
-                  screen.row(3).find("Device \xE2\x96\xBE") < screen.row(3).find("Decoder \xE2\x96\xBE"),
-              "the Device menu comes first in the toolbar", screen.row(3));
+        // (160 x 50: the dial is 5 rows high, the modes, info and lights
+        // centred beside it, the unit on its last row)
+        check(rowHas(screen, 1, "WFM") && rowHas(screen, 1, "CW"), "header: the mode buttons", screen.row(1));
+        check(rowHas(screen, 3, "RDS") && rowHas(screen, 4, "MHz"), "header: lights and unit", screen.row(3) + " / " + screen.row(4));
+        check(rowHas(screen, 5, "Decoder \xE2\x96\xBE") && rowHas(screen, 5, "Tools \xE2\x96\xBE"), "toolbar under the header", screen.row(5));
+        check(screen.row(5).find("Device \xE2\x96\xBE") != std::string::npos &&
+                  screen.row(5).find("Device \xE2\x96\xBE") < screen.row(5).find("Decoder \xE2\x96\xBE"),
+              "the Device menu comes first in the toolbar", screen.row(5));
         screen.key(gfx::terminal::KeyEscape);  // (the first-run welcome message)
         check(store.get("device").empty(), "the demo band is not saved as the receiver to open at start (D42)");
         const bool clicked = screen.clickText("Device \xE2\x96\xBE");
@@ -282,19 +284,19 @@ int main() {
             std::vector<std::string> missing;
             const std::vector<std::unique_ptr<gfx::ui::Action> >& all = ui.app().actions().all();
             // What the toolbar offers: its buttons and its menus' items.
-            std::string offered = screen.row(3) + screen.row(4);
+            std::string offered = screen.row(5) + screen.row(6);
             for (size_t i = 0; i < all.size(); ++i) {
                 const gfx::ui::Action& a = *all[i];
                 if (a.keys.empty()) continue;
                 bool found = offered.find(a.currentLabel()) != std::string::npos;
-                const char* menus[] = {"Device", "Decoder", "Tune", "Radio", "Filters", "Monitor", "View", "Memory"};
-                for (size_t m = 0; m < 8 && !found; ++m) {
+                const char* menus[] = {"Device", "Decoder", "Tune", "Radio", "Filters", "Monitor", "View", "Memory", "Tools"};
+                for (size_t m = 0; m < 9 && !found; ++m) {
                     screen.clickText(std::string(menus[m]) + " \xE2\x96\xBE");
                     found = screen.contains(a.currentLabel());
                     screen.key(gfx::terminal::KeyEscape);
                 }
                 // The mode keys 1-7 are the mode buttons in the header.
-                if (!found && a.id.compare(0, 5, "mode.") == 0) found = screen.row(0).find(a.label) != std::string::npos;
+                if (!found && a.id.compare(0, 5, "mode.") == 0) found = screen.row(1).find(a.label) != std::string::npos;
                 if (!found) missing.push_back(a.id);
             }
             std::string list;
@@ -570,7 +572,7 @@ int main() {
             screen.clickText("\xE2\x96\xBC Source");
             screen.clickText("\xE2\x96\xBC Radio");
             check(screen.clickText("\xE2\x96\xB6 Frequency Manager") && screen.contains("Add here") &&
-                      screen.contains("Bookmark names") && screen.contains("General"),
+                      screen.contains("General"),  // (its "Bookmark names" further down, below a 5-row dial)
                   "Frequency Manager: its section opens with the General list", screen.text());
             const size_t before = store.memoriesIn("General").size();
             check(screen.clickText("[ Add here ]") && screen.contains("Add bookmark"), "Frequency Manager: Add here asks a name");
@@ -750,7 +752,22 @@ int main() {
         screen.clickText("Up 1 MHz");
         check(std::abs(radio.settings().frequency - (f0 + 1e6)) < 1, "Tune > Up 1 MHz retunes by 1 MHz");
         screen.clickText("Radio \xE2\x96\xBE");
-        screen.clickText("Mute");
+        {
+            // (the menu's item: the control bar has a "Mute" of its own, above it with a big dial)
+            int rx = 0, ry = 0;
+            screen.find("Radio \xE2\x96\xBE", rx, ry);
+            for (int y = ry + 1; y < ry + 6; ++y) {
+                const std::string r = screen.row(y);
+                const std::size_t at = r.find("Mute", 0);
+                if (at == std::string::npos) continue;
+                int col = 0;  // (columns, not bytes)
+                for (std::size_t b = 0; b < at; ++b)
+                    if ((static_cast<unsigned char>(r[b]) & 0xC0) != 0x80) ++col;
+                if (col < rx || r.compare(at > 4 ? at - 4 : 0, 4, "[ ] ") == 0) continue;
+                screen.click(col, y);
+                break;
+            }
+        }
         check(radio.settings().muted, "Radio > Mute mutes");
         screen.key(' ');
         check(!radio.settings().muted, "Space unmutes (the same action)");
@@ -782,7 +799,7 @@ int main() {
         screen.resize(100, 40);
         run(ui, screen, 0.2);
         check(screen.contains("Bands"), "side panel at 100 columns");
-        check(rowHas(screen, 4, "Scan") || rowHas(screen, 4, "Label"), "toolbar wraps onto a second row", screen.row(4));
+        check(rowHas(screen, 4, "Scan") || rowHas(screen, 4, "Tools"), "toolbar wraps onto a second row", screen.row(4));
         screen.resize(80, 30);
         run(ui, screen, 0.3);
         check(screen.contains("Freq: \xE2\x97\x80") && screen.contains("Vol: \xE2\x97\x80") && screen.contains("Gain: \xE2\x97\x80"),

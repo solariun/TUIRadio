@@ -142,6 +142,15 @@ public:
     virtual bool hasTuner() const { return false; }
     virtual bool startTuner() { return false; }
     virtual int tunerState() const { return 0; }
+    // The transceiver's own band scope (ICOM: CI-V 27 00, up to +-500 kHz
+    // around the dial), wider than its sound: the newest whole sweep since
+    // the last call, levels in dB (0 = the top of the radio's scale).
+    struct ScopeFrame {
+        ScopeFrame() : centerHz(0), spanHz(0) {}
+        double centerHz, spanHz;
+        std::vector<float> db;
+    };
+    virtual bool takeScope(ScopeFrame&) { return false; }
 
     SampleQueue& queue() { return queue_; }
 

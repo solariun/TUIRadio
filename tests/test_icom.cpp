@@ -435,15 +435,27 @@ void testQuietRadio() {
     check(waitFor([&]() { return src->tunerState() == 0; }, 4000), "ATU: done once the radio says so");
     sim.atu = false;
     check(src->startTuner() && waitFor([&]() { return src->tunerState() == -1; }, 2000), "ATU: a radio without one refuses (NG)");
+    // The band scope: turned on, +-500 kHz around the dial; a sweep's peak
+    // 100 kHz above it.
+    check(waitFor([&]() { return sim.scopeOut && sim.scopeHalfSpan == 500000; }, 2000), "scope: on, data out, +-500 kHz");
+    app::Source::ScopeFrame sf;
+    check(waitFor([&]() { return src->takeScope(sf); }, 2000) && sf.db.size() == 475 && sf.spanHz == 1e6 && sf.centerHz == sim.freqHz,
+          "scope: a whole sweep, 475 levels, 1 MHz around the dial");
+    if (sf.db.size() == 475) {
+        const std::size_t top = static_cast<std::size_t>(std::max_element(sf.db.begin(), sf.db.end()) - sf.db.begin());
+        const double hz = sf.centerHz - sf.spanHz / 2 + (top + 0.5) * sf.spanHz / 475;
+        check(std::fabs(hz - (sim.freqHz + 100000)) < 3000 && sf.db[top] - sf.db[0] > 30, "scope: the peak where the radio drew it");
+    }
     src->stop();
     sim.stop();
 }
 
 // The whole receiver on the simulated radio: TUIRadio's dial follows the
-// radio's, the 1 kHz tone shows 1 kHz above it (and not below), tuning and
-// the mode go to the radio.
+// radio's, the 1 kHz tone shows 1 kHz above it (and not below) when the
+// radio has no band scope, tuning and the mode go to the radio.
 void testRadio() {
     IcomSim sim;
+    sim.hasScope = false;
     if (!sim.start()) {
         check(false, "radio: simulator");
         return;
@@ -486,7 +498,7 @@ void testRadio() {
                         std::to_string(static_cast<int>((static_cast<double>(best) - sn.spectrum.size() / 2.0) * binHz)) + " Hz, " +
                         std::to_string(sn.spectrum.size()) + " bins)");
     }
-    check(sn.centerHz == 14074000, "radio: the spectrum's centre is the dial");
+    check(sn.centerHz == 14074000 && sn.spectrumSpanHz == 0, "radio: the spectrum's centre is the dial (the sound's: no scope)");
     radio.tune(7074000);
     radio.setMode(dsp::Mode::LSB);
     check(waitFor([&]() { return sim.freqHz == 7074000 && sim.mode == icom::ModeLsb; }, 2000), "radio: tuning and LSB sent to the radio");
@@ -494,6 +506,37 @@ void testRadio() {
     sim.turnDial(7076000);
     check(waitFor([&]() { return radio.settings().frequency == 7076000; }, 3000), "radio: the radio's dial turned, TUIRadio follows");
     check(radio.sourceName().find("ICOM IC-705 (network 127.0.0.1)") == 0, "radio: name " + radio.sourceName());
+    radio.stop();
+    sim.stop();
+}
+
+// A radio with a band scope: the spectrum is its scope, 1 MHz around the
+// dial, not the sound's few kHz.
+void testRadioScope() {
+    IcomSim sim;
+    if (!sim.start()) {
+        check(false, "radio scope: simulator");
+        return;
+    }
+    icom::Profile p;
+    p.name = "sim";
+    p.host = "127.0.0.1";
+    p.port = sim.controlPort();
+    p.user = "ham";
+    p.password = "secret";
+    app::Radio radio(app::makeIcomSource(p), audio::AudioOutput::createNull());
+    app::RadioSettings rs;
+    std::string err;
+    if (!radio.start(rs, err, false)) {
+        check(false, "radio scope: started: " + err);
+        return;
+    }
+    app::Snapshot sn;
+    check(waitFor([&]() {
+              radio.snapshot(sn);
+              return sn.spectrumSpanHz == 1e6 && sn.spectrumCenterHz == 14074000 && sn.spectrum.size() == 475;
+          }, 4000),
+          "radio scope: the spectrum is the radio's scope, 1 MHz around the dial, 475 points");
     radio.stop();
     sim.stop();
 }
@@ -509,6 +552,7 @@ int main() {
     testSource();
     testQuietRadio();
     testRadio();
+    testRadioScope();
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -108,6 +108,8 @@ const int Radio::kRetrySeconds;
 
 Snapshot::Snapshot()
     : spectrumSerial(0),
+      spectrumCenterHz(0),
+      spectrumSpanHz(0),
       centerHz(0),
       sampleRate(0),
       channelDbfs(-120),
@@ -1632,6 +1634,9 @@ void Radio::loopOnce() {
     const bool transceiver = source_->audioSource();
     dsp::Hilbert hilbert;
     std::vector<float> pcm;
+    // its band scope, when it sends one: shown instead of the sound's spectrum
+    Source::ScopeFrame scope;
+    double scopeAt = -1e9;
 
     while (running_) {
         double arrived = 0;
@@ -1848,7 +1853,16 @@ void Radio::loopOnce() {
         double now = std::chrono::duration<double>(end - t0).count();
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (frame) {
+        if (transceiver && source_->takeScope(scope) && !scope.db.empty() && scope.spanHz > 0) {
+            scopeAt = now;
+            snap_.spectrum.swap(scope.db);
+            snap_.spectrumCenterHz = scope.centerHz;
+            snap_.spectrumSpanHz = scope.spanHz;
+            ++snap_.spectrumSerial;
+        } else if (transceiver && now - scopeAt > 2) {
+            snap_.spectrumSpanHz = 0;  // (no scope, or it stopped: the sound's spectrum)
+        }
+        if (frame && snap_.spectrumSpanHz <= 0) {
             snap_.spectrum = spectrum_.powerDb();
             if (hideCentre_ && !transceiver && !snap_.spectrum.empty())  // (a transceiver's sound has no DC spike)
                 flattenCentre(snap_.spectrum, rate / static_cast<double>(snap_.spectrum.size()));

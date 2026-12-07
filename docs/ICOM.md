@@ -3,7 +3,8 @@
 TUIRadio can use an ICOM transceiver as its receiver, over the radio's **network remote**
 (LAN or Wi-Fi) or its **USB cable**. The radio does the demodulating. TUIRadio:
 
-* takes the radio's sound and shows it as a spectrum and waterfall above the dial;
+* shows the radio's own **band scope** (±500 kHz around the dial) as the spectrum and
+  waterfall; a radio without a scope shows its sound's spectrum instead;
 * plays the sound and feeds it to every audio decoder (FT8, FT4, WSPR, CW, RTTY, PSK, ...);
 * tunes the radio and sets its mode by CI-V;
 * follows the radio when its own dial or mode is turned;
@@ -57,6 +58,28 @@ The profiles are kept in `icom.ini` in TUIRadio's settings directory. The file h
 because it holds passwords. The radio protocol itself carries the user name and password in
 ICOM's fixed character substitution, which anyone on the network path can reverse. Use the
 network remote only on a network you trust (or over a VPN).
+
+## The band scope
+
+A radio with a band scope (the IC-7300, IC-7300MK2, IC-705, IC-7610, IC-9700 …) sends its
+scope over CI-V. Once the radio answers, TUIRadio turns it on and asks for it:
+
+* `27 10 01`: the scope on;
+* `27 14 00 00`: centred on the dial;
+* `27 15 00` + `500000` (BCD): ±500 kHz, the widest;
+* `27 11 01`: send its data to us.
+
+Every sweep then comes as `27 00`. On USB a sweep comes in 11 pieces; over the network it comes
+in one. The first piece holds the mode, the centre frequency (or lower edge), the half span
+(or upper edge) and the out-of-range flag. The levels (0–160, the radio's screen height)
+follow. The IC-7300 sends 475 points, about 2.1 kHz each at ±500 kHz.
+The spectrum and waterfall show these levels as dB: 160 is -20, 0 is -100. They are the
+radio's drawing (its scope's REF level and averaging apply), not a measurement.
+
+TUIRadio's zoom works inside the 1 MHz. Click to tune as usual. When no sweep has come for
+2 s (a radio without a scope answers `27` with NG), the spectrum goes back to the sound's
+own (below), which is only as wide as the radio's filter. That narrow bump in the same
+place on every band is the filter's shape, not a signal.
 
 ## How the sound becomes a spectrum
 
@@ -118,6 +141,8 @@ Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller addr
 | `15 02` | S-meter, 0000-0255: S0 = 0, S9 = 120 (-73 dBm), S9+60 = 241 |
 | `19 00` | read the radio's address (AUTO on USB: asked of `00`, then of each known model's address) |
 | `1C 01 02` / `1C 01` | start the antenna tuner / read it (`02` tuning, `01` on, `00` off) |
+| `27 10 01`, `27 11 01`, `27 14 00 00`, `27 15 00 …` | the band scope on, its data to us, centred, ±500 kHz |
+| `27 00` | a scope sweep (or one piece of it) |
 | `FB` / `FA` | OK / NG |
 
 A radio with *CI-V Transceive* off (an IC-7300MK2 as it comes) sends nothing until asked; the

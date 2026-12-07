@@ -2308,10 +2308,19 @@ void Ui::Impl::buildLayout() {
                         .add(spacer(), fixed(1))
                         .add(freqText, fit())
                         .add(spacer(), fixed(1))
-                        .add(column().add(spacer(), fixed(2)).add(unitLabel, fixed(1)), fixed(5))
+                        .add(column().add(spacer(), flex()).add(unitLabel, fixed(1)), fixed(5))
                         // The modes, info and lights come first; the S-meter takes what is left (up to 45).
-                        .add(column().add(modes, fixed(1)).add(infoLabel, fixed(1)).add(leds, fixed(1)), flex().atLeast(54))
-                        .add(column().add(meter, fixed(2)).add(row().add(spacer(), fixed(2)).add(levelHistory, flex()).add(clockLabel, fixed(13)), fixed(1)),
+                        // (Beside a tall dial they sit a row down, centred.)
+                        .add(column()
+                                 .add(Layout().showIf([this]() { return freqText.digitHeight > 3; }), fixed(1))
+                                 .add(modes, fixed(1))
+                                 .add(infoLabel, fixed(1))
+                                 .add(leds, fixed(1)),
+                             flex().atLeast(54))
+                        .add(column()
+                                 .add(Layout().showIf([this]() { return freqText.digitHeight > 3; }), fixed(1))
+                                 .add(meter, fixed(2))
+                                 .add(row().add(spacer(), fixed(2)).add(levelHistory, flex()).add(clockLabel, fixed(13)), fixed(1)),
                              flex().atMost(45))
                         .add(spacer(), fixed(1));
     // The control bar: one row when it fits, two below 120 columns.
@@ -2327,7 +2336,7 @@ void Ui::Impl::buildLayout() {
                             .when(120, row().gap(3).add(bar1, fit()).add(bar2, fit()).padding(0, 0, 0, 1))
                             .otherwise(column().add(Layout(bar1).padding(0, 0, 0, 1), fixed(1)).add(Layout(bar2).padding(0, 0, 0, 1), fixed(1)));
     Layout top = overlay().add(headerBack).add(column()
-                                                   .add(header, fixed(3))
+                                                   .add(header, fit().atLeast(3))  // the dial's height
                                                    .add(Layout(toolbar).padding(0, 0, 0, 1), fit())
                                                    .add(controlBar, fit()));
     // The audio panel: 6 rows when the spectrum and waterfall keep 12.
@@ -2337,7 +2346,7 @@ void Ui::Impl::buildLayout() {
                        .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44))
                        .showIf([this]() {
                            const Rect sc = app.screen();
-                           const int mainH = sc.height - 5 - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the control bar)
+                           const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the control bar)
                            const int decH = decoderShown ? std::max(5, mainH / 3) : 0;
                            return showAudio && mainH - decH >= 18;
                        });
@@ -2917,20 +2926,12 @@ void Ui::Impl::registerActions() {
         .menu("View", {"view.peak", "view.avg", "view.dc", "view.alerts", "view.audio", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
                        "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help"})
         .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
-        .action("label")
-        .action("log")
+        // Everything used now and then in one menu; the buttons are the
+        // everyday ones.
+        .menu("Tools", {"view.settings", "setup", "view.theme", "-", "label", "log", "calibrate", "clock.set", "survey", "-", "replay", "iq.save",
+                        "picture.save", "snapshot"})
         .action("scan.band", "Scan")
-        .action("calibrate")
         .action("radio.record", "Record")
-        .action("picture.save")
-        .action("clock.set")
-        .action("replay")
-        .action("iq.save")
-        .action("snapshot")
-        .action("view.settings")
-        .action("setup")
-        .action("survey")
-        .action("view.theme", "Theme")
         .action("app.help", "Help")
         .action("app.quit");
     // The frequency display: a click types a new one, the wheel tunes.
@@ -5037,7 +5038,10 @@ void Ui::Impl::update() {
     {
         const int width = app.screen().width;
         const std::size_t dot = ft.find('.');
-        freqText.digitWidth = width >= 160 ? 4 : 3;
+        // Big digits (5 rows) when the window has the room, else 3 rows.
+        const bool big = width >= 130 && app.screen().height >= 40;
+        freqText.digitHeight = big ? 5 : 3;
+        freqText.digitWidth = big ? (width >= 170 ? 6 : 5) : 3;
         freqText.text = (width >= 130 && dot != std::string::npos && dot < 4 ? std::string(4 - dot, ' ') : std::string()) + ft;
     }
     const Band* band = bandAt(s.frequency);
@@ -5111,11 +5115,12 @@ void Ui::Impl::update() {
     // Spectrum window.
     if (!snap.spectrum.empty() && snap.sampleRate > 0) {
         int n = static_cast<int>(snap.spectrum.size());
-        double span = snap.sampleRate;
+        const bool bandScope = snap.spectrumSpanHz > 0;  // (a transceiver's own scope)
+        double span = bandScope ? snap.spectrumSpanHz : snap.sampleRate;
         double z = std::pow(2.0, std::floor(zoom.value + 0.5));
         double win = span / z;
-        double lowEdge = snap.centerHz - span / 2;
-        double c = snap.centerHz;
+        double lowEdge = (bandScope ? snap.spectrumCenterHz : snap.centerHz) - span / 2;
+        double c = lowEdge + span / 2;
         if (z > 1) {
             double q = win / 4;
             c = std::floor(s.frequency / q + 0.5) * q;
@@ -5131,7 +5136,7 @@ void Ui::Impl::update() {
             lastSerial = snap.spectrumSerial;
             std::vector<float> view(snap.spectrum.begin() + i0, snap.spectrum.begin() + i1);
             int dc = n / 2 - i0;  // hide the DC spike
-            if (dc >= 1 && dc + 1 < static_cast<int>(view.size()))
+            if (!bandScope && dc >= 1 && dc + 1 < static_cast<int>(view.size()))
                 view[static_cast<size_t>(dc)] = 0.5f * (view[static_cast<size_t>(dc - 1)] + view[static_cast<size_t>(dc + 1)]);
             spectrum.series[0].y.assign(view.begin(), view.end());
             if (peakHold || averaging || alerts) {
@@ -5198,6 +5203,9 @@ void Ui::Impl::update() {
         spectrum.spansAtBottom = setPlanPos == 1;
         if (setPlanOn && setPlan >= 0 && setPlan < static_cast<int>(plans.size())) {
             const BandPlan& bp = plans[static_cast<size_t>(setPlan)];
+            // The strip's own background, the theme's dim panel tone (not the
+            // plot's black) where the plan has no band, even with none in view.
+            spectrum.spans.push_back(Plot::Span(winLow, winHigh, lerp(t.panel, t.dim, 0.25), std::string()));
             for (size_t i = 0; i < bp.bands.size(); ++i) {
                 const PlanBand& b = bp.bands[i];
                 if (b.end < winLow || b.start > winHigh) continue;
