@@ -76,7 +76,11 @@ follow. The IC-7300 sends 475 points, about 2.1 kHz each at ±500 kHz.
 The spectrum and waterfall show these levels as dB: 160 is -20, 0 is -100. They are the
 radio's drawing (its scope's REF level and averaging apply), not a measurement.
 
-TUIRadio's zoom works inside the 1 MHz. Click to tune as usual. When no sweep has come for
+**Settings > Source > Scope span** sets its width: 5, 10, 20, 50, 100 or 200 kHz, 500 kHz or
+1 MHz (the radio's ±2.5 … ±500 kHz, sent as `27 15 00`). For an ICOM radio this row replaces
+*Sample rate*, since the sound's rate is fixed. The choice is kept for the next start. Narrow
+spans show more detail: 475 points over 100 kHz is about 210 Hz each. TUIRadio's zoom works
+inside the span. Click to tune as usual. When no sweep has come for
 2 s (a radio without a scope answers `27` with NG), the spectrum goes back to the sound's
 own (below), which is only as wide as the radio's filter. That narrow bump in the same
 place on every band is the filter's shape, not a signal.

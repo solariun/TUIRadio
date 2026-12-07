@@ -356,6 +356,8 @@ struct Ui::Impl {
     bool lastInputMouse = false;    // the last event was the mouse (App::eventFilter)
     std::vector<DeviceChoice> settingsDevices;
     std::vector<double> rateChoices;
+    std::vector<double> spanChoices;  // a transceiver's scope widths (ICOM), in place of the rates
+    int setSpan = 0;
     // Settings > ICOM radios: the profiles (icom.ini, 0600) and the one in
     // the fields.  The choices' lists are those of the last build.
     icom::Profiles icomProfiles;
@@ -3073,8 +3075,16 @@ void Ui::Impl::buildSettings() {
     const bool stages = radio.hasGainStages(), rtl = id.compare(0, 4, "rtl:") == 0;
     settings.section("Source", true)
         .choice("Device", devices, &setDevice)
-        .button("Refresh devices", [this]() { buildSettings(); })
-        .choice("Sample rate", rates, &setRate);
+        .button("Refresh devices", [this]() { buildSettings(); });
+    // A transceiver's sound rate is fixed; its scope's width is what can change.
+    spanChoices = radio.scopeSpans();
+    if (spanChoices.empty()) {
+        settings.choice("Sample rate", rates, &setRate);
+    } else {
+        std::vector<std::string> spans;
+        for (size_t i = 0; i < spanChoices.size(); ++i) spans.push_back(formatShort(spanChoices[i]));
+        settings.choice("Scope span", spans, &setSpan);
+    }
     if (stages) {
         const GainStageLimits lim = radio.gainStageLimits();
         settings.choice("Baseband filter", filterNames, &setBaseband)
@@ -3294,6 +3304,8 @@ void Ui::Impl::syncSettings() {
         if (settingsDevices[i].id == id) setDevice = static_cast<int>(i);
     for (size_t i = 0; i < rateChoices.size(); ++i)
         if (std::fabs(rateChoices[i] - snap.sampleRate) < 1) setRate = static_cast<int>(i);
+    for (size_t i = 0; i < spanChoices.size(); ++i)
+        if (std::fabs(spanChoices[i] - radio.scopeSpan()) < 1) setSpan = static_cast<int>(i);
     setDirect = s.directSampling;
     setPpm = static_cast<int>(std::floor(s.ppm + 0.5));
     setOffsetTuning = s.offsetTuning;
@@ -3455,6 +3467,16 @@ void Ui::Impl::applySetting(const std::string& label) {
             const DeviceChoice c = settingsDevices[static_cast<size_t>(setDevice)];
             if (c.id != radio.sourceId()) {
                 useSource(makeSource(c, snap.sampleRate > 0 ? snap.sampleRate : 2048000, radio.settings().frequency), c.label);
+            }
+        }
+    } else if (label == "Scope span") {
+        if (setSpan >= 0 && setSpan < static_cast<int>(spanChoices.size())) {
+            const double hz = spanChoices[static_cast<size_t>(setSpan)];
+            if (radio.setScopeSpan(hz)) {
+                store.setNumber("scope_span", hz);  // (the next radio starts with it too)
+                say("scope span " + formatShort(hz));
+            } else {
+                say("the radio refused that scope span");
             }
         }
     } else if (label == "Sample rate") {
@@ -4957,6 +4979,8 @@ void Ui::Impl::update() {
     // Another receiver (the Device menu, a reconnection) or decoder: its own rows.
     if (radio.sourceId() != settingsSourceId && rememberDevice(radio.sourceId()))
         store.set(kDeviceKey, radio.sourceId());  // the receiver to open at the next start (D42)
+    if (radio.sourceId() != settingsSourceId && !radio.scopeSpans().empty())
+        radio.setScopeSpan(store.getNumber("scope_span", 1e6));  // a transceiver: the scope width chosen last
     // A rate the list lacks (a decoder set it, e.g. DVB-T2's 9.142857 MS/s on
     // a network receiver): rebuilt, so the Sample rate row shows it.
     bool rateListed = !(snap.sampleRate > 0);

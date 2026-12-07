@@ -210,6 +210,22 @@ public:
         return true;
     }
     int tunerState() const { return tuner_; }
+    // The IC-7300's (and most ICOM scopes') centre-mode widths: +-2.5 kHz .. +-500 kHz.
+    std::vector<double> scopeSpans() const {
+        const double k[] = {5e3, 10e3, 20e3, 50e3, 100e3, 200e3, 500e3, 1e6};
+        return std::vector<double>(k, k + sizeof k / sizeof k[0]);
+    }
+    double scopeSpan() const { return wantSpan_; }
+    bool setScopeSpan(double hz) {
+        const std::vector<double> ok = scopeSpans();
+        bool listed = false;
+        for (std::size_t i = 0; i < ok.size(); ++i) listed = listed || std::fabs(ok[i] - hz) < 1;
+        if (!listed) return false;
+        if (std::fabs(hz - wantSpan_) < 1) return true;
+        wantSpan_ = hz;
+        if (running_ && heard_) sendSpan();
+        return true;
+    }
     bool takeScope(ScopeFrame& out) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!scopeNew_) return false;
@@ -293,6 +309,15 @@ private:
                 if (!address_) address_ = f.data[1];
             }
         }
+    }
+
+    // The scope's width: 27 15 00 and the half span (5 BCD bytes).
+    void sendSpan() {
+        std::vector<unsigned char> span(1, 0x15);
+        span.push_back(0x00);  // (main)
+        const std::vector<unsigned char> bcd = icom::freqToBcd(wantSpan_ / 2);
+        span.insert(span.end(), bcd.begin(), bcd.end());
+        send(icom::CmdScope, span);
     }
 
     // The band scope's waveform, CI-V 27 00: [main/sub] [piece] [of pieces]
@@ -414,18 +439,15 @@ private:
             if (!address_) continue;
             if (heard_ && now - scopeAskedAt >= 3 && now - scopeAt_ > 3) {
                 // The band scope on, its data sent to us, centred on the dial,
-                // +-500 kHz (the widest; radios without a scope answer NG).
+                // the width chosen (+-500 kHz at first, the widest; radios
+                // without a scope answer NG).
                 // Asked again while no sweep comes (a radio still closing an
                 // old session can drop it), at most every 3 s.
                 scopeAskedAt = now;
                 const unsigned char on[] = {0x10, 0x01}, out[] = {0x11, 0x01}, centre[] = {0x14, 0x00, 0x00};
                 send(icom::CmdScope, std::vector<unsigned char>(on, on + 2));
                 send(icom::CmdScope, std::vector<unsigned char>(centre, centre + 3));
-                std::vector<unsigned char> span(1, 0x15);
-                span.push_back(0x00);  // (main)
-                const std::vector<unsigned char> bcd = icom::freqToBcd(500000);
-                span.insert(span.end(), bcd.begin(), bcd.end());
-                send(icom::CmdScope, span);
+                sendSpan();
                 send(icom::CmdScope, std::vector<unsigned char>(out, out + 2));
             }
             if (now - lastPoll >= 1.0) {  // the dial and mode (the radio may not announce them)
@@ -478,6 +500,7 @@ private:
     std::atomic<int> tuner_;   // tunerState()
     std::atomic<double> tuneAt_;
     std::atomic<double> scopeAt_;  // the last whole sweep (steadyNow)
+    std::atomic<double> wantSpan_{1e6};  // the scope's width asked for (Hz, whole span)
     // The sweep being assembled (civIn's thread), and the last whole one (mutex_).
     bool scopeNew_;
     int scopeNext_;  // the last piece taken (0: waiting for a first piece)

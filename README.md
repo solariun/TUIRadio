@@ -433,7 +433,7 @@ kept only on this computer, in `icom.ini` (readable by you alone, not in `--back
 
 The radio demodulates and TUIRadio:
 
-* shows the radio's own band scope (±500 kHz around the dial) as the spectrum and waterfall (a radio without a scope: its sound's spectrum);
+* shows the radio's own band scope (up to ±500 kHz around the dial; *Settings > Source > Scope span*) as the spectrum and waterfall (a radio without a scope: its sound's spectrum);
 * plays it;
 * feeds it to the decoders (FT8 straight from the rig);
 * tunes the radio and sets its mode;

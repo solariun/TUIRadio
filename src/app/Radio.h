@@ -337,6 +337,10 @@ public:
     bool hasTuner() const;
     bool startTuner();
     int tunerState() const;
+    // The transceiver's band scope width (Source::scopeSpans / scopeSpan / setScopeSpan).
+    std::vector<double> scopeSpans() const;
+    double scopeSpan() const;
+    bool setScopeSpan(double hz);
     // The centre spike in the spectrum and waterfall (on by default): the
     // receiver's DC offset and the noise around it, strongest on zero-IF
     // tuners (E4000, HackRF), flattened to the floor around it in the

@@ -446,6 +446,12 @@ void testQuietRadio() {
         const double hz = sf.centerHz - sf.spanHz / 2 + (top + 0.5) * sf.spanHz / 475;
         check(std::fabs(hz - (sim.freqHz + 100000)) < 3000 && sf.db[top] - sf.db[0] > 30, "scope: the peak where the radio drew it");
     }
+    // Another width: 100 kHz (+-50 kHz) sent at once, the sweeps follow; one
+    // the radio does not have is refused.
+    check(src->scopeSpans().size() == 8 && src->scopeSpan() == 1e6, "scope span: 8 widths, 1 MHz at first");
+    check(src->setScopeSpan(100e3) && waitFor([&]() { return sim.scopeHalfSpan == 50000; }, 2000), "scope span: 100 kHz sent (27 15 00, +-50 kHz)");
+    check(waitFor([&]() { return src->takeScope(sf) && sf.spanHz == 100e3; }, 2000), "scope span: the sweeps are 100 kHz wide");
+    check(!src->setScopeSpan(123e3) && src->scopeSpan() == 100e3, "scope span: a width the radio lacks refused");
     src->stop();
     sim.stop();
 }

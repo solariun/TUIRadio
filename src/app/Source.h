@@ -151,6 +151,11 @@ public:
         std::vector<float> db;
     };
     virtual bool takeScope(ScopeFrame&) { return false; }
+    // Its widths (Hz, the whole span; empty: no scope to set) and the one
+    // asked for (setScopeSpan: one of them).
+    virtual std::vector<double> scopeSpans() const { return std::vector<double>(); }
+    virtual double scopeSpan() const { return 0; }
+    virtual bool setScopeSpan(double) { return false; }
 
     SampleQueue& queue() { return queue_; }
 
