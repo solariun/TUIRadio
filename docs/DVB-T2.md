@@ -264,6 +264,16 @@ the receiver fell further behind and never came back. Now:
   and switch its own amp off. A higher sample rate does not help: everything is resampled
   to 64/7 MS/s, so 20 MS/s only costs more work.
 
+### What it costs (2026-12-07)
+
+On an M2, a 32K 256QAM 3/5 multiplex: the receiver about 1.2 cores of signal-time on a
+good signal (LDPC and BCH about half of it, then the FFT, resampler and demapper), the HD
+picture about a quarter of a core more. Near the cliff the cost climbs fast: every block
+runs many more LDPC iterations, so a weak signal costs several times a strong one. The
+FEC tries BCH as soon as few checks fail and stops a block that has stalled, which saves
+about a fifth there; **set the gain so the MER is well clear of the cliff** (here gain 40
+instead of 30 took the receiver from 30 LDPC iterations a block to 2).
+
 ## Tests
 
 `./bin/test_dtv hevc` (the picture decoder):

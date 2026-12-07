@@ -207,6 +207,26 @@ void deblockPicture(PicContext& pic) {
 
 // ---------------------------------------------------------------------- SAO --
 
+// One sample of edge offset with every check (CTB edges, the picture's,
+// neighbours not to be read, samples not to be filtered).
+inline void saoEdgeOne(const PicContext& pic, const Pel* src, Pel* plane, int stride, int x, int y, int x0, int y0, int ctbS,
+                       int pw, int ph, int hx0, int hx1, int vy0, int vy1, std::ptrdiff_t o0, std::ptrdiff_t o1,
+                       const bool (&ok)[3][3], bool anyNoFilter, int sub, int maxV, const int* off) {
+    const int ax = x + hx0, ay = y + vy0, bx = x + hx1, by2 = y + vy1;
+    if (ax < 0 || ay < 0 || bx < 0 || by2 < 0 || ax >= pw || bx >= pw || ay >= ph || by2 >= ph) return;
+    const int dax = ax < x0 ? -1 : ax >= x0 + ctbS ? 1 : 0, day = ay < y0 ? -1 : ay >= y0 + ctbS ? 1 : 0;
+    const int dbx = bx < x0 ? -1 : bx >= x0 + ctbS ? 1 : 0, dby = by2 < y0 ? -1 : by2 >= y0 + ctbS ? 1 : 0;
+    if (!ok[day + 1][dax + 1] || !ok[dby + 1][dbx + 1]) return;
+    if (anyNoFilter && (pic.at(x << sub, y << sub).flags & BlkNoFilter)) return;
+    const Pel* s = src + static_cast<std::ptrdiff_t>(y) * stride + x;
+    const int v = *s;
+    const int a = s[o0], b = s[o1];
+    int e = 2 + (v > a) - (v < a) + (v > b) - (v < b);
+    if (e == 2) return;  // (edgeIdx 0)
+    if (e < 2) e += 1;   // 0 -> 1, 1 -> 2
+    plane[static_cast<std::ptrdiff_t>(y) * stride + x] = static_cast<Pel>(clip3(0, maxV, v + off[e]));
+}
+
 void saoPicture(PicContext& pic) {
     const Sps& sps = *pic.sps;
     const Pps& pps = *pic.pps;
@@ -292,8 +312,31 @@ void saoPicture(PicContext& pic) {
                     }
                 const int hx0 = kHPos[cls][0], hx1 = kHPos[cls][1], vy0 = kVPos[cls][0], vy1 = kVPos[cls][1];
                 const std::ptrdiff_t o0 = static_cast<std::ptrdiff_t>(vy0) * stride + hx0, o1 = static_cast<std::ptrdiff_t>(vy1) * stride + hx1;
+                // edgeIdx 0..4 (2 + the two signs) -> its offset (8.7.3.2:
+                // 0, 1, 2 become 1, 2, 0)
+                const int oe0 = off[1], oe1 = off[2], oe3 = off[3], oe4 = off[4];
                 for (int y = y0; y < y1; ++y) {
                     const bool edgeY = y == y0 || y == y1 - 1;
+                    if (!edgeY && !anyNoFilter && x1 - x0 > 2) {
+                        // Inside the CTB both neighbours are too: no checks,
+                        // no branches (so the compiler vectorizes the row).
+                        const Pel* s = src + static_cast<std::ptrdiff_t>(y) * stride;
+                        Pel* d = plane + static_cast<std::ptrdiff_t>(y) * stride;
+                        for (int x = x0 + 1; x < x1 - 1; ++x) {
+                            const int v = s[x], a = s[x + o0], b = s[x + o1];
+                            const int e = (v > a) - (v < a) + (v > b) - (v < b);  // -2..2
+                            const int o = e == -2 ? oe0 : e == -1 ? oe1 : e == 1 ? oe3 : e == 2 ? oe4 : 0;
+                            const int r = v + o;
+                            d[x] = static_cast<Pel>(r < 0 ? 0 : r > maxV ? maxV : r);
+                        }
+                        // the row's two ends: the general path below
+                        for (int k = 0; k < 2; ++k) {
+                            const int x = k ? x1 - 1 : x0;
+                            saoEdgeOne(pic, src, plane, stride, x, y, x0, y0, ctbS, pw, ph, hx0, hx1, vy0, vy1, o0, o1, ok,
+                                       anyNoFilter, sub, maxV, off);
+                        }
+                        continue;
+                    }
                     for (int x = x0; x < x1; ++x) {
                         if ((edgeY || x == x0 || x == x1 - 1)) {
                             // a neighbour may lie in another CTB (or outside the picture)

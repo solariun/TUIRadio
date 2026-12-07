@@ -202,10 +202,12 @@ void decodeBlock(FrameJob& j, int b, BlockScratch& s) {
     s.hard.resize(s.cl.size());
     const int off = b * cellsPer;
     const int r = j.rOf[static_cast<std::size_t>(b)];
-    const int shift = r < static_cast<int>(t.shifts.size()) ? t.shifts[static_cast<std::size_t>(r)] : cellShift(t.size, t.mod, r);
+    const int shift = (r < static_cast<int>(t.shifts.size()) ? t.shifts[static_cast<std::size_t>(r)] : cellShift(t.size, t.mod, r)) % cellsPer;
     const float inv = static_cast<float>(1 / j.mean);
     for (int w = 0; w < cellsPer; ++w) {
-        const int i = off + (t.l0[w] + shift) % cellsPer;
+        int c = t.l0[w] + shift;  // (l0 < cellsPer: no division)
+        if (c >= cellsPer) c -= cellsPer;
+        const int i = off + c;
         s.m[w] = j.ti[i];
         s.mw[w] = j.tw[i] * inv;
     }

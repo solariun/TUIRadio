@@ -5,6 +5,7 @@
 #include "Dvbt2Fec.h"
 #include "Dvbt2Tables.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -179,6 +180,84 @@ void Bch::encode(const std::uint8_t* bits, std::uint8_t* out) const {
     }
 }
 
+// Roots of a polynomial over GF(2^m) known to split into distinct linear
+// factors (Berlekamp's trace algorithm): gcd(f, Tr(b x) mod f) for b = 1, a,
+// a^2 ... splits f (the trace tells the roots apart for some b), then each
+// part again.  For the BCH error locator: about a hundred times fewer field
+// products than trying every position (the Chien search).
+struct GfRoots {
+    const int* ex;  // exp, 2 (2^m - 1) entries
+    const int* lg;  // log
+    int m, q1;
+    int mul(int a, int b) const { return a && b ? ex[lg[a] + lg[b]] : 0; }
+    int inv(int a) const { return ex[(q1 - lg[a]) % q1]; }
+    static int deg(const int* a, int n) {
+        while (n > 0 && a[n] == 0) --n;
+        return n;
+    }
+    // a mod b (degrees da, db; b[db] != 0); returns the remainder's degree
+    // (-1 for zero), a overwritten.
+    int mod(int* a, int da, const int* b, int db) const {
+        const int il = inv(b[db]);
+        for (int d = da; d >= db; --d) {
+            const int c = mul(a[d], il);
+            if (!c) continue;
+            for (int i = 0; i <= db; ++i) a[d - db + i] ^= mul(c, b[i]);
+        }
+        int r = db - 1;
+        while (r >= 0 && a[r] == 0) --r;
+        return r;
+    }
+    // all roots of f (degree df >= 1, split, distinct) appended to out
+    bool roots(const int* f, int df, int* out, int& n) const {
+        if (df == 1) {
+            out[n++] = mul(f[0], inv(f[1]));
+            return true;
+        }
+        for (int j = 0; j < m; ++j) {
+            // T = Tr(b x) mod f, b = a^j
+            int y[26] = {0}, t[26] = {0}, sq[52];
+            y[1] = ex[j];
+            int dy = 1;  // (df >= 2: b x is already reduced)
+            for (int i = 0; i <= dy; ++i) t[i] = y[i];
+            for (int k = 1; k < m; ++k) {
+                for (int i = 0; i <= 2 * df; ++i) sq[i] = 0;
+                for (int i = 0; i <= dy; ++i) sq[2 * i] = mul(y[i], y[i]);
+                const int dr = dy < 0 ? -1 : mod(sq, 2 * dy, f, df);
+                for (int i = 0; i < df; ++i) y[i] = i <= dr ? sq[i] : 0;
+                dy = dr;
+                for (int i = 0; i <= dy; ++i) t[i] ^= y[i];
+            }
+            // g = gcd(f, T)
+            int a[26], b[26];
+            for (int i = 0; i <= df; ++i) a[i] = f[i];
+            for (int i = 0; i < 26; ++i) b[i] = i < df ? t[i] : 0;
+            int da = df, db = deg(b, df - 1);
+            if (db == 0 && b[0] == 0) continue;  // T = 0: no split
+            while (db >= 0 && !(db == 0 && b[0] == 0)) {
+                const int dr = mod(a, da, b, db);
+                for (int i = 0; i < 26; ++i) std::swap(a[i], b[i]);
+                da = db;
+                db = dr;
+            }
+            if (da <= 0 || da >= df) continue;  // gcd 1 or f: try the next b
+            // f = g h
+            int g[26], h[26] = {0}, rem[26];
+            for (int i = 0; i <= da; ++i) g[i] = a[i];
+            for (int i = 0; i <= df; ++i) rem[i] = f[i];
+            const int il = inv(g[da]);
+            for (int d = df; d >= da; --d) {
+                const int c = mul(rem[d], il);
+                h[d - da] = c;
+                if (!c) continue;
+                for (int i = 0; i <= da; ++i) rem[d - da + i] ^= mul(c, g[i]);
+            }
+            return roots(g, da, out, n) && roots(h, df - da, out, n);
+        }
+        return false;
+    }
+};
+
 int Bch::decode(std::uint8_t* bits) const {
     std::uint64_t rem[4];
     remainder(bits, n_, rem);
@@ -187,19 +266,23 @@ int Bch::decode(std::uint8_t* bits) const {
     if (zero) return 0;
     // rem = c(x) x^r mod g: S_j = rem(a^j) * a^(-j r).
     const int q1 = (1 << m_) - 1;
-    const int twoT = 2 * t_;
-    std::vector<int> S(twoT + 1, 0);
+    const int twoT = 2 * t_;  // at most 24
+    int S[25] = {0};
+    int setBits[256];
+    int nset = 0;
+    for (int b = 0; b < r_; ++b)
+        if ((rem[b / 64] >> (b % 64)) & 1) setBits[nset++] = b;
     for (int j = 1; j <= twoT; ++j) {
         int s = 0;
-        for (int b = 0; b < r_; ++b)
-            if ((rem[b / 64] >> (b % 64)) & 1) s ^= exp_[(static_cast<long long>(j) * b) % q1];
+        for (int i = 0; i < nset; ++i) s ^= exp_[(j * setBits[i]) % q1];
         if (s) s = exp_[((log_[s] - static_cast<long long>(j) * r_) % q1 + q1) % q1];
         S[j] = s;
     }
     auto mul = [&](int a, int b) { return a && b ? exp_[log_[a] + log_[b]] : 0; };
     auto inv = [&](int a) { return exp_[(q1 - log_[a]) % q1]; };
     // Berlekamp-Massey.
-    std::vector<int> C(twoT + 2, 0), B(twoT + 2, 0), T;
+    int C[26] = {0}, B[26] = {0}, T[26];
+    const int cn = twoT + 2;
     C[0] = B[0] = 1;
     int L = 0, mshift = 1, b = 1;
     for (int nn = 0; nn < twoT; ++nn) {
@@ -211,29 +294,62 @@ int Bch::decode(std::uint8_t* bits) const {
         }
         const int coef = mul(d, inv(b));
         if (2 * L <= nn) {
-            T = C;
-            for (int i = 0; i + mshift < static_cast<int>(C.size()); ++i) C[i + mshift] ^= mul(coef, B[i]);
+            std::memcpy(T, C, sizeof C);
+            for (int i = 0; i + mshift < cn; ++i) C[i + mshift] ^= mul(coef, B[i]);
             L = nn + 1 - L;
-            B = T;
+            std::memcpy(B, T, sizeof B);
             b = d;
             mshift = 1;
         } else {
-            for (int i = 0; i + mshift < static_cast<int>(C.size()); ++i) C[i + mshift] ^= mul(coef, B[i]);
+            for (int i = 0; i + mshift < cn; ++i) C[i + mshift] ^= mul(coef, B[i]);
             ++mshift;
         }
     }
-    if (L > t_) return -1;
-    // Chien search over the n powers used (position i is power n-1-i).
-    std::vector<int> pos;
-    for (int p = 0; p < n_ && static_cast<int>(pos.size()) <= L; ++p) {
-        // Lambda(a^-p)
-        int v = C[0];
-        for (int i = 1; i <= L; ++i)
-            if (C[i]) v ^= exp_[(log_[C[i]] + static_cast<long long>(q1 - p % q1) * i) % q1];
-        if (v == 0) pos.push_back(n_ - 1 - p);
+    if (L > t_ || L == 0) return -1;
+    // L errors need Lambda to have L distinct roots in GF(2^m): it divides
+    // x^(2^m) - x.  x^(2^m) mod Lambda by m squarings (a few thousand
+    // field products) turns most words beyond t away before the Chien
+    // search (tens of thousands of positions) would.
+    {
+        const int lead = C[L];
+        const int invLead = inv(lead);
+        int monic[26];
+        for (int i = 0; i <= L; ++i) monic[i] = mul(C[i], invLead);
+        int r[26] = {0}, sq[52];
+        r[1] = L > 1 ? 1 : 0;
+        if (L == 1) r[0] = monic[0];  // x mod (x + c) = c
+        for (int k = 0; k < m_; ++k) {
+            // square (characteristic 2: coefficient squares at even powers)
+            for (int i = 0; i < 2 * L; ++i) sq[i] = 0;
+            for (int i = 0; i < L; ++i) sq[2 * i] = mul(r[i], r[i]);
+            // reduce mod monic Lambda
+            for (int d = 2 * L - 2; d >= L; --d) {
+                const int c = sq[d];
+                if (!c) continue;
+                sq[d] = 0;
+                for (int i = 0; i < L; ++i) sq[d - L + i] ^= mul(c, monic[i]);
+            }
+            for (int i = 0; i < L; ++i) r[i] = sq[i];
+        }
+        // r must be x (mod Lambda)
+        int x[26] = {0};
+        if (L > 1) x[1] = 1; else x[0] = monic[0];
+        for (int i = 0; i < L; ++i)
+            if (r[i] != x[i]) return -1;
     }
-    if (static_cast<int>(pos.size()) != L) return -1;
-    for (std::size_t i = 0; i < pos.size(); ++i) bits[pos[i]] ^= 1;
+    // The roots (Lambda(a^-p) = 0: position n-1-p); one beyond the code's
+    // n positions (shortened) means more errors than t.
+    int rt[13], nr = 0;
+    const GfRoots gr = {&exp_[0], &log_[0], m_, q1};
+    if (!gr.roots(C, L, rt, nr) || nr != L) return -1;
+    int pos[13], np = 0;
+    for (int i = 0; i < nr; ++i) {
+        const int p = (q1 - log_[rt[i]]) % q1;
+        if (p >= n_) return -1;
+        pos[np++] = n_ - 1 - p;
+    }
+    if (np != L) return -1;
+    for (int i = 0; i < np; ++i) bits[pos[i]] ^= 1;
     return L;
 }
 
@@ -373,42 +489,64 @@ inline void gatherShift(const float* src, int shift, float* dst) {
     for (int k = 0; k < shift; ++k) dst[k] = src[k - shift + kZ];
 }
 
-// dst[(k - shift) mod 360] += d[k]
-inline void scatterAdd(float* dst, int shift, const float* d) {
-    for (int k = shift; k < kZ; ++k) dst[k - shift] += d[k];
-    for (int k = 0; k < shift; ++k) dst[k - shift + kZ] += d[k];
-}
 
-// One edge into the layer's running minima and sign (lanes independent).
-__attribute__((noinline)) void minPass(const float* __restrict t, float* __restrict min1, float* __restrict min2, float* __restrict at,
-                    float* __restrict sgn, float fx) {
-    // (selects, not std::min: so the compiler vectorizes it)
-    for (int k = 0; k < kZ; ++k) {
-        const float a = std::fabs(t[k]);
+// The passes below work on one edge's 360 lanes, whose variables are a
+// cyclic shift of a group: lane k reads variable (k - shift) mod 360, so
+// each pass runs as two straight runs, [shift, 360) and [0, shift), and
+// reads or writes the variables in place (no gathered copy).  Lane 0 of an
+// edge with skip0 is absent (left to the caller).
+
+// One edge in: t = the extrinsic input (variable - old message), into the
+// layer's running minima and sign.
+// (selects, not std::min: so the compiler vectorizes it)
+template <bool kFirst>
+inline void minRun(const float* __restrict v, int off, const float* __restrict R, float* __restrict t,
+                   float* __restrict min1, float* __restrict min2, float* __restrict at, float* __restrict sgn, float fx,
+                   int k0, int k1) {
+    for (int k = k0; k < k1; ++k) {
+        const float x = kFirst ? v[k + off] : v[k + off] - R[k];
+        t[k] = x;
+        const float a = std::fabs(x);
         const float m1 = min1[k], m2 = min2[k], atv = at[k];
         at[k] = a < m1 ? fx : atv;
         min2[k] = a < m2 ? (a < m1 ? m1 : a) : m2;
         min1[k] = a < m1 ? a : m1;
-        sgn[k] *= t[k] < 0 ? -1.f : 1.f;
+        sgn[k] *= x < 0 ? -1.f : 1.f;
     }
 }
 
-// One edge's new messages: t (in: extrinsic input) becomes the variable's
-// delta (new - old), R the new messages; par: the check's parity so far.
-__attribute__((noinline)) void updatePass(float* __restrict t, float* __restrict R, const float* __restrict min1,
-                       const float* __restrict min2, const float* __restrict at, const float* __restrict sgn,
-                       float* __restrict par, float fx) {
-    for (int k = 0; k < kZ; ++k) {
+template <bool kFirst>
+__attribute__((noinline)) void edgeIn(const float* Vg, int shift, bool skip0, const float* R, float* t, float* min1,
+                                      float* min2, float* at, float* sgn, float fx) {
+    const int s1 = skip0 && shift == 0 ? 1 : shift;  // [shift, 360) reads Vg[k - shift]
+    const int s2 = skip0 && shift != 0 ? 1 : 0;      // [0, shift) reads Vg[k - shift + 360]
+    minRun<kFirst>(Vg, -shift, R, t, min1, min2, at, sgn, fx, s1, kZ);
+    minRun<kFirst>(Vg, kZ - shift, R, t, min1, min2, at, sgn, fx, s2, shift);
+}
+
+// One edge out: its new messages R, and the variables move by (new - old);
+// par: the check's parity so far.
+template <bool kFirst>
+inline void updateRun(float* __restrict v, int off, const float* __restrict t, float* __restrict R,
+                      const float* __restrict min1, const float* __restrict min2, const float* __restrict at,
+                      const float* __restrict sgn, float* __restrict par, float fx, int k0, int k1) {
+    for (int k = k0; k < k1; ++k) {
         const float mag = at[k] == fx ? min2[k] : min1[k];
         const float rn = t[k] < 0 ? -sgn[k] * mag : sgn[k] * mag;
         par[k] = t[k] + rn < 0 ? -par[k] : par[k];
-        t[k] = rn - R[k];
+        v[k + off] += kFirst ? rn : rn - R[k];
         R[k] = rn;
     }
 }
 
-__attribute__((noinline)) void subtract(float* __restrict t, const float* __restrict R) {
-    for (int k = 0; k < kZ; ++k) t[k] -= R[k];
+template <bool kFirst>
+__attribute__((noinline)) void edgeOut(float* Vg, int shift, bool skip0, const float* t, float* R, const float* min1,
+                                       const float* min2, const float* at, const float* sgn, float* par, float fx) {
+    const int s1 = skip0 && shift == 0 ? 1 : shift;
+    const int s2 = skip0 && shift != 0 ? 1 : 0;
+    updateRun<kFirst>(Vg, -shift, t, R, min1, min2, at, sgn, par, fx, s1, kZ);
+    updateRun<kFirst>(Vg, kZ - shift, t, R, min1, min2, at, sgn, par, fx, s2, shift);
+    if (skip0) R[0] = 0;
 }
 
 }  // namespace
@@ -425,7 +563,9 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
     std::memcpy(V, llr, sizeof(float) * static_cast<std::size_t>(k_));
     for (int r = 0; r < q; ++r)
         for (int k = 0; k < kZ; ++k) V[k_ + r * kZ + k] = llr[k_ + r + k * q];
-    w.r.assign(edges_.size() * kZ, 0.0f);
+    // (the messages start at zero: the first iteration does not read them,
+    // so they need no clearing)
+    w.r.resize(edges_.size() * kZ);
     w.t.resize(static_cast<std::size_t>(maxDeg + 4) * kZ);
     float* T = &w.t[0];  // maxDeg x 360: the extrinsic inputs
     float* min1 = T + maxDeg * kZ;
@@ -435,7 +575,9 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
     const float alpha = 0.75f;
     const float kBig = 1e30f;
     const int limit = accept ? acceptBelow : 0;
+    const int checks = q * kZ;
     int it = 0, first = 0;
+    int seenAt[64];  // unsatisfied checks after each iteration (by iteration, mod 64)
     for (it = 1; it <= maxIterations; ++it) {
         int seen = 0;
         for (int r = 0; r < q; ++r) {
@@ -451,10 +593,11 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
                 const Edge& e = edges_[static_cast<std::size_t>(e0 + x)];
                 float* t = T + x * kZ;
                 const float* R = &w.r[static_cast<std::size_t>(e0 + x) * kZ];
-                gatherShift(V + e.group * kZ, e.shift, t);
-                subtract(t, R);
+                if (it == 1)
+                    edgeIn<true>(V + e.group * kZ, e.shift, e.skip0, R, t, min1, min2, at, sgn, static_cast<float>(x));
+                else
+                    edgeIn<false>(V + e.group * kZ, e.shift, e.skip0, R, t, min1, min2, at, sgn, static_cast<float>(x));
                 if (e.skip0) t[0] = kBig;
-                minPass(t, min1, min2, at, sgn, static_cast<float>(x));
             }
             for (int k = 0; k < kZ; ++k) {
                 min1[k] *= alpha;
@@ -465,14 +608,12 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
             for (int k = 0; k < kZ; ++k) par[k] = 1.f;
             for (int x = 0; x < deg; ++x) {
                 const Edge& e = edges_[static_cast<std::size_t>(e0 + x)];
-                float* t = T + x * kZ;
+                const float* t = T + x * kZ;
                 float* R = &w.r[static_cast<std::size_t>(e0 + x) * kZ];
-                updatePass(t, R, min1, min2, at, sgn, par, static_cast<float>(x));
-                if (e.skip0) {
-                    t[0] = 0;
-                    R[0] = 0;
-                }
-                scatterAdd(V + e.group * kZ, e.shift, t);
+                if (it == 1)
+                    edgeOut<true>(V + e.group * kZ, e.shift, e.skip0, t, R, min1, min2, at, sgn, par, static_cast<float>(x));
+                else
+                    edgeOut<false>(V + e.group * kZ, e.shift, e.skip0, t, R, min1, min2, at, sgn, par, static_cast<float>(x));
             }
             for (int k = 0; k < kZ; ++k) seen += par[k] < 0;
         }
@@ -483,10 +624,27 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
         // costing fifteen good ones (and the receiver from falling behind).
         if (it == 1) first = seen;
         if ((it == 6 && seen * 10 > first * 9) || (it == 12 && seen * 4 > first * 3))
-            if (seen * 50 > q * kZ) {
+            if (seen * 50 > checks) {
                 hardOut(V, out);
                 return -it;
             }
+        seenAt[it % 64] = seen;
+        if (accept && seen > limit) {
+            // Near threshold min-sum settles with tens of checks unsatisfied
+            // (a few bits caught in small cycles) and gains a check or two an
+            // iteration, where the outer BCH already fixes what is left: its
+            // try (a few hundredths of an iteration) whenever under 1/150 of
+            // the checks are unsatisfied ends those blocks many iterations
+            // early.  And a block whose unsatisfied checks fell by under 2 %
+            // in ten iterations will not get there: one last try, then stop
+            // (it would only burn the rest of the iterations).
+            const bool stalled = it >= 16 && seen * 100 > seenAt[(it - 10) % 64] * 98;
+            if (seen * 150 <= checks || stalled) {
+                hardOut(V, out);
+                if (accept(out, ctx)) return it;
+                if (stalled) return -it;
+            }
+        }
         if (seen > limit + 8) continue;
         // Done when every check holds (or, with accept, when the few left
         // are the outer code's to fix).
