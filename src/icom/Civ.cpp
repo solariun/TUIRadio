@@ -12,7 +12,6 @@
 #include "Civ.h"
 
 #include <cctype>
-#include <algorithm>
 #include <cmath>
 
 namespace icom {
@@ -127,14 +126,6 @@ std::vector<unsigned char> intToBcd2(int v) {
     out[0] = static_cast<unsigned char>((v / 1000) << 4 | (v / 100) % 10);
     out[1] = static_cast<unsigned char>(((v / 10) % 10) << 4 | v % 10);
     return out;
-}
-
-double meterToSwr(int r) {
-    const double x[] = {0, 48, 80, 120}, y[] = {1.0, 1.5, 2.0, 3.0};
-    if (r <= 0) return 1.0;
-    for (int i = 1; i < 4; ++i)
-        if (r <= x[i]) return y[i - 1] + (y[i] - y[i - 1]) * (r - x[i - 1]) / (x[i] - x[i - 1]);
-    return 3.0 + (std::min(r, 255) - 120) * (1.0 / 40);
 }
 
 double meterToDbm(int r) {

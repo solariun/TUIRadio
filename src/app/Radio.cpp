@@ -703,13 +703,13 @@ std::string Radio::sourceId() const { return source_->deviceId(); }
 bool Radio::hasTuner() const { return source_->hasTuner(); }
 bool Radio::startTuner() { return source_->startTuner(); }
 int Radio::tunerState() const { return source_->tunerState(); }
-double Radio::swr() const { return source_->swr(); }
 std::vector<double> Radio::scopeSpans() const { return source_->scopeSpans(); }
 double Radio::scopeSpan() const { return source_->scopeSpan(); }
 bool Radio::setScopeSpan(double hz) { return source_->setScopeSpan(hz); }
 
 double Radio::maxFrequency() const { return source_->maxFrequency(); }
 bool Radio::tunable() const { return source_->tunable(); }
+bool Radio::transceiver() const { return source_->audioSource(); }
 
 // ----------------------------------------------------------------- decoders --
 

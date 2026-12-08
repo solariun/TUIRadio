@@ -23,7 +23,6 @@
 #define TUIRADIO_APP_SOURCE_H
 
 #include <atomic>
-#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -143,8 +142,6 @@ public:
     virtual bool hasTuner() const { return false; }
     virtual bool startTuner() { return false; }
     virtual int tunerState() const { return 0; }
-    // The SWR the radio measured during the last TUNE (NaN: none yet).
-    virtual double swr() const { return NAN; }
     // The transceiver's own band scope (ICOM: CI-V 27 00, up to +-500 kHz
     // around the dial), wider than its sound: the newest whole sweep since
     // the last call, levels in dB (0 = the top of the radio's scale).

@@ -109,12 +109,6 @@ void testCiv() {
     check(std::string(modeName(ModeUsb)) == "USB" && std::string(modeName(0x7E)) == "?", "mode names");
 }
 
-void testSwr() {
-    check(icom::meterToSwr(0) == 1.0 && icom::meterToSwr(48) == 1.5 && icom::meterToSwr(80) == 2.0 && icom::meterToSwr(120) == 3.0,
-          "SWR meter: ICOM's points (0 1.0, 48 1.5, 80 2.0, 120 3.0)");
-    check(std::fabs(icom::meterToSwr(64) - 1.75) < 1e-9 && icom::meterToSwr(255) > 3 && icom::meterToSwr(-5) == 1.0, "SWR meter: between, beyond, below");
-}
-
 void testPasscode() {
     std::set<std::string> seen;
     bool all = true;
@@ -439,7 +433,6 @@ void testQuietRadio() {
     check(src->hasTuner() && src->startTuner() && src->tunerState() == 1, "ATU: TUNE started");
     check(waitFor([&]() { return sim.tunes == 1; }, 1000), "ATU: the radio got 1C 01 02");
     check(waitFor([&]() { return src->tunerState() == 0; }, 4000), "ATU: done once the radio says so");
-    check(std::fabs(src->swr() - 1.5) < 0.01, "ATU: the SWR read while it tuned (15 12: 48 = 1.5), kept after: " + std::to_string(src->swr()));
     sim.atu = false;
     check(src->startTuner() && waitFor([&]() { return src->tunerState() == -1; }, 2000), "ATU: a radio without one refuses (NG)");
     // The band scope: turned on, +-500 kHz around the dial; a sweep's peak
@@ -606,7 +599,6 @@ void testRadioScope() {
 int main() {
     testCiv();
     testPasscode();
-    testSwr();
     testLan();
     testProfiles();
     testProfileStore();

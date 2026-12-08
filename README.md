@@ -340,8 +340,9 @@ bin/tuiradio --headless 10 -f 94.0    # no interface: one status line per second
 ### The Settings panel
 
 The side bar's **Settings** panel has the receiver's options in sections, like SDR++'s
-side bar (click a section's title to fold it; **,** or *View ▾ > Settings* shows it in
-place of the spectrum in narrow windows):
+side bar (click a section's title to fold it; **[-]** / **[+]** at the panel's top right fold
+or open them all; **,** or *View ▾ > Settings* shows it in place of the spectrum in narrow
+windows). Display comes right under Radio:
 
 ![The Settings panel: Source and Radio sections](docs/img/settings.png)
 ![The Frequency Manager and Band Plan sections](docs/img/frequency-manager.png)
@@ -355,9 +356,9 @@ place of the spectrum in narrow windows):
 |---|---|
 | **Source** | only what the current receiver has. Every receiver: device (and *Refresh devices*), sample rate, PPM correction, **IQ correction** (removes the DC offset), **Invert IQ** (puts a mirrored spectrum right), offset mode and MHz (SpyVerter, Ham It Up or a custom upconverter). **RTL-SDR:** direct sampling (off / I / Q), gain, tuner AGC, bias-T, **offset tuning** (E4000: moves the DC spike out of the band), **RTL AGC** (the RTL2832U's digital AGC). **HackRF:** **baseband filter** (Auto or 1.75–28 MHz), **LNA gain** (0–40 dB, steps of 8), **VGA gain** (0–62 dB, steps of 2), **Amp** (+14 dB), **Auto gain** (the driver's software control), bias-T (antenna power). The HackRF keeps its own gain (default LNA 16, VGA 24, amp off, as SDR++), so switching receivers never carries one board's gain to the other |
 | **Radio** | mode (WFM, NFM, AM, SAM, USB, LSB, CW, **DSB**, **RAW**), bandwidth, snap interval (the tuning step), de-emphasis (none / 50 / 75 µs), squelch, noise reduction, **high pass** (300 Hz), **low pass** (WFM 15 kHz), stereo, **decode RDS**, volume |
+| **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone. *Line* and *ASCII line* leave the background as it is), hide the DC spike |
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
-| **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone. *Line* and *ASCII line* leave the background as it is), hide the DC spike |
 | **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. **SpeedX:** profile, floor levels, every burst, hex ([SpeedX](#speedx)). **LoRa:** spreading factor (or search SF7–12), bandwidth, sync word, payload in hex. **Meshtastic:** modem preset (LongFast … ShortTurbo, or every preset), channel key (base64, beside the default key), payload in hex. **D-STAR:** slow data in hex. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual / **Auto + lock**: the two peaks found in the audio and the dial moved to follow them, the pair centred so the dial reads the signal's frequency), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
 | **VARA** | levels, bandwidths, seeds (*Forget seeds*), OFDM receiver, control frames, window, threads, raw bytes, brief, phrase list (*Learn phrases again*), lessons, *Decode a recording…*, save folder (see [VARA HF](#vara-hf)) |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
@@ -378,8 +379,8 @@ with its key.
 
 | Key | Does | Mouse |
 |-----|------|-------|
-| ← / → | tune one step (Shift: ten); with DAB, ISDB-T or DVB-T2, the next / previous channel | *Freq* ◀ ▶; *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
-| ↑ / ↓ | larger / smaller step | *Step* ◀ ▶; *Tune ▾* |
+| ← / → | tune one step (Shift: ten) on the step's grid: with 1 kHz, 1.333.600 goes up to 1.334.000 and down to 1.333.000; with DAB, ISDB-T or DVB-T2, the next / previous channel | *Freq* ◀ ▶; *Tune ▾*; click or drag on the spectrum or waterfall; the wheel over them or over the frequency |
+| ↑ / ↓ | larger / smaller step | *Step* ◀ ▶ (**[match]** beside it: the step = the bandwidth); *Tune ▾* |
 | PgUp / PgDn | ±1 MHz | *Tune ▾* |
 | Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) | click the frequency; *Tune ▾* |
 | 1 … 9, m | WFM, NFM, AM, SAM, USB, LSB, CW, DSB (both sidebands), RAW (the channel's I and Q as left and right); next mode | the mode buttons; *Tune ▾* |
@@ -442,7 +443,7 @@ The radio demodulates and TUIRadio:
 * shows its S-meter in the status bar.
 
 TUIRadio transmits only when you press **⚡ TUNE ATU** in the control bar: the radio's
-antenna tuner runs, as with its own TUNE key, sending a low carrier for a few seconds; an **SWR dial** at the top right shows the SWR the radio measured while it tuned (1.0 … 3+, yellow from 1.5, red from 2.0). Details, the protocol and the radio's settings are in
+antenna tuner runs, as with its own TUNE key, sending a low carrier for a few seconds. Details, the protocol and the radio's settings are in
 [docs/ICOM.md](docs/ICOM.md).
 
 ### Network server

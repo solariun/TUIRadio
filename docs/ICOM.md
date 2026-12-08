@@ -142,13 +142,6 @@ second); the status line then says "Antenna tuned". A radio without an ATU, or o
 tune on that frequency, answers NG: the button reads **TUNE (refused)**. Tune on a clear
 frequency, inside a band you may transmit on.
 
-While it tunes TUIRadio reads the radio's SWR meter (`15 12`) four times a second and shows it
-on the **SWR dial** at the top right of the header: a needle from 1.0 to 3+, yellow from 1.5,
-red from 2.0, the value under it ("SWR 1.4"; "SWR -" before the first TUNE). The radio reads 0
-when it is not transmitting, so a 0 never replaces a reading: the dial keeps the last TUNE's
-SWR. The meter's scale is the radio's own: 0 = 1.0, 48 = 1.5, 80 = 2.0, 120 = 3.0
-(`icom::meterToSwr`, straight lines between those points).
-
 ## CI-V
 
 Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller address is `E0`.
@@ -160,7 +153,6 @@ Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller addr
 | `04` / `01` | read the mode / the radio's announcement |
 | `06` | set the mode (the radio keeps its filter) |
 | `15 02` | S-meter, 0000-0255: S0 = 0, S9 = 120 (-73 dBm), S9+60 = 241 |
-| `15 12` | SWR meter, 0000-0255: 0 = 1.0, 48 = 1.5, 80 = 2.0, 120 = 3.0 (0 when not transmitting) |
 | `19 00` | read the radio's address (AUTO on USB: asked of `00`, then of each known model's address) |
 | `1C 01 02` / `1C 01` | start the antenna tuner / read it (`02` tuning, `01` on, `00` off) |
 | `27 10 01`, `27 11 01`, `27 14 00 00`, `27 15 00 …` | the band scope on, its data to us, centred, ±500 kHz |

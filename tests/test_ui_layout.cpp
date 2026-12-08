@@ -236,10 +236,14 @@ int main() {
         // centred beside it, the unit on its last row)
         check(rowHas(screen, 1, "WFM") && rowHas(screen, 1, "CW"), "header: the mode buttons", screen.row(1));
         check(rowHas(screen, 3, "RDS") && rowHas(screen, 4, "MHz"), "header: lights and unit", screen.row(3) + " / " + screen.row(4));
-        check(rowHas(screen, 5, "Decoder \xE2\x96\xBE") && rowHas(screen, 5, "Tools \xE2\x96\xBE"), "toolbar under the header", screen.row(5));
-        check(screen.row(5).find("Device \xE2\x96\xBE") != std::string::npos &&
-                  screen.row(5).find("Device \xE2\x96\xBE") < screen.row(5).find("Decoder \xE2\x96\xBE"),
-              "the Device menu comes first in the toolbar", screen.row(5));
+        check(screen.row(5).empty() && rowHas(screen, 6, "Decoder \xE2\x96\xBE") && rowHas(screen, 6, "Tools \xE2\x96\xBE"),
+              "toolbar under the header, a blank row between (easier to click)", screen.row(5) + " / " + screen.row(6));
+        check(screen.row(6).find("Device \xE2\x96\xBE") != std::string::npos &&
+                  screen.row(6).find("Device \xE2\x96\xBE") < screen.row(6).find("Decoder \xE2\x96\xBE"),
+              "the Device menu comes first in the toolbar", screen.row(6));
+        check(screen.at(0, 6).bg == screen.at(159, 6).bg && screen.at(0, 6).bg == screen.at(screen.row(6).find("Device"), 6).bg &&
+                  !(screen.at(0, 6).bg == screen.at(0, 5).bg),
+              "toolbar: one colour side to side, as a menu bar");
         screen.key(gfx::terminal::KeyEscape);  // (the first-run welcome message)
         check(store.get("device").empty(), "the demo band is not saved as the receiver to open at start (D42)");
         const bool clicked = screen.clickText("Device \xE2\x96\xBE");
@@ -251,6 +255,50 @@ int main() {
         check(screen.contains("Demo band (simulated stations)"), "I opens the Device menu");
         screen.key(gfx::terminal::KeyEscape);
         check(screen.contains("Bands") && screen.contains("Settings"), "side panel at 160 columns: the lists and the Settings panel");
+        {
+            // Step on the grid: up / down go to the next multiple of the step.
+            const double was = radio.settings().frequency;
+            radio.tune(100350000);
+            ui.app().trigger("tune.up");
+            const double up = radio.settings().frequency;
+            radio.tune(100350000);
+            ui.app().trigger("tune.down");
+            const double down = radio.settings().frequency;
+            check(up == 100400000 && down == 100300000, "step: up / down to the next 100 kHz on the grid (100.35 -> 100.4 / 100.3)",
+                  std::to_string(up) + " " + std::to_string(down));
+            radio.tune(was);
+            // [match]: the step becomes the bandwidth (WFM 150 kHz); a smaller step clears it.
+            check(screen.clickText("[match]"), "[match] beside the step");
+            run(ui, screen, 0.2);
+            check(screen.contains("Step: \xE2\x97\x80 150 kHz"), "[match]: the step is the bandwidth (150 kHz)", screen.row(7));
+            radio.tune(100000000);
+            ui.app().trigger("tune.up");
+            check(radio.settings().frequency == 100050000, "[match]: up one step on the 150 kHz grid (100.0 -> 100.05)",
+                  std::to_string(radio.settings().frequency));
+            radio.tune(was);
+            ui.app().trigger("tune.stepDown");
+            run(ui, screen, 0.2);
+            check(screen.contains("Step: \xE2\x97\x80 100 kHz"), "a smaller step: back on the list (100 kHz)", screen.row(7));
+            // Settings: [-] folds every section, [+] opens them; Display right under Radio.
+            check(screen.clickText("[-]"), "Settings: [-] at the panel's top right");
+            run(ui, screen, 0.2);
+            int tx = 0, yRadio = -1, yDisplay = -1, yFm = -1;
+            screen.find("\xE2\x96\xB6 Radio", tx, yRadio);
+            screen.find("\xE2\x96\xB6 Display", tx, yDisplay);
+            screen.find("\xE2\x96\xB6 Frequency Manager", tx, yFm);
+            check(!screen.contains("Sample rate") && yRadio > 0 && yDisplay > yRadio && yDisplay < yFm,
+                  "Settings: [-] folds every section; Display comes right after Radio", screen.text());
+            check(screen.clickText("[+]"), "Settings: [+] beside it");
+            run(ui, screen, 0.2);
+            check(screen.contains("Sample rate"), "Settings: [+] opens them again");
+            // (back as built: Source and Radio open, the rest folded)
+            screen.clickText("[-]");
+            run(ui, screen, 0.1);
+            screen.clickText("\xE2\x96\xB6 Source");
+            run(ui, screen, 0.1);
+            screen.clickText("\xE2\x96\xB6 Radio");
+            run(ui, screen, 0.1);
+        }
         {
             // The Bands list follows the dial: the band tuned in is the
             // highlighted row (ListBox's selection colour behind it).

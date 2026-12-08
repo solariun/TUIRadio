@@ -335,9 +335,10 @@ public:
     std::string sourceId() const;  // Source::deviceId()
     // The transceiver's antenna tuner (Source::hasTuner / startTuner / tunerState).
     bool hasTuner() const;
+    // A transceiver (ICOM): it demodulates at its own dial (Source::audioSource).
+    bool transceiver() const;
     bool startTuner();
     int tunerState() const;
-    double swr() const;  // (Source::swr)
     // The transceiver's band scope width (Source::scopeSpans / scopeSpan / setScopeSpan).
     std::vector<double> scopeSpans() const;
     double scopeSpan() const;

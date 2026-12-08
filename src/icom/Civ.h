@@ -97,10 +97,6 @@ std::vector<unsigned char> intToBcd2(int v);
 // The S-meter reading (0 .. 255: S0 at 0, S9 at 120, S9+60 dB at 241) in
 // dBm (S9 = -73 dBm, 6 dB per S unit below it).
 double meterToDbm(int reading);
-// The SWR meter (15 12, 0000-0255) as an SWR: 0 = 1.0, 48 = 1.5, 80 = 2.0,
-// 120 = 3.0 (ICOM's CI-V reference), straight lines between, and on beyond
-// 120 at the last slope (a reading past 3 is "high", not exact).
-double meterToSwr(int reading);
 
 // A model by its default CI-V address ("IC-7300"; "" if not known), its
 // highest receive frequency (Hz; 0 if not known) and whether it has a

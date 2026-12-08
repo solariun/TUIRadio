@@ -216,7 +216,6 @@ public:
     bool startTuner() {
         if (!running_) return false;
         tuneAt_ = steadyNow();
-        swrThisTune_ = false;
         tuner_ = 1;
         std::vector<unsigned char> d;
         d.push_back(0x01);
@@ -225,7 +224,6 @@ public:
         return true;
     }
     int tunerState() const { return tuner_; }
-    double swr() const { return swr_; }
     // The IC-7300's (and most ICOM scopes') centre-mode widths: +-2.5 kHz .. +-500 kHz.
     std::vector<double> scopeSpans() const {
         const double k[] = {5e3, 10e3, 20e3, 50e3, 100e3, 200e3, 500e3, 1e6};
@@ -313,16 +311,6 @@ private:
                 }
             } else if (f.cmd == icom::CmdMeter && f.data.size() >= 3 && f.data[0] == 0x02) {
                 meterDbm_ = icom::meterToDbm(icom::bcdToInt(&f.data[1], 2));
-            } else if (f.cmd == icom::CmdMeter && f.data.size() >= 3 && f.data[0] == 0x12) {
-                const int r = icom::bcdToInt(&f.data[1], 2);
-                // (only transmitting means anything: 0 is also what the radio says
-                // before and after the carrier, so it never replaces a reading;
-                // a reading above 0 counts even when it comes just after the
-                // TUNE ended, since 15 12 is only asked while tuning)
-                if (r > 0 || (r == 0 && tuner_ == 1 && !swrThisTune_)) {
-                    swr_ = icom::meterToSwr(r);
-                    swrThisTune_ = swrThisTune_ || r > 0;
-                }
             } else if (f.cmd == icom::CmdTuner && f.data.size() >= 2 && f.data[0] == 0x01) {
                 // (the first second after a start: the radio may still say "on" before it begins)
                 if (f.data[1] == 0x02) tuner_ = 1;
@@ -547,7 +535,6 @@ private:
             if (now - lastMeter >= 0.25) {
                 lastMeter = now;
                 send(icom::CmdMeter, std::vector<unsigned char>(1, 0x02));
-                if (tuner_ == 1) send(icom::CmdMeter, std::vector<unsigned char>(1, 0x12));  // SWR, while TUNE transmits
             }
             if (now - lastAudioAt_ > 5) {
                 fail("no sound from the radio for 5 s");
@@ -590,8 +577,6 @@ private:
     std::atomic<double> ref_{NAN}, origRef_{NAN};  // the scope's REF level now / as the radio had it (dB)
     std::atomic<double> zeroFrac_{0}, clipFrac_{0};  // the last sweep: share at 0, share at the top
     std::atomic<double> spanSeen_{0};  // the last sweep's width (Hz)
-    std::atomic<double> swr_{NAN};       // the SWR measured during the last TUNE
-    std::atomic<bool> swrThisTune_{false};  // a reading above 0 in this TUNE
     // The sweep being assembled (civIn's thread), and the last whole one (mutex_).
     bool scopeNew_;
     int scopeNext_;  // the last piece taken (0: waiting for a first piece)

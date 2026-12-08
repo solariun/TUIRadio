@@ -201,8 +201,7 @@ struct Ui::Impl {
 
     // header
     SegmentDisplay freqText;  // the dial, as an old seven-segment LCD
-    Gauge swrGauge;           // a transceiver's SWR from its last TUNE (top right)
-    gfx::ui::Label unitLabel, infoLabel, clockLabel;
+    gfx::ui::Label infoLabel, clockLabel;
     RadioGroup modes;
     Led ledStereo, ledRds, ledSquelch, ledOverload, ledRecord, ledMute, ledScan, ledDecoder;
     Meter meter;
@@ -356,6 +355,8 @@ struct Ui::Impl {
     // the old Controls panel live in it; new options are bound variables
     // applied by applySetting() as soon as they change.
     Form settings;
+    Button settingsCollapse, settingsExpand;  // [-] [+] on the Settings panel's top right: every section closed / open
+    void setAllSections(bool open);
     bool settingsShown = false;     // narrow windows: the panel in place of the spectrum
     bool lastInputMouse = false;    // the last event was the mouse (App::eventFilter)
     std::vector<DeviceChoice> settingsDevices;
@@ -499,6 +500,7 @@ struct Ui::Impl {
     // controls with clickable arrows (and the wheel), mirroring the sliders
     // and the keys (they call the same set() / tune()).
     SpinBox tuneSpin, stepSpin, filterSpin, volSpin, sqlSpin, gainSpin;
+    Button matchButton;  // [match]: the step = the bandwidth
     Toggle muteToggle;
     Button tuneButton;  // the transceiver's ATU (ICOM), in the control bar
     int lastTuner_ = 0;
@@ -567,7 +569,19 @@ struct Ui::Impl {
              std::function<void(const std::string&)> action, const std::string& hint = std::string());
     void toggleRecording();
     void toggleTsRecording();
-    double step() const { return kSteps[stepIndex]; }
+    // The tuning step: the list's, or the bandwidth itself after [match]
+    // (until another step is chosen).
+    double customStep = 0;
+    int customStepAt = -1;  // the list index it replaced ([match] keeps the spin there)
+    double step() const { return customStep > 0 && customStepAt == stepIndex ? customStep : kSteps[stepIndex]; }
+    void setStepIndex(int i) {
+        stepIndex = std::max(0, std::min(kStepCount - 1, i));
+        customStep = 0;
+    }
+    void matchStep();  // step = the bandwidth
+    // n steps from the dial on the step's grid: up from 1.333.600 with 1 kHz
+    // is 1.334.000 (the next multiple above), down is 1.333.000.
+    double stepped(int n) const;
     void passband(double& lo, double& hi) const;
     void fillList();
     double channelsTabHz = -1;  // the dial the decoder's channels tab was filled for
@@ -699,6 +713,10 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
         for (int i = 0; i < kStepCount; ++i)
             if (std::fabs(kSteps[i] - b->step) < 1) stepIndex = i;
     if (store.has("step")) stepIndex = store.getInt("step", 0, kStepCount - 1, stepIndex);
+    if (store.getNumber("step_match", 0) >= 1) {  // a [match]ed step
+        customStep = store.getNumber("step_match", 0);
+        customStepAt = stepIndex;
+    }
     if (store.has("zoom")) zoom.set(store.getNumber("zoom", 0));            // (set() clamps to the slider's range)
     if (store.has("wf_range")) wfRange.set(store.getNumber("wf_range", 50));
     showAudio = store.get("audio_panel", "1") == "1";
@@ -708,7 +726,9 @@ Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
 void Ui::Impl::passband(double& lo, double& hi) const {
     RadioSettings s = radio.settings();
     double bw = s.bandwidth > 0 ? s.bandwidth : dsp::defaultBandwidth(s.mode);
-    double f = s.frequency - s.decoderShift;  // where the receiver really is
+    // Where the receiver really is: a transceiver demodulates at its own dial
+    // (the decoder's shift moves only an SDR's receiver).
+    double f = radio.transceiver() ? s.frequency : s.frequency - s.decoderShift;
     if (s.mode == dsp::Mode::USB) {
         lo = f;
         hi = f + bw;
@@ -719,6 +739,25 @@ void Ui::Impl::passband(double& lo, double& hi) const {
         lo = f - bw / 2;
         hi = f + bw / 2;
     }
+}
+
+double Ui::Impl::stepped(int n) const {
+    const double f = radio.settings().frequency, s = step();
+    const double k = n > 0 ? std::floor(f / s + 1e-6) + n : std::ceil(f / s - 1e-6) + n;
+    return k * s;
+}
+
+void Ui::Impl::matchStep() {
+    const RadioSettings s = radio.settings();
+    const double bw = s.bandwidth > 0 ? s.bandwidth : dsp::defaultBandwidth(s.mode);
+    if (!(bw >= 1)) return;
+    int best = 0;
+    for (int i = 1; i < kStepCount; ++i)
+        if (std::fabs(std::log(kSteps[i] / bw)) < std::fabs(std::log(kSteps[best] / bw))) best = i;
+    stepIndex = best;
+    customStepAt = best;
+    customStep = std::floor(bw + 0.5);
+    say("step " + formatShort(customStep) + ", the bandwidth");
 }
 
 void Ui::Impl::tune(double hz, bool snapToStep) {
@@ -1888,6 +1927,7 @@ void Ui::Impl::saveState() {
     store.set("bandplan_on", setPlanOn ? "1" : "0");
     store.set("colormap", mapIndex < 0 ? std::string() : std::string(colormapName(maps[static_cast<size_t>(mapIndex)])));
     store.setNumber("step", stepIndex);
+    store.setNumber("step_match", customStep > 0 && customStepAt == stepIndex ? customStep : 0);
     store.setNumber("zoom", zoom.value);
     store.setNumber("wf_range", wfRange.value);
     store.set("audio_panel", showAudio ? "1" : "0");
@@ -1901,11 +1941,9 @@ void Ui::Impl::saveState() {
 // ------------------------------------------------------------------- build --
 
 void Ui::Impl::build() {
-    unitLabel.text = "MHz";
+    freqText.unit = "MHz";  // on the LCD's glass, after the digits
+    toolbar.bar = true;      // one colour side to side: it reads as a menu bar
     // (5 rows: no room for a label under the value, so the value says what it is)
-    swrGauge.setRange(1, 3).setZones(1.5, 2.0).setShowLimits(false).setNoValue("SWR -").setValue(NAN);
-    swrGauge.setFormat([](double v) { return v >= 3 ? std::string("SWR 3+") : fmt("SWR %.1f", v); });
-    swrGauge.tooltip = "SWR measured during the last TUNE (1.5 and up amber, 2 and up red)";
     for (int i = 0; i < kModeCount; ++i) modes.options.push_back(dsp::modeName(kModes[i]));
     modes.onChange = [this](int i) {
         stopScan();
@@ -2031,10 +2069,18 @@ void Ui::Impl::build() {
     spectrum.maxDecimation = true;
     spectrum.xTicks = 6;
     spectrum.yTicks = 4;
-    spectrum.formatX = [](double hz) {
+    spectrum.formatX = [this](double hz) {
+        // Enough decimals that neighbouring ticks differ (a 5 kHz scope:
+        // ticks 833 Hz apart, 7.0583 then 7.0592).
+        const double tick = std::fabs(spectrum.xMax - spectrum.xMin) / std::max(1, spectrum.xTicks);
         char b[32];
-        if (hz >= 1e6) std::snprintf(b, sizeof(b), "%.3f", hz / 1e6);
-        else std::snprintf(b, sizeof(b), "%.1fk", hz / 1e3);
+        if (hz >= 1e6) {
+            int d = tick > 0 ? static_cast<int>(std::ceil(-std::log10(tick / 1e6) - 1e-9)) : 3;
+            std::snprintf(b, sizeof(b), "%.*f", std::max(3, std::min(6, d)), hz / 1e6);
+        } else {
+            int d = tick > 0 ? static_cast<int>(std::ceil(-std::log10(tick / 1e3) - 1e-9)) : 1;
+            std::snprintf(b, sizeof(b), "%.*fk", std::max(1, std::min(3, d)), hz / 1e3);
+        }
         return std::string(b);
     };
     spectrum.formatY = [](double v) { return fmt("%.0f", v); };
@@ -2051,8 +2097,8 @@ void Ui::Impl::build() {
     spectrum.onMouse = [this](double x, double, const Event& e) {
         using terminal::MouseAction;
         using terminal::MouseButton;
-        if (e.button == MouseButton::WheelUp) tune(radio.settings().frequency + step());
-        else if (e.button == MouseButton::WheelDown) tune(radio.settings().frequency - step());
+        if (e.button == MouseButton::WheelUp) tune(stepped(1), false);
+        else if (e.button == MouseButton::WheelDown) tune(stepped(-1), false);
         else if (e.button == MouseButton::Left && (e.action == MouseAction::Press || e.action == MouseAction::Drag)) {
             stopScan();
             tune(x);
@@ -2061,8 +2107,8 @@ void Ui::Impl::build() {
     waterfall.onMouse = [this](double f, const Event& e) {
         using terminal::MouseAction;
         using terminal::MouseButton;
-        if (e.button == MouseButton::WheelUp) tune(radio.settings().frequency + step());
-        else if (e.button == MouseButton::WheelDown) tune(radio.settings().frequency - step());
+        if (e.button == MouseButton::WheelUp) tune(stepped(1), false);
+        else if (e.button == MouseButton::WheelDown) tune(stepped(-1), false);
         else if (e.button == MouseButton::Left && (e.action == MouseAction::Press || e.action == MouseAction::Drag)) {
             stopScan();
             tune(winLow + f * (winHigh - winLow));
@@ -2186,7 +2232,7 @@ void Ui::Impl::build() {
             double f = mem != store.bandMemory.end() && mem->second >= band.low && mem->second <= band.high ? mem->second : band.start;
             radio.setMode(band.mode);
             for (int k = 0; k < kStepCount; ++k)
-                if (std::fabs(kSteps[k] - band.step) < 1) stepIndex = k;
+                if (std::fabs(kSteps[k] - band.step) < 1) setStepIndex(k);
             tune(f, false);
             dec::Kind kind;
             if (!band.decoder.empty() && dec::parseKind(band.decoder, kind) && !(snap.decoderOn && snap.decoderKind == kind)) startDecoder(kind);
@@ -2321,8 +2367,7 @@ void Ui::Impl::buildLayout() {
     Layout header = row()
                         .add(spacer(), fixed(1))
                         .add(freqText, fit())
-                        .add(spacer(), fixed(1))
-                        .add(column().add(spacer(), flex()).add(unitLabel, fixed(1)), fixed(5))
+                        .add(spacer(), fixed(2))
                         // The modes, info and lights come first; the S-meter takes what is left (up to 45).
                         // (Beside a tall dial they sit a row down, centred.)
                         .add(column()
@@ -2336,11 +2381,9 @@ void Ui::Impl::buildLayout() {
                                  .add(meter, fixed(2))
                                  .add(row().add(spacer(), fixed(2)).add(levelHistory, flex()).add(clockLabel, fixed(13)), fixed(1)),
                              flex().atMost(45))
-                        // A transceiver's SWR dial, beside the tall dial (the ATU's TUNE measures it).
-                        .add(Layout(swrGauge).showIf([this]() { return radio.hasTuner() && freqText.digitHeight > 3; }), fixed(12))
                         .add(spacer(), fixed(1));
     // The control bar: one row when it fits, two below 120 columns.
-    Layout bar1 = row().gap(2).add(tuneSpin, fit()).add(stepSpin, fit()).add(filterSpin, fit());
+    Layout bar1 = row().gap(2).add(tuneSpin, fit()).add(row().gap(1).add(stepSpin, fit()).add(matchButton, fixed(7)), fit()).add(filterSpin, fit());
     Layout bar2 = row()
                       .gap(2)
                       .add(volSpin, fit())
@@ -2353,7 +2396,9 @@ void Ui::Impl::buildLayout() {
                             .otherwise(column().add(Layout(bar1).padding(0, 0, 0, 1), fixed(1)).add(Layout(bar2).padding(0, 0, 0, 1), fixed(1)));
     Layout top = overlay().add(headerBack).add(column()
                                                    .add(header, fit().atLeast(3))  // the dial's height
-                                                   .add(Layout(toolbar).padding(0, 0, 0, 1), fit())
+                                                   // a row between the tall dial and the menu (easier to click)
+                                                   .add(Layout().showIf([this]() { return freqText.digitHeight > 3; }), fixed(1))
+                                                   .add(toolbar, fit())
                                                    .add(controlBar, fit()));
     // The audio panel: 6 rows when the spectrum and waterfall keep 12.
     Layout audio = row()
@@ -2362,7 +2407,7 @@ void Ui::Impl::buildLayout() {
                        .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44))
                        .showIf([this]() {
                            const Rect sc = app.screen();
-                           const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the control bar)
+                           const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - (freqText.digitHeight > 3 ? 1 : 0) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the row under a tall dial; the control bar)
                            const int decH = decoderShown ? std::max(5, mainH / 3) : 0;
                            return showAudio && mainH - decH >= 18;
                        });
@@ -2506,11 +2551,19 @@ void Ui::Impl::buildLayout() {
                           .page([this]() { return adsbScreen() ? 1 : tvScreen() ? 2 : 0; });
     // The side bar: the lists, and the Settings panel (a Graphicx Form with
     // sections; the old Controls sliders are in it).
+    // Settings: [-] [+] on its top border, at the right (collapse / expand every section).
+    auto settingsArea = [this]() {
+        return overlay()
+            .add(framed(controlsPanel, Layout(settings).padding(0, 1, 0, 1)))
+            .add(column()
+                     .add(row().add(spacer(), flex()).add(settingsCollapse, fixed(3)).add(settingsExpand, fixed(3)).add(spacer(), fixed(2)), fixed(1))
+                     .add(spacer(), flex()));
+    };
     Layout side = column()
                       .add(framed(listPanel, column().add(listTabs, fixed(1)).add(list, flex())), flex().atLeast(8))
-                      .add(framed(controlsPanel, Layout(settings).padding(0, 1, 0, 1)), flex(2).atLeast(10));
+                      .add(settingsArea(), flex(2).atLeast(10));
     // Narrow windows: no side bar; Settings (",", View) takes the main area's place.
-    Layout narrow = stack().add(mainArea).add(framed(controlsPanel, Layout(settings).padding(0, 1, 0, 1)))
+    Layout narrow = stack().add(mainArea).add(settingsArea())
                         .page([this]() { return settingsShown ? 1 : 0; });
     Layout body = responsive()
                       .when(110, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(40)))
@@ -2554,7 +2607,7 @@ void Ui::Impl::registerActions() {
                  }
              return;
          }
-         tune(radio.settings().frequency + step());
+         tune(stepped(1), false);
      })
         .key(KeyRight)
         .group("Tuning")
@@ -2586,7 +2639,7 @@ void Ui::Impl::registerActions() {
                  }
              return;
          }
-         tune(radio.settings().frequency - step());
+         tune(stepped(-1), false);
      })
         .key(KeyLeft)
         .group("Tuning")
@@ -2597,11 +2650,11 @@ void Ui::Impl::registerActions() {
         .help("tune one step down (DAB: the previous channel)");
     a.add("tune.up10", "Up ten steps", [this]() {
          stopScan();
-         tune(radio.settings().frequency + 10 * step());
+         tune(stepped(10), false);
      }).shiftKey(KeyRight).group("Tuning");
     a.add("tune.down10", "Down ten steps", [this]() {
          stopScan();
-         tune(radio.settings().frequency - 10 * step());
+         tune(stepped(-10), false);
      }).shiftKey(KeyLeft).group("Tuning");
     a.add("tune.mhzUp", "Up 1 MHz", [this]() {
          stopScan();
@@ -2611,8 +2664,8 @@ void Ui::Impl::registerActions() {
          stopScan();
          tune(radio.settings().frequency - 1e6, false);
      }).key(KeyPageDown).group("Tuning");
-    a.add("tune.stepUp", "Larger step", [this]() { stepIndex = std::min(kStepCount - 1, stepIndex + 1); }).key(KeyUp).group("Tuning");
-    a.add("tune.stepDown", "Smaller step", [this]() { stepIndex = std::max(0, stepIndex - 1); }).key(KeyDown).group("Tuning");
+    a.add("tune.stepUp", "Larger step", [this]() { setStepIndex(stepIndex + 1); }).key(KeyUp).group("Tuning");
+    a.add("tune.stepDown", "Smaller step", [this]() { setStepIndex(stepIndex - 1); }).key(KeyDown).group("Tuning");
     a.add("tune.type", "Type a frequency...", [this]() { askFrequency(); }).key(KeyEnter).key('f').keyText("Enter, f").group("Tuning");
     // (before Next mode: m is the FT8 / FT4 map while that decoder shows, the next mode otherwise)
     a.add("ftx.map", "FT8 / FT4 map, big", [this]() {
@@ -2979,8 +3032,8 @@ void Ui::Impl::registerActions() {
     // The frequency display: a click types a new one, the wheel tunes.
     app.onUnhandled = [this](const Event& e) {
         if (e.type == EventType::Mouse && freqText.bounds.contains(e.x, e.y)) {
-            if (e.button == MouseButton::WheelUp) tune(radio.settings().frequency + step());
-            else if (e.button == MouseButton::WheelDown) tune(radio.settings().frequency - step());
+            if (e.button == MouseButton::WheelUp) tune(stepped(1), false);
+            else if (e.button == MouseButton::WheelDown) tune(stepped(-1), false);
             else if (e.button == MouseButton::Left && e.action == MouseAction::Press) this->askFrequency();
         }
     };
@@ -3158,6 +3211,15 @@ void Ui::Impl::buildSettings() {
         .add("Stereo", stereo)
         .check("Decode RDS", &setRds)
         .add("Volume", volume)
+        .section("Display", false)
+        .choice("Theme", themeChoices, &setThemeIdx)
+        .choice("Color map", mapChoices, &setMapIdx)
+        .add("Zoom", zoom)
+        .add("WF floor", wfFloor)
+        .add("WF range", wfRange)
+        .choice("Trace", traceNames(), &setTrace)
+        .choice("Trace color", traceColorNames(), &setTraceColor)
+        .check("Hide DC spike", &setHideSpike)
         .section("Frequency Manager", false)
         .choice("List", fmListNames, &setFmList)
         .button("New list", [this]() { fmNewList(); })
@@ -3263,16 +3325,7 @@ void Ui::Impl::buildSettings() {
                 settings.note("Drag the markers on the audio spectrum to tune");
         }
     }
-    settings.section("Display", false)
-        .choice("Theme", themeChoices, &setThemeIdx)
-        .choice("Color map", mapChoices, &setMapIdx)
-        .add("Zoom", zoom)
-        .add("WF floor", wfFloor)
-        .add("WF range", wfRange)
-        .choice("Trace", traceNames(), &setTrace)
-        .choice("Trace color", traceColorNames(), &setTraceColor)
-        .check("Hide DC spike", &setHideSpike)
-        .section("VARA", false)
+    settings.section("VARA", false)
         .text("Levels", &varaLevels)
         .text("Bandwidths", &varaBandwidths)
         .text("Seeds", &varaSeedsText)
@@ -3333,6 +3386,17 @@ void Ui::Impl::buildSettings() {
     settings.onSectionToggle = [this](const std::string& title, bool open) { sectionFolds[title] = open; };
     settingsBuilt = true;
     fillFmBox();
+}
+
+// [-] / [+]: every Settings section closed or open (kept across rebuilds, as
+// a click on one title is).
+void Ui::Impl::setAllSections(bool open) {
+    const std::vector<std::string> titles = settings.sectionTitles();
+    for (size_t i = 0; i < titles.size(); ++i) {
+        settings.setSectionOpen(titles[i], open);
+        sectionFolds[titles[i]] = open;
+    }
+    app.relayout();
 }
 
 // The bound variables from the radio (every frame: keys, menus and the
@@ -3617,7 +3681,7 @@ void Ui::Impl::applySetting(const std::string& label) {
     } else if (label == "Mode") {
         setMode(kModes[std::max(0, std::min(kModeCount - 1, setModeIdx))]);
     } else if (label == "Snap interval") {
-        stepIndex = std::max(0, std::min(kStepCount - 1, setStep));
+        setStepIndex(setStep);
     } else if (label == "De-emphasis") {
         radio.setDeemphasis(setDeemph == 0 ? 0 : setDeemph == 1 ? 50 : 75);
     } else if (label == "Noise reduction") {
@@ -3650,12 +3714,29 @@ void Ui::Impl::setupControlBar() {
     tuneSpin.label = "Freq";
     tuneSpin.tooltip = "click the arrows (or turn the wheel) to tune by one step";
     tuneSpin.setFormat([](double v) { return formatShort(v); });
-    tuneSpin.onChange = [this](double v) { tune(v); };
+    tuneSpin.onChange = [this](double v) {  // its arrows: one step on the grid
+        const double f = radio.settings().frequency, d = v - f;
+        if (std::fabs(d - step()) < 0.5) tune(stepped(1), false);
+        else if (std::fabs(d + step()) < 0.5) tune(stepped(-1), false);
+        else tune(v);
+    };
     stepSpin.label = "Step";
     stepSpin.tooltip = "the tuning step";
     stepSpin.setRange(0, kStepCount - 1);
-    stepSpin.setFormat([](double v) { return formatShort(kSteps[std::max(0, std::min(kStepCount - 1, static_cast<int>(v + 0.5)))]); });
-    stepSpin.onChange = [this](double v) { stepIndex = std::max(0, std::min(kStepCount - 1, static_cast<int>(v + 0.5))); };
+    stepSpin.setFormat([this](double v) {
+        const int i = std::max(0, std::min(kStepCount - 1, static_cast<int>(v + 0.5)));
+        return formatShort(i == stepIndex ? step() : kSteps[i]);
+    });
+    stepSpin.onChange = [this](double v) {
+        const int i = static_cast<int>(v + 0.5);
+        if (i != stepIndex) setStepIndex(i);  // (the same index: a [match]ed step stays)
+    };
+    matchButton.label = "[match]";
+    matchButton.brackets = false;
+    matchButton.padded = false;
+    matchButton.solid = true;  // a button's own colour, side to side
+    matchButton.tooltip = "make the step the bandwidth (the filter's width)";
+    matchButton.onPress = [this]() { matchStep(); };
     filterSpin.label = "Filter";
     filterSpin.tooltip = "the receive filter's width";
     filterSpin.setFormat([](double v) { return formatShort(v); });
@@ -3682,6 +3763,16 @@ void Ui::Impl::setupControlBar() {
     muteToggle.label = "Mute";
     muteToggle.tooltip = "mute (Space)";
     muteToggle.onChange = [this](bool on) { radio.setMuted(on); };
+    settingsCollapse.label = "[-]";
+    settingsCollapse.brackets = false;
+    settingsCollapse.padded = false;
+    settingsCollapse.tooltip = "Settings: collapse every section";
+    settingsCollapse.onPress = [this]() { setAllSections(false); };
+    settingsExpand.label = "[+]";
+    settingsExpand.brackets = false;
+    settingsExpand.padded = false;
+    settingsExpand.tooltip = "Settings: expand every section";
+    settingsExpand.onPress = [this]() { setAllSections(true); };
     tuneButton.label = "\xE2\x9A\xA1 TUNE ATU";
     tuneButton.tooltip = "start the radio's antenna tuner (it transmits a low carrier while it tunes)";
     tuneButton.onPress = [this]() {
@@ -5107,7 +5198,6 @@ void Ui::Impl::update() {
     // The ATU button: lit while the radio tunes.
     if (radio.hasTuner()) {
         const int t = radio.tunerState();
-        swrGauge.setValue(radio.swr());
         tuneButton.active = t == 1;
         tuneButton.label = t == 1 ? "\xE2\x9A\xA1 TUNING\xE2\x80\xA6" : t < 0 ? "\xE2\x9A\xA1 TUNE (refused)" : "\xE2\x9A\xA1 TUNE ATU";
         if (t != lastTuner_ && lastTuner_ == 1)
@@ -5300,7 +5390,7 @@ void Ui::Impl::update() {
         if (snap.decoderOn && s.mode == dsp::Mode::USB && s.decoderShift > 0) {
             if (!probe || probe->kind() != snap.decoderKind) probe = dec::makeDecoder(snap.decoderKind);
             double toneHz = snap.decoder.toneHz > 0 ? snap.decoder.toneHz : (probe ? probe->audioCenterHz() : s.decoderShift);
-            Plot::Marker m = {s.frequency - s.decoderShift + toneHz, t.good, std::string()};
+            Plot::Marker m = {s.frequency - (radio.transceiver() ? 0 : s.decoderShift) + toneHz, t.good, std::string()};
             spectrum.markers.push_back(m);
         }
         spectrum.series[1].color = lerp(t.background, t.warn, 0.7);

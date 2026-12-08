@@ -42,7 +42,7 @@ public:
     IcomSim()
         : user("ham"), password("secret"), name("IC-705"), address(0xA4), atu(true), quiet(false), freqHz(14074000), mode(icom::ModeUsb), meter(120),
           loggedIn(false), loginFailed(false), streamRequests(0), civOpened(false), civClosed(false), tokenReturned(false),
-          disconnects(0), civFramesIn(0), tunes(0), rate(48000), hasScope(true), scopeHalfSpan(0), scopeOut(false), scopeRef(-9.5), deafMs(0), swrReading(48), running_(false) {
+          disconnects(0), civFramesIn(0), tunes(0), rate(48000), hasScope(true), scopeHalfSpan(0), scopeOut(false), scopeRef(-9.5), deafMs(0), running_(false) {
         for (int i = 0; i < 3; ++i) {
             fd_[i] = -1;
             seq_[i] = 1;
@@ -80,8 +80,6 @@ public:
     // A radio just connected that ignores scope commands for this long after
     // the CI-V stream opens (as the IC-7300MK2 did once), still sweeping.
     int deafMs;
-    // The SWR meter (15 12) while the ATU tunes, 0000-0255 (48 = SWR 1.5); 0 otherwise.
-    std::atomic<int> swrReading;
 
     int controlPort() const { return port_[0]; }
 
@@ -260,11 +258,6 @@ private:
             } else if (f.cmd == icom::CmdMeter && !f.data.empty() && f.data[0] == 0x02) {
                 std::vector<unsigned char> m(1, 0x02);
                 const std::vector<unsigned char> v = icom::intToBcd2(meter);
-                m.insert(m.end(), v.begin(), v.end());
-                civOut(icom::civFrame(me, address, icom::CmdMeter, m));
-            } else if (f.cmd == icom::CmdMeter && !f.data.empty() && f.data[0] == 0x12) {
-                std::vector<unsigned char> m(1, 0x12);
-                const std::vector<unsigned char> v = icom::intToBcd2(std::chrono::steady_clock::now() < tuneUntil_ ? swrReading.load() : 0);
                 m.insert(m.end(), v.begin(), v.end());
                 civOut(icom::civFrame(me, address, icom::CmdMeter, m));
             } else if (f.cmd == icom::CmdTuner && atu && !f.data.empty() && f.data[0] == 0x01) {
