@@ -336,6 +336,15 @@ struct Ui::Impl {
     // The FT8 / FT4 map big (m), in the same place, under the same strip.
     bool ftxMapFull = false;
     bool ftxMapScreen() const { return ft8MapOn() && ftxMapFull; }
+    // Weather fax / SSTV: the picture big (m), under the spectrum strip, in
+    // place of the spectrum and waterfall (the decoder panel then hidden:
+    // the same picture view moves up); s cycles Graphicx's pixel styles.
+    bool pictureBig = false;
+    bool pictureOn() const {
+        return decoderShown && snap.decoderOn && (snap.decoderKind == dec::Kind::Fax || snap.decoderKind == dec::Kind::Sstv);
+    }
+    bool pictureScreen() const { return pictureOn() && pictureBig; }
+    void cyclePictureStyle();
     void setupFtxDash();
     void updateFtxDash();
     ListBox decServices;
@@ -905,6 +914,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
                   : kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Isdbt || kind == dec::Kind::Dvbt2 ? PageServices
                   : kind == dec::Kind::Vara                          ? PageVara
                                                                      : PageText;
+    if (kind == dec::Kind::Fax || kind == dec::Kind::Sstv) pictureBig = store.get("picture_big", "0") == "1";
     if (kind == dec::Kind::Ft8 || kind == dec::Kind::Ft4) {
         ft8ViewSet = false;
         ft8MapAt = -1e9;
@@ -1465,6 +1475,25 @@ void Ui::Impl::setDecoderTitle(const std::string& title) {
     decStrip.title = title;
     decPicture.title = title;
     decServicesPanel.title = title;
+}
+
+namespace {
+// Graphicx's pixel styles, in the order s cycles them, with their stored names.
+const PixelMode kPictureModes[] = {PixelMode::HalfBlocks, PixelMode::Quadrants, PixelMode::Braille, PixelMode::Ascii, PixelMode::Dots};
+const char* const kPictureModeNames[] = {"half", "quadrants", "braille", "ascii", "dots"};
+const int kPictureModeCount = 5;
+int pictureModeIndex(PixelMode m) {
+    for (int i = 0; i < kPictureModeCount; ++i)
+        if (kPictureModes[i] == m) return i;
+    return 0;
+}
+}  // namespace
+
+void Ui::Impl::cyclePictureStyle() {
+    const int i = (pictureModeIndex(decPicture.mode) + 1) % kPictureModeCount;
+    decPicture.mode = kPictureModes[i];
+    store.set("picture_pixels", kPictureModeNames[i]);
+    say(std::string("picture: ") + (i == 0 ? "half blocks (best colour)" : kPictureModeNames[i]));
 }
 
 // A fax or SSTV picture on screen is kept as a PNG when the next one starts,
@@ -2199,6 +2228,11 @@ void Ui::Impl::build() {
     };
     decStrip.setOnTitleClick([this]() { openDecoderMenu(); });
     decPicture.setOnTitleClick([this]() { openDecoderMenu(); });
+    {
+        const std::string px = store.get("picture_pixels", "half");
+        for (int i = 0; i < kPictureModeCount; ++i)
+            if (px == kPictureModeNames[i]) decPicture.mode = kPictureModes[i];
+    }
     decServicesPanel.onTitleClick = [this]() { openDecoderMenu(); };
     decVaraPanel.onTitleClick = [this]() { openDecoderMenu(); };
     varaTimeline.lanes = {"data", "call", "control", "tone"};
@@ -2454,7 +2488,7 @@ void Ui::Impl::buildLayout() {
                                                            flex(2)),
                                                   flex())))
                              .page([this]() { return static_cast<int>(decoderPage); })
-                             .showIf([this]() { return decoderShown; });
+                             .showIf([this]() { return decoderShown && !pictureScreen(); });  // (m: the fax / SSTV picture up, big)
     // The FT8 / FT4 dashboard (p), under the spectrum and waterfall strip.
     Layout ftxFilters1 = row()
                              .add(ftxDistance, fit())
@@ -2520,7 +2554,8 @@ void Ui::Impl::buildLayout() {
                                                                .add(row().add(spacer(), fixed(1)).add(ftxLegend, fixed(ftxLegendWidth)).add(spacer(), flex()), fixed(1))
                                                                .add(spacer(), flex())),
                                                   flex()))
-                                    .page([this]() { return ftxMapScreen() ? 2 : ftxDashScreen() ? 1 : 0; }),
+                                    .add(column().add(strip(), fixed(kStripRows)).add(decPicture, flex()))
+                                    .page([this]() { return pictureScreen() ? 3 : ftxMapScreen() ? 2 : ftxDashScreen() ? 1 : 0; }),
                                 flex(5))
                            .add(audio, fixed(6))
                            .add(decoderArea, percent(33.4).atLeast(5));
@@ -2685,6 +2720,21 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return ftxMapFull; })
         .enabled([this]() { return ft8MapOn(); })
         .help("FT8 / FT4: the stations' map big, the spectrum and waterfall a strip above (m again: the spectrum)");
+    a.add("picture.big", "Fax / SSTV picture, big", [this]() {
+         pictureBig = !pictureBig;
+         store.set("picture_big", pictureBig ? "1" : "0");
+         app.relayout();
+     })
+        .key('m')
+        .group("Decoders")
+        .checked([this]() { return pictureBig; })
+        .enabled([this]() { return pictureOn(); })
+        .help("Weather fax / SSTV: the picture big under a strip of the spectrum (m again: back in the decoder panel)");
+    a.add("picture.style", "Fax / SSTV picture: pixel style", [this]() { cyclePictureStyle(); })
+        .key('s')
+        .group("Decoders")
+        .enabled([this]() { return pictureOn(); })
+        .help("Weather fax / SSTV: half blocks (best colour), quadrants, braille, ASCII, dots");
     a.add("mode.next", "Next mode", [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); })
         .key('m')
         .group("Tuning");
@@ -2858,6 +2908,8 @@ void Ui::Impl::registerActions() {
     decoderIds.push_back("tv.record");
     decoderIds.push_back("ftx.dashboard");
     decoderIds.push_back("ftx.map");
+    decoderIds.push_back("picture.big");
+    decoderIds.push_back("picture.style");
     decoderIds.push_back("decoder.off");
     a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
     a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
@@ -5529,6 +5581,8 @@ void Ui::Impl::update() {
         if (!d.mode.empty() && info.compare(0, d.mode.size(), d.mode) == 0) info = info.substr(d.mode.size());  // no "PSK31 ... PSK31"
         while (!info.empty() && info[0] == ' ') info.erase(0, 1);
         if (!info.empty()) title += "  " + info;
+        if (pictureOn())  // (the hints first: a long title is cut at its end)
+            title = std::string(pictureBig ? "[m - small]" : "[m - big]") + " [s - " + kPictureModeNames[pictureModeIndex(decPicture.mode)] + "]  " + title;
         title += "   (d: other decoder, D: off)";
         setDecoderTitle(title);
     }

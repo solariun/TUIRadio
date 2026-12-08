@@ -631,6 +631,45 @@ int main() {
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.2);
             check(!screen.contains("FT8 map"), "FT8 off: the map goes");
+            // SSTV / weather fax: m the picture big (the decoder panel gives its
+            // place up), s the pixel style through Graphicx's modes.
+            {
+                ui.app().trigger("decoder.SSTV");
+                run(ui, screen, 0.5);
+                check(screen.contains("[m - big] [s - half]"), "SSTV: the title shows m (big) and s (style)", screen.text());
+                int px = 0, pyBefore = -1, pyBig = -1;
+                screen.find("[m - big]", px, pyBefore);
+                const dsp::Mode modeBefore = radio.settings().mode;
+                const double sqlBefore = radio.settings().squelchDb;
+                screen.key('m');
+                run(ui, screen, 0.5);
+                screen.find("[m - small]", px, pyBig);
+                check(pyBig >= 9 && pyBig < pyBefore - 10 && radio.settings().mode == modeBefore && store.get("picture_big", "") == "1",
+                      "SSTV: m shows the picture big under the spectrum strip (the mode unchanged)",
+                      std::to_string(pyBefore) + " -> " + std::to_string(pyBig));
+                screen.key('s');
+                run(ui, screen, 0.3);
+                check(screen.contains("[s - quadrants]") && store.get("picture_pixels", "") == "quadrants" && radio.settings().squelchDb == sqlBefore,
+                      "SSTV: s goes to the next pixel style (not the squelch)", screen.text());
+                for (int k = 0; k < 3; ++k) screen.key('s');
+                run(ui, screen, 0.3);
+                check(screen.contains("[s - dots]"), "SSTV: s cycles on through braille and ASCII to dots");
+                screen.key('s');
+                run(ui, screen, 0.3);
+                check(screen.contains("[s - half]") && store.get("picture_pixels", "") == "half", "SSTV: and back to half blocks");
+                // The fax shares the big view and the style.
+                ui.app().trigger("decoder.FAX");
+                run(ui, screen, 0.5);
+                check(screen.contains("[m - small] [s - half]"), "FAX: the same big view (remembered)", screen.text());
+                screen.key('m');
+                run(ui, screen, 0.3);
+                int pyAfter = -1;
+                screen.find("[m - big]", px, pyAfter);
+                check(pyAfter > pyBig + 10 && store.get("picture_big", "") == "0", "FAX: m again: back in the decoder panel");
+                ui.app().trigger("decoder.off");
+                run(ui, screen, 0.2);
+                check(!screen.contains("[m - big]"), "picture decoders off: the hints go", screen.text());
+            }
             radio.tune(f0);
             screen.clickText("\xE2\x96\xB6 Source");
             screen.clickText("\xE2\x96\xB6 Radio");

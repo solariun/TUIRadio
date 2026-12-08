@@ -43,7 +43,7 @@ again, offscreen, with no hardware).
 | **Display** | big frequency, mode buttons, status lights (stereo, RDS, squelch, overload, recording, mute), S-meter with peak hold and level history, spectrum (braille plot with the passband shaded), waterfall (half blocks, 9 colormaps), band list (it follows the dial: the band you are in is highlighted), controls, RDS line, status line |
 | **Controls** | tuning by step / typed frequency / mouse click, step sizes 1 Hz to 1 MHz, 41 bands, volume, mute, squelch, RF gain or auto, filter width, zoom x1-x32, waterfall floor and range (auto floor), stereo/mono, bias-tee, direct sampling, ppm correction |
 | **Decoders** | CW (speed learned), RTTY (shift, speed and polarity found, or **tuned by hand**: drag **S** / **M** on the audio spectrum, or set tones, shift, speed and polarity in *Settings > Decoder*), PSK31/63/125 (speed picked, AFC), NAVTEX (whole messages), DSC (ships' calls), Hellschreiber (picture); in a panel under the waterfall, or printed with `--headless` |
-| **Pictures** | weather fax (60–240 LPM, automatic slant) and SSTV (Martin M1/M2, Scottie S1/S2, PD90, PD120) drawn in the panel as they arrive and saved as PNG (`tuiradio-FAX-…png`, `tuiradio-SSTV-…png`) when each one ends |
+| **Pictures** | weather fax (60–240 LPM, automatic slant) and SSTV (Martin M1/M2, Scottie S1/S2, PD90, PD120) drawn in the panel as they arrive and saved as PNG (`tuiradio-FAX-…png`, `tuiradio-SSTV-…png`) when each one ends; **m** shows the picture big under a strip of the spectrum (m again: back in the panel), **s** cycles the pixel style: half blocks (best colour), quadrants, braille, ASCII, dots (both remembered, shared by fax and SSTV; the panel's title shows `[m - big] [s - half]`) |
 | **Time and clock** | CHU, WWV/WWVH and RWM: the time and the computer clock's error (±2.5 ms); **T** (or *Set clock*) corrects the clock shown in the header (marked •), kept with its learned drift in `clock.txt` |
 | **AX.25 / APRS** | packet radio at 1200 Bd (VHF, e.g. APRS 144.800 / 144.390 MHz in NFM), 300 Bd (HF) and 9600 Bd: every frame with its path, and APRS positions (also Mic-E and compressed), weather, messages, status, objects, items and telemetry in plain words; built on [AX25Toolkit](https://github.com/solariun/AX25Toolkit) |
 | **Aviation** | ACARS (AM, 131.550 / 131.725 MHz …) and VDL2 (every channel 136.6–137 MHz at once): registrations, flights, labels, message text, aircraft countries |
@@ -281,7 +281,7 @@ make
 ```
 
 Only a C++11 compiler and `make` are needed: no libraries. (`git clone --recursive` works
-too; it also fetches SpeedX's own submodules, which TUIRadio does not use.)
+too; it also fetches SpeedX's own submodules, which TUIRadio does not use.) Every `make` first fetches / updates the submodules (`git submodule update --init --recursive`); `make UPDATE=0` skips that.
 
 - **Linux:** the binary is **fully static** (`-static`): copy `bin/tuiradio` to any
   Linux of the same CPU architecture. USB uses the kernel's usbfs and sound the
