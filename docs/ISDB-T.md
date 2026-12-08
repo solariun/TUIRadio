@@ -37,8 +37,8 @@ IQ (any rate 1.02–20 MS/s) ─ mix the channel to 0 Hz ─ decimate / resample
 * **← / →** step the channels (TV 7–13 on VHF, 14–51 on UHF); **n** scans every channel
   (2 s each, up to 5 s more where there is a signal), lists what it found in the decoder
   panel and tunes to the best. **j / k** or a click choose the service.
-* *Decoder ▾ > TV picture: pixel style* cycles half blocks (best colour), quadrants and
-  Braille. *Save picture* keeps the frame shown as a PNG.
+* *Decoder ▾ > TV picture: pixel style* cycles half blocks (best colour), quadrants,
+  Braille and dots (braille dots alone over the panel, dithered: the look of a fastfetch logo). *Save picture* keeps the frame shown as a PNG.
 * The **Channels** tab lists the channels ("Brazil ISDB-Tb channels").
 * Try it with no hardware: `bin/tuiradio --demo -f 473.143M --decoder isdbt`. The demo band
   has a one-seg station on channel 14: a test card with a clock and a moving ball, its

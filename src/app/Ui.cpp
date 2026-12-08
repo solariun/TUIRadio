@@ -430,7 +430,7 @@ struct Ui::Impl {
     bool rttyTones(double& mark, double& space) const;  // the tones shown (found or set)
     void loadRtty();
     std::string fmList = kDefaultList;  // the Frequency Manager's list being edited (D36)
-    int setTrace = 1;                   // 0 Line (thin dots), 1 Shaded (a soft glow under it), 2 Filled, 3 ASCII (+ glow), 4 ASCII line
+    int setTrace = 1;                   // 0 Line (thin dots), 1 Shaded (a soft glow under it), 2 Filled, 3 ASCII (+ glow), 4 ASCII line, 5 Dots (a halftone of dots under it)
     // Frequency Manager (D36): the list being edited, its bookmarks.
     std::vector<std::string> fmListNames;
     int setFmList = 0, setFmDisplay = 0;  // display: 0 top, 1 bottom, 2 off
@@ -471,6 +471,7 @@ struct Ui::Impl {
                                : setTrace == 2 ? Plot::Style::Filled
                                : setTrace == 3 ? Plot::Style::Ascii
                                : setTrace == 4 ? Plot::Style::AsciiLine
+                               : setTrace == 5 ? Plot::Style::Dots
                                                : Plot::Style::Shaded;
         spectrum.style = st;
         audioSpectrum.style = Plot::Style::Line;  // the sound's spectrum: always the thin line (Gustavo)
@@ -2128,7 +2129,10 @@ void Ui::Impl::build() {
     tvPicture.keepAspect = true;
     {
         const std::string px = store.get("tv_pixels", "half");
-        tvPicture.mode = px == "quadrants" ? PixelMode::Quadrants : px == "braille" ? PixelMode::Braille : PixelMode::HalfBlocks;
+        tvPicture.mode = px == "quadrants" ? PixelMode::Quadrants
+                         : px == "braille" ? PixelMode::Braille
+                         : px == "dots"    ? PixelMode::Dots
+                                           : PixelMode::HalfBlocks;
     }
     tvNow.wrap = true;
     tvNoPicture.align = Align::Center;
@@ -2295,7 +2299,7 @@ void Ui::Impl::build() {
     setOffsetMode = setOffsetMhz <= 0 ? 0 : std::fabs(setOffsetMhz - 120) < 1e-6 ? 2 : std::fabs(setOffsetMhz - 125) < 1e-6 ? 3 : 1;
     {
         const std::string tr = store.get("trace", "shaded");
-        setTrace = tr == "line" ? 0 : tr == "filled" ? 2 : tr == "ascii" ? 3 : tr == "ascii_line" ? 4 : 1;
+        setTrace = tr == "line" ? 0 : tr == "filled" ? 2 : tr == "ascii" ? 3 : tr == "ascii_line" ? 4 : tr == "dots" ? 5 : 1;
         const std::string tc = store.get("trace_color", "theme");
         setTraceColor = 0;  // (an unknown name: the theme's)
         for (int i = 0; i < kTraceColorCount; ++i)
@@ -2820,15 +2824,19 @@ void Ui::Impl::registerActions() {
     a.add("tv.pixels", "TV picture: pixel style", [this]() {
          tvPicture.mode = tvPicture.mode == PixelMode::HalfBlocks ? PixelMode::Quadrants
                           : tvPicture.mode == PixelMode::Quadrants ? PixelMode::Braille
+                          : tvPicture.mode == PixelMode::Braille   ? PixelMode::Dots
                                                                    : PixelMode::HalfBlocks;
-         const char* name = tvPicture.mode == PixelMode::Quadrants ? "quadrants" : tvPicture.mode == PixelMode::Braille ? "braille" : "half";
+         const char* name = tvPicture.mode == PixelMode::Quadrants ? "quadrants"
+                            : tvPicture.mode == PixelMode::Braille ? "braille"
+                            : tvPicture.mode == PixelMode::Dots    ? "dots"
+                                                                   : "half";
          store.set("tv_pixels", name);
          say(std::string("TV picture: ") + (tvPicture.mode == PixelMode::HalfBlocks ? "half blocks (best colour)" : name));
      })
         .group("Decoders")
         .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Isdbt; })
         .label([this]() {
-            return std::string("TV picture: ") + (tvPicture.mode == PixelMode::HalfBlocks ? "half blocks" : tvPicture.mode == PixelMode::Quadrants ? "quadrants" : "braille") + " (change)";
+            return std::string("TV picture: ") + (tvPicture.mode == PixelMode::HalfBlocks ? "half blocks" : tvPicture.mode == PixelMode::Quadrants ? "quadrants" : tvPicture.mode == PixelMode::Braille ? "braille" : "dots") + " (change)";
         });
     a.add("ftx.dashboard", "FT8 / FT4 dashboard", [this]() {
          ftxDashFull = !ftxDashFull;
@@ -3108,6 +3116,7 @@ std::vector<std::string> traceNames() {
     n.push_back("Filled");
     n.push_back("ASCII");   // plain characters ' - _ | over the same glow
     n.push_back("ASCII line");  // those characters alone, no background
+    n.push_back("Dots");        // the line over a halftone of braille dots, denser higher up
     return n;
 }
 
@@ -3658,9 +3667,9 @@ void Ui::Impl::applySetting(const std::string& label) {
         applyTraceColor();
         store.set("trace_color", setTraceColor == 0 ? std::string("theme") : std::string(kTraceColors[setTraceColor - 1].name));
     } else if (label == "Trace") {
-        setTrace = setTrace >= 0 && setTrace <= 4 ? setTrace : 1;
+        setTrace = setTrace >= 0 && setTrace <= 5 ? setTrace : 1;
         applyTrace();
-        const char* const names[] = {"line", "shaded", "filled", "ascii", "ascii_line"};
+        const char* const names[] = {"line", "shaded", "filled", "ascii", "ascii_line", "dots"};
         store.set("trace", names[setTrace]);
     } else if (label == "Baseband filter") {
         if (setBaseband >= 0 && setBaseband < static_cast<int>(filterChoices.size()))
