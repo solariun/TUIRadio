@@ -26,16 +26,7 @@
 #
 # Variables: GRAPHICX=path (default external/Graphicx), SPEEDX=path (default
 # external/SpeedX), STATIC=0 (Linux:
-# dynamic), PREFIX=..., CXX=..., UPDATE=0 (do not fetch / update the git
-# submodules first, which every make does by default)
-
-# Submodules: `make` fetches / updates them (recursively) first; `make UPDATE=0` leaves them alone.
-UPDATE ?= 1
-ifeq ($(UPDATE),1)
-ifneq ($(wildcard .git),)
-SUBMODULES_UPDATED := $(shell git submodule sync --recursive >/dev/null 2>&1; git submodule update --init --recursive >/dev/null 2>&1 || echo "warning: git submodule update failed (offline?); building with the submodules as they are; UPDATE=0 skips this" >&2)
-endif
-endif
+# dynamic), PREFIX=..., CXX=...
 
 CXX      ?= c++
 GRAPHICX ?= external/Graphicx
