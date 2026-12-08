@@ -25,6 +25,9 @@
 //                   USBDEVFS_REAPURBNDELAY, hands the data to the callback
 //                   and resubmits.  stopStream() cancels them with
 //                   USBDEVFS_DISCARDURB and waits until all are reaped.
+//    startIsoStream() The same with isochronous URBs (USBDEVFS_URB_TYPE_ISO,
+//                   ISO_ASAP), one packet descriptor per microframe; the
+//                   callback gets each packet that arrived.
 //
 //  How it fits in
 //  --------------
@@ -132,7 +135,8 @@ std::string errnoText(int err) {
 class LinuxDevice : public Device {
 public:
     LinuxDevice(int fd, int interfaceNumber, bool detachedKernelDriver)
-        : fd_(fd), interface_(interfaceNumber), detachedKernelDriver_(detachedKernelDriver), running_(false) {}
+        : fd_(fd), interface_(interfaceNumber), detachedKernelDriver_(detachedKernelDriver), running_(false),
+          endpoint_(0), iso_(false), packetSize_(0), packets_(0) {}
 
     ~LinuxDevice() {
         stopStream();
@@ -192,8 +196,48 @@ public:
         return result;
     }
 
+    bool reset() {
+        stopStream();
+        if (ioctl(fd_, USBDEVFS_RESET, 0) < 0) {
+            setError("USB reset failed: " + errnoText(errno));
+            return false;
+        }
+        return true;
+    }
+
+    bool setAltSetting(int alt) {
+        struct usbdevfs_setinterface set;
+        set.interface = static_cast<unsigned int>(interface_);
+        set.altsetting = static_cast<unsigned int>(alt);
+        if (alt < 0 || ioctl(fd_, USBDEVFS_SETINTERFACE, &set) < 0) {
+            setError("USB: cannot select alternate setting: " + errnoText(errno));
+            return false;
+        }
+        return true;
+    }
+
+    bool startIsoStream(std::uint8_t endpoint, std::size_t packetSize, int packetsPerTransfer, int transfers,
+                        BulkCallback callback) {
+        stopStream();
+        if (packetSize == 0 || packetSize > 3u * 1024u || packetsPerTransfer < 8 || packetsPerTransfer > 128 ||
+            packetsPerTransfer % 8 != 0) {
+            setError("startIsoStream: bad packet size or count");
+            return false;
+        }
+        iso_ = true;
+        packetSize_ = packetSize;
+        packets_ = packetsPerTransfer;
+        return begin(endpoint, packetSize * static_cast<std::size_t>(packetsPerTransfer), transfers, callback);
+    }
+
     bool startStream(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) {
         stopStream();
+        iso_ = false;
+        packets_ = 0;
+        return begin(endpoint, transferSize, transfers, callback);
+    }
+
+    bool begin(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) {
         if (transfers < 1 || transfers > 256 || transferSize == 0 || transferSize > kMaxTransfer) {
             setError("startStream: bad transfer count or size");
             return false;
@@ -204,7 +248,11 @@ public:
         // must stay at a fixed address while the kernel owns them, so the
         // vectors are sized once here and never resized while streaming.
         buffers_.assign(static_cast<std::size_t>(transfers), std::vector<std::uint8_t>(transferSize));
-        urbs_.assign(static_cast<std::size_t>(transfers), usbdevfs_urb());
+        // (An isochronous URB carries its packet descriptors after it.)
+        const std::size_t urbBytes =
+            sizeof(usbdevfs_urb) + static_cast<std::size_t>(packets_) * sizeof(usbdevfs_iso_packet_desc);
+        urbs_.assign(static_cast<std::size_t>(transfers),
+                     std::vector<std::uint64_t>((urbBytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t)));
         inFlight_.assign(static_cast<std::size_t>(transfers), false);
 
         running_.store(true);
@@ -234,9 +282,15 @@ public:
 private:
     // Fills in and submits URB number `i`.
     bool submit(std::size_t i) {
-        usbdevfs_urb& urb = urbs_[i];
-        std::memset(&urb, 0, sizeof urb);
+        usbdevfs_urb& urb = *urbAt(i);
+        std::memset(&urb, 0, urbs_[i].size() * sizeof(std::uint64_t));
         urb.type = USBDEVFS_URB_TYPE_BULK;
+        if (iso_) {
+            urb.type = USBDEVFS_URB_TYPE_ISO;
+            urb.flags = USBDEVFS_URB_ISO_ASAP;
+            urb.number_of_packets = packets_;
+            for (int k = 0; k < packets_; ++k) urb.iso_frame_desc[k].length = static_cast<unsigned int>(packetSize_);
+        }
         urb.endpoint = endpoint_;
         urb.buffer = &buffers_[i][0];
         urb.buffer_length = static_cast<int>(buffers_[i].size());
@@ -274,7 +328,14 @@ private:
             if (i >= urbs_.size()) continue;  // cannot happen; be defensive
             inFlight_[i] = false;
             bool keep = running_.load();
-            if (done->status == 0 && done->actual_length > 0 && keep && callback_) {
+            if (iso_ && done->status != -ENODEV && done->status != -ESHUTDOWN) {
+                // Each packet's data is at its slot (k x packet size).
+                for (int k = 0; k < packets_ && keep && callback_; ++k) {
+                    const usbdevfs_iso_packet_desc& d = done->iso_frame_desc[k];
+                    std::size_t n = std::min(static_cast<std::size_t>(d.actual_length), packetSize_);
+                    if (d.status == 0 && n > 0) callback_(&buffers_[i][static_cast<std::size_t>(k) * packetSize_], n);
+                }
+            } else if (done->status == 0 && done->actual_length > 0 && keep && callback_) {
                 std::size_t n = std::min(static_cast<std::size_t>(done->actual_length), buffers_[i].size());
                 callback_(&buffers_[i][0], n);
             } else if (done->status == -EPIPE && keep) {
@@ -312,7 +373,7 @@ private:
         running_.store(false);
         // Cancel whatever is still with the kernel...
         for (std::size_t i = 0; i < urbs_.size(); ++i) {
-            if (inFlight_[i]) ioctl(fd_, USBDEVFS_DISCARDURB, &urbs_[i]);
+            if (inFlight_[i]) ioctl(fd_, USBDEVFS_DISCARDURB, urbAt(i));
         }
         // ...and reap it (discarded URBs still have to be reaped).  Give up
         // after ~2 s so an unplugged stick cannot hang the program.
@@ -340,7 +401,12 @@ private:
     BulkCallback callback_;
     unsigned char endpoint_;
     std::vector<std::vector<std::uint8_t> > buffers_;
-    std::vector<usbdevfs_urb> urbs_;
+    // URB storage (8-byte aligned; room for the iso packet descriptors).
+    std::vector<std::vector<std::uint64_t> > urbs_;
+    usbdevfs_urb* urbAt(std::size_t i) { return reinterpret_cast<usbdevfs_urb*>(&urbs_[i][0]); }
+    bool iso_;
+    std::size_t packetSize_;
+    int packets_;
     std::vector<bool> inFlight_;  // touched only by the stream thread while it runs
     mutable std::mutex errorMutex_;
     std::string error_;

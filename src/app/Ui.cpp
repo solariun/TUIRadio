@@ -408,6 +408,7 @@ struct Ui::Impl {
     // A receiver with gain stages (a HackRF, D35): its own rows.
     int setLna = 16, setVga = 24, setBaseband = 0;
     bool setAmp = false;
+    std::string vgaLabel = "VGA gain", ampLabel = "Amp (+14 dB)";  // (an MSi2500: "IF gain", "Mixer (+19 dB)")
     std::vector<double> filterChoices;  // Hz; index 0 = automatic
     std::string settingsSourceId;       // the receiver the Source rows were built for
     int followedBand = -1, followedTab = -1;  // the Bands list follows the dial (the last band / tab seen)
@@ -3124,6 +3125,10 @@ std::vector<double> ratesFor(const std::string& id, double current) {
     } else if (id.compare(0, 7, "hackrf:") == 0) {
         const double k[] = {2000000, 2031746, 2048000, 4000000, 8000000, 10000000, 12500000, 16000000, 20000000};
         r.assign(k, k + sizeof k / sizeof k[0]);
+    } else if (id.compare(0, 4, "msi:") == 0) {
+        // (14-bit samples up to 6 MS/s, 8-bit above)
+        const double k[] = {1536000, 2000000, 2048000, 2400000, 3000000, 4000000, 5000000, 6000000, 8000000, 10000000};
+        r.assign(k, k + sizeof k / sizeof k[0]);
     }
     bool listed = false;
     for (size_t i = 0; i < r.size() && !listed; ++i) listed = std::fabs(r[i] - current) < 1;
@@ -3241,11 +3246,13 @@ void Ui::Impl::buildSettings() {
     }
     if (stages) {
         const GainStageLimits lim = radio.gainStageLimits();
+        vgaLabel = lim.vgaName.empty() ? std::string("VGA gain") : lim.vgaName;
+        ampLabel = lim.ampName.empty() ? std::string("Amp (+14 dB)") : lim.ampName;
         settings.choice("Baseband filter", filterNames, &setBaseband)
             .number("PPM correction", &setPpm, -200, 200)
             .slider("LNA gain", 0, lim.maxLna, &setLna, lim.lnaStep)
-            .slider("VGA gain", 0, lim.maxVga, &setVga, lim.vgaStep)
-            .check("Amp (+14 dB)", &setAmp)
+            .slider(vgaLabel, 0, lim.maxVga, &setVga, lim.vgaStep)
+            .check(ampLabel, &setAmp)
             .add("Auto gain", autoGain)
             .add("Bias T", biasTee);
     } else {
@@ -3655,7 +3662,7 @@ void Ui::Impl::applySetting(const std::string& label) {
         radio.setOffsetTuning(setOffsetTuning);
     } else if (label == "RTL AGC") {
         radio.setRtlAgc(setRtlAgc);
-    } else if (label == "LNA gain" || label == "VGA gain" || label == "Amp (+14 dB)") {
+    } else if (label == "LNA gain" || label == vgaLabel || label == ampLabel) {
         const GainStages g = {setLna, setVga, setAmp, 0};
         radio.setGainStages(g);
         autoGain.checked = false;

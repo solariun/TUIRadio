@@ -8,9 +8,10 @@
 //
 //  What this file does
 //  -------------------
-//  Declares usb::Device, the small piece of USB the RTL-SDR driver needs:
-//  finding a device by vendor/product id, vendor control transfers, and a
-//  continuous stream of bulk-IN transfers delivered to a callback.
+//  Declares usb::Device, the small piece of USB the drivers need: finding a
+//  device by vendor/product id, vendor control transfers, and a continuous
+//  stream of bulk-IN (RTL-SDR, HackRF) or isochronous-IN (MSi2500) transfers
+//  delivered to a callback.
 //
 //  How it fits in
 //  --------------
@@ -19,7 +20,7 @@
 //                   kernel interface libusb uses; works in a fully static
 //                   binary.  Detaches the dvb_usb_rtl28xxu TV driver.
 //    UsbMac.cpp     macOS IOKit (IOUSBDeviceInterface / IOUSBInterface).
-//  rtlsdr::RtlSdr (src/rtlsdr) is the only user.
+//  Used by rtlsdr::RtlSdr, hackrf::HackRf and msisdr::MsiSdr.
 //
 //  Contributing
 //  ------------
@@ -74,6 +75,31 @@ public:
     // bytes each, resubmitted as they complete, and calls `callback` for
     // every completed one, in order, from a thread of its own.
     virtual bool startStream(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) = 0;
+    // Selects alternate setting `alt` of the claimed interface (an
+    // isochronous endpoint usually exists only in a non-zero one).
+    virtual bool setAltSetting(int alt) {
+        (void)alt;
+        return false;
+    }
+
+    // Starts `transfers` concurrent isochronous-IN transfers of
+    // `packetsPerTransfer` (micro)frames of up to `packetSize` bytes each
+    // (a high-speed high-bandwidth endpoint: up to 3 x 1024), resubmitted as
+    // they complete.  `callback` gets every packet that arrived (with its
+    // own length, which may be short), in order, from a thread of its own.
+    // `packetsPerTransfer` must be a multiple of 8 (one 1 ms frame of
+    // high-speed microframes).  stopStream() stops it.
+    virtual bool startIsoStream(std::uint8_t endpoint, std::size_t packetSize, int packetsPerTransfer, int transfers,
+                                BulkCallback callback) {
+        (void)endpoint, (void)packetSize, (void)packetsPerTransfer, (void)transfers, (void)callback;
+        return false;
+    }
+
+    // Resets the device on the bus: it disconnects and enumerates again, so
+    // this Device is unusable afterwards (find and open it again, after a
+    // second or so).  For hardware stuck in a state nothing else clears.
+    virtual bool reset() { return false; }
+
     // Stops the stream and waits for its thread.  Safe to call twice.
     virtual void stopStream() = 0;
 

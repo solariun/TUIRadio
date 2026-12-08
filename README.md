@@ -37,7 +37,7 @@ again, offscreen, with no hardware).
 
 | | |
 |---|---|
-| **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, and the Elonics E4000 of the Nooelec NESDR SMArt XTR) and the **HackRF One** (1 MHz–6 GHz), each through our own driver; the **Device ▾** menu (first in the toolbar, or I) lists what is plugged in and switches while running; a receiver (RTL-SDR, HackRF, SDRconnect, rtl_tcp) that fails, is unplugged or is not there yet is **reopened every 5 seconds** (the program keeps running, the status bar says so, and the radio carries on where it was); `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
+| **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, and the Elonics E4000 of the Nooelec NESDR SMArt XTR) the **HackRF One** (1 MHz–6 GHz) and **MSi2500 boards** (the MSI.SDR clones and the first SDRplay RSP1: 100 kHz–2 GHz, 14-bit samples up to 6 MS/s, 8-bit up to 10), each through our own driver; the **Device ▾** menu (first in the toolbar, or I) lists what is plugged in and switches while running; a receiver (RTL-SDR, HackRF, MSi2500, SDRconnect, rtl_tcp) that fails, is unplugged or is not there yet is **reopened every 5 seconds** (the program keeps running, the status bar says so, and the radio carries on where it was); `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
 | **Network server** | any receiver shared on the network (*Device > Share this receiver*, or `--server` with no interface, to leave running): rtl_tcp protocol, so TUIRadio **and** SDR++, GQRX, SDR#, OpenWebRX connect to it; announced every 2 s, and *Device > Network servers* lists what it hears (name, receiver, frequency, rate, clients) to pick and connect |
 | **Modes** | WFM with stereo and **RDS** (station name, programme type, radio text, clock), NFM, AM, SAM (synchronous AM), USB, LSB, CW |
 | **Display** | big frequency, mode buttons, status lights (stereo, RDS, squelch, overload, recording, mute), S-meter with peak hold and level history, spectrum (braille plot with the passband shaded), waterfall (half blocks, 9 colormaps), band list (it follows the dial: the band you are in is highlighted), controls, RDS line, status line |
@@ -295,17 +295,21 @@ too; it also fetches SpeedX's own submodules, which TUIRadio does not use.) Ever
   (libSystem, libc++, IOKit, CoreFoundation, AudioToolbox); nothing to install.
   `make check-static` shows the list.
 
-`make tools` builds `bin/rtl-probe` and `bin/hackrf-probe` (find a stick or a
+`make tools` builds `bin/rtl-probe`, `bin/hackrf-probe` and `bin/msi-probe` (find a stick or a
 board, stream 2 s, report the rate) and `bin/dvbt2-testfile` (a DVB-T2 multiplex with
 sound as an IQ file, to try the DVB-T2 decoder with no antenna:
 [docs/DVB-T2.md](docs/DVB-T2.md)); `make test` runs every test.
-`bin/tuiradio --list` shows every RTL-SDR stick and HackRF board; `--device N`
-or `--hackrf N` picks one. Without one of those, TUIRadio opens the stick or
+`bin/tuiradio --list` shows every RTL-SDR stick, HackRF and MSi2500 board; `--device N`,
+`--hackrf N` or `--msi N` picks one. Without one of those, TUIRadio opens the stick or
 board used last (saved by serial as `device`, with its sample rate) when it is
-plugged in; else the first RTL-SDR stick, else the first HackRF. A sample rate
+plugged in; else the first RTL-SDR stick, else the first HackRF, else the first MSi2500
+board. A sample rate
 a stick cannot run (a HackRF's 20 MS/s on an RTL-SDR) is refused and the stick
 stays at its own. On a HackRF, `-g DB` is split over LNA, VGA and amplifier, and `-g auto`
-turns on the driver's software gain control.
+turns on the driver's software gain control. An MSi2500 board's gain is three stages too
+(LNA 24 dB, mixer 19 dB, IF 0–59 dB); the board has no gain control of its own, so TUIRadio's
+*Auto gain* looks at the level four times a second and moves the total (6 dB down at once
+when it clips, 2 dB at a time towards -30 dBFS otherwise).
 
 ### Linux: give your user the stick
 
@@ -313,6 +317,8 @@ turns on the driver's software gain control.
 echo 'blacklist dvb_usb_rtl28xxu' | sudo tee /etc/modprobe.d/rtl-sdr-blacklist.conf
 echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-rtlsdr.rules
 echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="6089", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-hackrf.rules
+echo 'blacklist msi2500' | sudo tee /etc/modprobe.d/blacklist-msi2500.conf
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="2500", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-msi2500.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
@@ -354,7 +360,7 @@ windows). Display comes right under Radio:
 
 | Section | Options |
 |---|---|
-| **Source** | only what the current receiver has. Every receiver: device (and *Refresh devices*), sample rate, PPM correction, **IQ correction** (removes the DC offset), **Invert IQ** (puts a mirrored spectrum right), offset mode and MHz (SpyVerter, Ham It Up or a custom upconverter). **RTL-SDR:** direct sampling (off / I / Q), gain, tuner AGC, bias-T, **offset tuning** (E4000: moves the DC spike out of the band), **RTL AGC** (the RTL2832U's digital AGC). **HackRF:** **baseband filter** (Auto or 1.75–28 MHz), **LNA gain** (0–40 dB, steps of 8), **VGA gain** (0–62 dB, steps of 2), **Amp** (+14 dB), **Auto gain** (the driver's software control), bias-T (antenna power). The HackRF keeps its own gain (default LNA 16, VGA 24, amp off, as SDR++), so switching receivers never carries one board's gain to the other |
+| **Source** | only what the current receiver has. Every receiver: device (and *Refresh devices*), sample rate, PPM correction, **IQ correction** (removes the DC offset), **Invert IQ** (puts a mirrored spectrum right), offset mode and MHz (SpyVerter, Ham It Up or a custom upconverter). **RTL-SDR:** direct sampling (off / I / Q), gain, tuner AGC, bias-T, **offset tuning** (E4000: moves the DC spike out of the band), **RTL AGC** (the RTL2832U's digital AGC). **HackRF:** **baseband filter** (Auto or 1.75–28 MHz), **LNA gain** (0–40 dB, steps of 8), **VGA gain** (0–62 dB, steps of 2), **Amp** (+14 dB), **Auto gain** (the driver's software control), bias-T (antenna power). **MSi2500:** IF filter (Auto or 200 kHz–8 MHz) as *Baseband filter*, **LNA gain** (0 / 24 dB), **IF gain** (0–59 dB), **Mixer** (+19 dB), **Auto gain** (TUIRadio's). The HackRF keeps its own gain (default LNA 16, VGA 24, amp off, as SDR++), so switching receivers never carries one board's gain to the other |
 | **Radio** | mode (WFM, NFM, AM, SAM, USB, LSB, CW, **DSB**, **RAW**), bandwidth, snap interval (the tuning step), de-emphasis (none / 50 / 75 µs), squelch, noise reduction, **high pass** (300 Hz), **low pass** (WFM 15 kHz), stereo, **decode RDS**, volume |
 | **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone; *Dots*: the line over a halftone of braille dots, denser and brighter higher up, as a fastfetch logo. *Line*, *ASCII line* and *Dots* leave the background as it is), hide the DC spike |
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
@@ -496,9 +502,10 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 
 | Library | What it is |
 |---|---|
-| [`libtuiradio-usb`](src/rtlsdr/README.md) | USB without libusb (Linux usbfs, macOS IOKit), for both drivers |
+| [`libtuiradio-usb`](src/rtlsdr/README.md) | USB without libusb (Linux usbfs, macOS IOKit; bulk and isochronous), for the three drivers |
 | [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver: R820T/R820T2/R828D and E4000 tuners behind one tuner interface |
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
+| [`libtuiradio-msisdr`](src/msisdr/README.md) | the MSi2500 / MSi001 driver: MSI.SDR, SDRplay RSP1 (no libmirisdr) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
 | [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-dtv`](src/dtv/README.md) | digital TV: an ISDB-T one-seg receiver (OFDM, TMCC, de-interleavers, Viterbi, Reed-Solomon) and a DVB-T2 receiver (P1, L1, pilots, rotated constellations, LDPC / BCH with worker threads), their modulators for tests, MPEG transport stream and PSI/SI tables (ISDB and DVB: Annex A text, channel numbers, CA), an H.264 Baseline decoder, an HEVC Main / Main 10 decoder (tiles on threads), LATM / ADTS audio framing |
@@ -517,6 +524,7 @@ WAV file with any decoder).
 ```
 src/usb/      USB without libusb: UsbLinux.cpp (usbfs ioctls), UsbMac.cpp (IOKit)
 src/hackrf/   the HackRF driver: HackRf (public class; the firmware's vendor requests)
+src/msisdr/   the MSi2500 / MSi001 driver: MsiSdr (public class; register words, isochronous stream)
 src/rtlsdr/   the RTL-SDR driver: Rtl2832u (demodulator chip), Tuner (the tuner contract), R82xx and
               E4000 (tuners), RtlSdr (public class)
 src/dsp/      signal processing: FFT, filters, demodulators, RDS, spectrum, demo band; AudioFilters,
@@ -531,7 +539,7 @@ src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls 
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
               labels, log), Bands, Options, WorldMap (the built-in map), main
-tools/        rtl-probe, hackrf-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth)
+tools/        rtl-probe, hackrf-probe, msi-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
               test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara, test_speedx,

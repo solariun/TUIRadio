@@ -12,6 +12,8 @@
 //  centre frequency, from one of:
 //    RtlSource    an RTL-SDR stick (src/rtlsdr, our own driver)
 //    HackRfSource a HackRF One (src/hackrf, our own driver)
+//    MsiSource    an MSi2500 / MSi001 board (MSI.SDR, SDRplay RSP1;
+//                 src/msisdr, our own driver)
 //    TcpSource    an rtl_tcp server on the network (host:port)
 //    FileSource   a recording of raw u8 IQ (.cu8 / .iq / .bin; rtl_sdr's
 //                 output), played in real time, looping
@@ -65,16 +67,19 @@ private:
     std::atomic<unsigned> dropped_;
 };
 
-// A receiver's separate gain stages (a HackRF: LNA, VGA, RF amplifier).
+// A receiver's separate gain stages (a HackRF: LNA, VGA, RF amplifier; an
+// MSi2500 board: LNA, IF gain, mixer).
 struct GainStages {
     int lna, vga;  // dB
     bool amp;
     int ampDb;     // what the amplifier adds when on (filled by the source)
     int total() const { return lna + vga + (amp ? ampDb : 0); }
 };
-// Their ranges and steps (dB).
+// Their ranges and steps (dB), and the names of the second and third
+// stage when they are not "VGA gain" / "Amp (+14 dB)".
 struct GainStageLimits {
     int maxLna, lnaStep, maxVga, vgaStep;
+    std::string vgaName, ampName;
 };
 
 class Source {
@@ -108,7 +113,7 @@ public:
         return g;
     }
     virtual GainStageLimits gainStageLimits() const {
-        GainStageLimits l = {0, 1, 0, 1};
+        GainStageLimits l = {0, 1, 0, 1, std::string(), std::string()};
         return l;
     }
     virtual bool setBasebandFilter(double) { return false; }
@@ -165,7 +170,8 @@ protected:
 
 // Factories.
 std::unique_ptr<Source> makeRtlSource(int index);  // index into RtlSdr::find()
-std::unique_ptr<Source> makeHackRfSource(int index);  // index into HackRf::find()
+std::unique_ptr<Source> makeHackRfSource(int index);
+std::unique_ptr<Source> makeMsiSource(int index);  // index into HackRf::find()
 // rtl_tcp (or a TUIRadio server): maxHz / rate / center from its beacon (0 = the defaults).
 std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0);
 // An SDRplay RSP through SDRplay's SDRconnect (WebSocket API, port 5454).
@@ -180,9 +186,9 @@ std::string icomProfilesPath();
 // The receivers that can be chosen right now (the Device menu, --list):
 // every RTL-SDR stick and HackRF board on the bus, then the demo band.
 struct DeviceChoice {
-    enum Kind { Rtl, HackRf, Demo, Network, Icom };  // Network: an rtl_tcp / TUIRadio server ("tcp:host:port"); Icom: a profile ("icom:<name>")
+    enum Kind { Rtl, HackRf, Demo, Network, Icom, Msi };  // Network: an rtl_tcp / TUIRadio server ("tcp:host:port"); Icom: a profile ("icom:<name>")
     Kind kind;
-    int index;          // into RtlSdr::find() / HackRf::find()
+    int index;          // into RtlSdr::find() / HackRf::find() / MsiSdr::find()
     std::string label;  // "RTL-SDR: NESDR SMArt XTR (serial 00000001)", printable
     std::string id;     // as Source::deviceId() (to recognise the current one)
 };

@@ -122,6 +122,11 @@ std::string parse(int argc, char** argv, Options& o) {
             o.sourceGiven = true;
             if (!integer(v, o.device) || o.device < 0) return "--hackrf: a board number from --list: " + v;
             ++i;
+        } else if (a == "--msi" && hasValue) {
+            o.source = SourceKind::Msi;
+            o.sourceGiven = true;
+            if (!integer(v, o.device) || o.device < 0) return "--msi: a board number from --list: " + v;
+            ++i;
         } else if (a == "--tcp" && hasValue) {
             o.source = SourceKind::Tcp;
             o.sourceGiven = true;
@@ -286,10 +291,13 @@ std::string usage() {
            "Usage: tuiradio [options]\n"
            "\n"
            "Source (default: the receiver used last if it is plugged in, else the first RTL-SDR\n"
-           "stick, else the first HackRF; the Device menu switches while running)\n"
-           "  --list                  list the RTL-SDR sticks and HackRF boards and exit\n"
+           "stick, else the first HackRF, else the first MSi2500 board; the Device menu switches\n"
+           "while running)\n"
+           "  --list                  list the RTL-SDR sticks, HackRF and MSi2500 boards and exit\n"
            "  --device N              use RTL-SDR stick N (from --list)\n"
            "  --hackrf N              use HackRF board N (from --list; 1 MHz-6 GHz, 2-20 MS/s)\n"
+           "  --msi N                 use MSi2500 board N (MSI.SDR, SDRplay RSP1; 100 kHz-2 GHz,\n"
+           "                          1.3-10 MS/s)\n"
            "  --tcp HOST[:PORT]       an rtl_tcp server (port 1234 by default)\n"
            "  --sdrconnect HOST[:PORT]  an SDRplay RSP through SDRconnect (port 5454 by default)\n"
            "  --file PATH             raw unsigned 8-bit IQ (rtl_sdr output), looped\n"

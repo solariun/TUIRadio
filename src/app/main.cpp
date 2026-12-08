@@ -42,6 +42,7 @@
 #include "../decoders/Clock.h"
 #include "../decoders/vara/Vara.h"
 #include "../hackrf/HackRf.h"
+#include "../msisdr/MsiSdr.h"
 #include "../rtlsdr/RtlSdr.h"
 #include "Bands.h"
 #include "Options.h"
@@ -71,9 +72,11 @@ void listUsb(const char* what, const char* option, const std::vector<usb::Device
 int listSticks() {
     std::vector<usb::DeviceInfo> sticks = rtlsdr::RtlSdr::find();
     std::vector<usb::DeviceInfo> boards = hackrf::HackRf::find();
+    std::vector<usb::DeviceInfo> msi = msisdr::MsiSdr::find();
     listUsb("RTL-SDR sticks", "--device", sticks);
     listUsb("HackRF boards", "--hackrf", boards);
-    return sticks.empty() && boards.empty() ? 1 : 0;
+    listUsb("MSi2500 boards (MSI.SDR, SDRplay RSP1)", "--msi", msi);
+    return sticks.empty() && boards.empty() && msi.empty() ? 1 : 0;
 }
 
 // Headless pictures (FAX, SSTV): kept row by row and saved as PNG when the
@@ -419,6 +422,7 @@ int main(int argc, char** argv) {
         case app::SourceKind::SdrConnect: source = app::makeSdrConnectSource(o.sdrconnect); break;
         case app::SourceKind::File: source = app::makeFileSource(o.file, o.sampleRate, o.fileCenter); break;
         case app::SourceKind::HackRf: source = app::makeHackRfSource(o.device); break;
+        case app::SourceKind::Msi: source = app::makeMsiSource(o.device); break;
         default: {
             // The receiver used last, if it is on the bus (D42).
             const std::vector<app::DeviceChoice> on = o.sourceGiven ? std::vector<app::DeviceChoice>() : app::availableDevices();
@@ -427,9 +431,12 @@ int main(int argc, char** argv) {
                 source = app::makeSource(on[static_cast<size_t>(last)], o.sampleRate, o.radio.frequency);
                 break;
             }
-            // No RTL-SDR stick but a HackRF: use the board (the Device menu switches).
+            // No RTL-SDR stick but a HackRF (or an MSi2500 board): use the
+            // board (the Device menu switches).
             if (o.device == 0 && rtlsdr::RtlSdr::find().empty() && !hackrf::HackRf::find().empty())
                 source = app::makeHackRfSource(0);
+            else if (o.device == 0 && rtlsdr::RtlSdr::find().empty() && !msisdr::MsiSdr::find().empty())
+                source = app::makeMsiSource(0);
             else
                 source = app::makeRtlSource(o.device);
             break;

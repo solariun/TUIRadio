@@ -78,6 +78,7 @@
 #include "../audio/AudioFile.h"
 #include "../decoders/vara/Vara.h"
 #include "../hackrf/HackRf.h"
+#include "../msisdr/MsiSdr.h"
 #include "../icom/Profiles.h"
 #include "IcomSource.h"
 #include "../rtlsdr/RtlSdr.h"
@@ -89,6 +90,7 @@ namespace {
 // Source::deviceId() of the USB receivers (followed by the serial).
 const std::string kRtlIdPrefix = "rtl:";
 const std::string kHackRfIdPrefix = "hackrf:";
+const std::string kMsiIdPrefix = "msi:";
 }  // namespace
 
 // ------------------------------------------------------------- SampleQueue --
@@ -1167,7 +1169,7 @@ public:
         return g;
     }
     GainStageLimits gainStageLimits() const {
-        GainStageLimits l = {hackrf::HackRf::kMaxLnaGain, kLnaStepDb, hackrf::HackRf::kMaxVgaGain, kVgaStepDb};
+        GainStageLimits l = {hackrf::HackRf::kMaxLnaGain, kLnaStepDb, hackrf::HackRf::kMaxVgaGain, kVgaStepDb, std::string(), std::string()};
         return l;
     }
     bool setBasebandFilter(double hz) {
@@ -1203,8 +1205,178 @@ private:
     std::vector<std::uint8_t> convert_;
 };
 
+// ------------------------------------------------------------ MSi2500 --
+
+// An MSi2500 / MSi001 board (MSI.SDR, SDRplay RSP1).  Its three stages are
+// shown as the HackRF's: LNA (0 / 24 dB), "IF gain" (0-59 dB) for the VGA,
+// "Mixer (+19 dB)" for the amplifier.  The board has no gain control of its
+// own: "auto" is ours, a thread that looks at the level four times a
+// second and moves the total gain (down 6 dB at once when it clips, 2 dB
+// at a time towards -30 dBFS otherwise).
+class MsiSource : public Source {
+public:
+    explicit MsiSource(int index)
+        : index_(index), rate_(2048000), center_(100e6), auto_(false), stopAgc_(false), peak_(0), sumSq_(0), count_(0) {}
+    ~MsiSource() { stop(); }
+
+    bool start(std::string& error) {
+        std::vector<usb::DeviceInfo> boards = msisdr::MsiSdr::find();
+        if (index_ < 0 || index_ >= static_cast<int>(boards.size())) {
+            error = boards.empty() ? std::string("no MSi2500 board found") : "no MSi2500 board number " + std::to_string(index_);
+            return false;
+        }
+        info_ = boards[static_cast<size_t>(index_)];
+        if (!rf_.open(info_)) {
+            error = rf_.error();
+            return false;
+        }
+        if (!rf_.setSampleRate(clampRate(rate_)) || !rf_.setCenterFrequency(clampHz(center_))) {
+            error = rf_.error();
+            rf_.close();
+            return false;
+        }
+        rate_ = rf_.sampleRate();
+        SampleQueue* q = &queue_;
+        std::vector<std::uint8_t>* buf = &convert_;
+        MsiSource* self = this;
+        if (!rf_.start([q, buf, self](const std::int16_t* iq, std::size_t n) {
+                if (buf->size() < 2 * n) buf->resize(2 * n);
+                msisdr::MsiSdr::toUnsigned(iq, &(*buf)[0], 2 * n);
+                q->push(&(*buf)[0], 2 * n);
+                self->measure(iq, 2 * n);
+            })) {
+            error = rf_.error();
+            rf_.close();
+            return false;
+        }
+        stopAgc_.store(false);
+        agc_ = std::thread(&MsiSource::agcLoop, this);
+        return true;
+    }
+    void stop() {
+        stopAgc_.store(true);
+        if (agc_.joinable()) agc_.join();
+        if (!rf_.isOpen()) return;
+        rf_.stop();
+        rf_.close();
+    }
+    std::string name() const { return rf_.boardName(); }
+    double sampleRate() const { return rate_; }
+    bool setSampleRate(double hz) {
+        if (!(hz > 0 && hz < 1e9)) return false;
+        rate_ = clampRate(hz);
+        if (!rf_.isOpen()) return true;
+        bool ok = rf_.setSampleRate(static_cast<std::uint32_t>(rate_));
+        queue_.clear();
+        return ok;
+    }
+    double centerFrequency() const { return rf_.isOpen() ? static_cast<double>(rf_.centerFrequency()) : center_; }
+    bool setCenterFrequency(double hz) {
+        if (!(hz > 0 && hz < 1e10)) return false;
+        center_ = hz;
+        if (!rf_.isOpen()) return true;
+        bool ok = rf_.setCenterFrequency(clampHz(hz));
+        queue_.clear();
+        return ok;
+    }
+    bool setGain(double dB) {
+        auto_.store(dB < 0);
+        if (dB < 0) return true;  // (the thread takes it from here)
+        return rf_.setGain(dB);
+    }
+    std::vector<double> gains() const { return rf_.gains(); }
+    bool hasGainStages() const { return true; }
+    bool setGainStages(const GainStages& g) {
+        auto_.store(false);
+        return rf_.setLnaGain(g.lna >= msisdr::MsiSdr::kLnaGain / 2) && rf_.setMixerGain(g.amp) &&
+               rf_.setIfGain(std::max(0, std::min(msisdr::MsiSdr::kMaxIfGain, g.vga)));
+    }
+    GainStages gainStages() const {
+        GainStages g = {rf_.lnaGain() ? msisdr::MsiSdr::kLnaGain : 0, rf_.ifGain(), rf_.mixerGain(),
+                        msisdr::MsiSdr::kMixerGain};
+        return g;
+    }
+    GainStageLimits gainStageLimits() const {
+        GainStageLimits l = {msisdr::MsiSdr::kLnaGain, msisdr::MsiSdr::kLnaGain, msisdr::MsiSdr::kMaxIfGain, 1,
+                             "IF gain", "Mixer (+19 dB)"};
+        return l;
+    }
+    bool setBasebandFilter(double hz) { return hz >= 0 && hz < 1e8 && rf_.setBasebandFilter(static_cast<std::uint32_t>(hz)); }
+    std::vector<double> basebandFilters() const {
+        const std::vector<std::uint32_t> f = msisdr::MsiSdr::basebandFilters();
+        return std::vector<double>(f.begin(), f.end());
+    }
+    bool setPpm(double ppm) { return rf_.setFrequencyCorrection(ppm); }
+    double maxFrequency() const { return static_cast<double>(msisdr::MsiSdr::kMaxFrequency); }
+    std::string deviceId() const {
+        return rf_.isOpen() ? kMsiIdPrefix + (info_.serial.empty() ? info_.path : info_.serial) : std::string();
+    }
+    double minSampleRate() const { return msisdr::MsiSdr::kMinSampleRate; }
+    std::string lastError() const { return rf_.error(); }
+
+private:
+    static std::uint32_t clampRate(double hz) {
+        return static_cast<std::uint32_t>(std::max<double>(msisdr::MsiSdr::kMinSampleRate,
+                                                           std::min<double>(msisdr::MsiSdr::kMaxSampleRate, hz)));
+    }
+    static std::uint64_t clampHz(double hz) {
+        return static_cast<std::uint64_t>(std::max<double>(msisdr::MsiSdr::kMinFrequency,
+                                                           std::min<double>(msisdr::MsiSdr::kMaxFrequency, hz + 0.5)));
+    }
+    // On the USB thread: the level since the gain thread last looked.
+    void measure(const std::int16_t* v, std::size_t n) {
+        if (!auto_.load()) return;
+        int p = 0;
+        double s = 0;
+        for (std::size_t i = 0; i < n; i += 4) {
+            p = std::max(p, std::abs(static_cast<int>(v[i])));
+            s += static_cast<double>(v[i]) * v[i];
+        }
+        std::lock_guard<std::mutex> lock(levelMutex_);
+        peak_ = std::max(peak_, p);
+        sumSq_ += s;
+        count_ += (n + 3) / 4;
+    }
+    void agcLoop() {
+        while (!stopAgc_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            if (!auto_.load()) continue;
+            int peak;
+            double rms;
+            {
+                std::lock_guard<std::mutex> lock(levelMutex_);
+                peak = peak_;
+                rms = count_ ? std::sqrt(sumSq_ / count_) : 0;
+                peak_ = 0, sumSq_ = 0, count_ = 0;
+            }
+            if (rms <= 0) continue;
+            const double dbfs = 20 * std::log10(rms / 32768.0);
+            const int gain = rf_.currentGain();
+            int want = gain;
+            if (peak > 30000) want = gain - 6;  // clipping: back off at once
+            else if (dbfs < -33) want = gain + 2;
+            else if (dbfs > -27) want = gain - 2;
+            want = std::max(0, std::min(msisdr::MsiSdr::kLnaGain + msisdr::MsiSdr::kMixerGain + msisdr::MsiSdr::kMaxIfGain, want));
+            if (want != gain && auto_.load()) rf_.setGain(want);
+        }
+    }
+
+    int index_;
+    double rate_, center_;
+    usb::DeviceInfo info_;
+    msisdr::MsiSdr rf_;
+    std::vector<std::uint8_t> convert_;
+    std::atomic<bool> auto_, stopAgc_;
+    std::thread agc_;
+    std::mutex levelMutex_;
+    int peak_;
+    double sumSq_;
+    std::size_t count_;
+};
+
 std::unique_ptr<Source> makeRtlSource(int index) { return std::unique_ptr<Source>(new RtlSource(index)); }
 std::unique_ptr<Source> makeHackRfSource(int index) { return std::unique_ptr<Source>(new HackRfSource(index)); }
+std::unique_ptr<Source> makeMsiSource(int index) { return std::unique_ptr<Source>(new MsiSource(index)); }
 std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz, double rate, double center) {
     return std::unique_ptr<Source>(new TcpSource(hostPort, maxHz, rate, center));
 }
@@ -1245,6 +1417,13 @@ std::vector<DeviceChoice> availableDevices() {
         DeviceChoice c = {DeviceChoice::HackRf, static_cast<int>(i), usbLabel("HackRF", rf[i]), kHackRfIdPrefix + rf[i].serial};
         out.push_back(c);
     }
+    std::vector<usb::DeviceInfo> msi = msisdr::MsiSdr::find();
+    for (size_t i = 0; i < msi.size(); ++i) {
+        DeviceChoice c = {DeviceChoice::Msi, static_cast<int>(i), usbLabel("MSi2500", msi[i]),
+                          kMsiIdPrefix + (msi[i].serial.empty() ? msi[i].path : msi[i].serial)};
+        if (msi[i].product.empty() && msi[i].manufacturer.empty()) c.label = "MSi2500: MSI.SDR / SDRplay RSP1";
+        out.push_back(c);
+    }
     DeviceChoice demo = {DeviceChoice::Demo, 0, "Demo band (simulated stations)", "demo"};
     out.push_back(demo);
     return out;
@@ -1274,7 +1453,8 @@ std::vector<DeviceChoice> availableDevices(const std::string& currentId, const s
 
 bool rememberDevice(const std::string& id) {
     return id.compare(0, kRtlIdPrefix.size(), kRtlIdPrefix) == 0 ||
-           id.compare(0, kHackRfIdPrefix.size(), kHackRfIdPrefix) == 0;
+           id.compare(0, kHackRfIdPrefix.size(), kHackRfIdPrefix) == 0 ||
+           id.compare(0, kMsiIdPrefix.size(), kMsiIdPrefix) == 0;
 }
 
 int startDevice(const std::vector<DeviceChoice>& on, const std::string& savedId) {
@@ -1288,6 +1468,7 @@ std::unique_ptr<Source> makeSource(const DeviceChoice& c, double sampleRate, dou
     switch (c.kind) {
         case DeviceChoice::Rtl: return makeRtlSource(c.index);
         case DeviceChoice::HackRf: return makeHackRfSource(c.index);
+        case DeviceChoice::Msi: return makeMsiSource(c.index);
         case DeviceChoice::Network: return makeTcpSource(c.id.substr(4));
         case DeviceChoice::Icom: {
             icom::Profiles profiles;

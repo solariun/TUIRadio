@@ -117,7 +117,7 @@ public:
     }
     app::GainStages gainStages() const { return stages_; }
     app::GainStageLimits gainStageLimits() const {
-        app::GainStageLimits l = {40, 8, 62, 2};
+        app::GainStageLimits l = {40, 8, 62, 2, std::string(), std::string()};
         return l;
     }
     bool setBasebandFilter(double hz) {

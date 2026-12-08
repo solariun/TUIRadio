@@ -26,6 +26,12 @@
 //                   each resubmitted from its completion callback.  With
 //                   16 x 64 KiB queued the host controller always has a
 //                   buffer ready, so 2.4 MS/s (4.8 MB/s) does not drop data.
+//    startIsoStream() The same thread and run loop with ReadIsochPipeAsync:
+//                   each request covers a whole number of 1 ms bus frames
+//                   (8 high-speed microframes each, one IOUSBIsocFrame per
+//                   microframe), scheduled back to back from the bus frame
+//                   number; a request the host found too old or too new
+//                   re-reads the bus clock and is scheduled again.
 //
 //  How it fits in
 //  --------------
@@ -183,7 +189,7 @@ class MacDevice : public Device {
 public:
     MacDevice(UsbDeviceIf** dev, bool deviceOpen, UsbInterfaceIf** intf, CFRunLoopSourceRef source)
         : dev_(dev), deviceOpen_(deviceOpen), intf_(intf), source_(source), running_(false), inFlight_(0),
-          pipe_(0), consecutiveErrors_(0) {}
+          pipe_(0), consecutiveErrors_(0), iso_(false), packetSize_(0), packetsPer_(0), nextFrame_(0) {}
 
     ~MacDevice() {
         stopStream();
@@ -240,8 +246,54 @@ public:
         return static_cast<int>(size);
     }
 
+    bool reset() {
+        stopStream();
+        if (!deviceOpen_) {
+            setError("USB reset: the device is not open (another program holds it)");
+            return false;
+        }
+        IOReturn rc = (*dev_)->USBDeviceReEnumerate(dev_, 0);
+        if (rc != kIOReturnSuccess) {
+            setError("USB reset failed: " + ioText(rc));
+            return false;
+        }
+        return true;
+    }
+
+    bool setAltSetting(int alt) {
+        if (alt < 0 || alt > 255) return false;
+        IOReturn rc = (*intf_)->SetAlternateInterface(intf_, static_cast<UInt8>(alt));
+        if (rc != kIOReturnSuccess) {
+            setError("USB: cannot select alternate setting: " + ioText(rc));
+            return false;
+        }
+        return true;
+    }
+
+    bool startIsoStream(std::uint8_t endpoint, std::size_t packetSize, int packetsPerTransfer, int transfers,
+                        BulkCallback callback) {
+        stopStream();
+        if (packetSize == 0 || packetSize > 3u * 1024u || packetsPerTransfer < 8 || packetsPerTransfer > 1024 ||
+            packetsPerTransfer % 8 != 0) {
+            setError("startIsoStream: bad packet size or count");
+            return false;
+        }
+        iso_ = true;
+        packetSize_ = packetSize;
+        packetsPer_ = packetsPerTransfer;
+        frameLists_.assign(static_cast<std::size_t>(transfers > 0 && transfers <= 256 ? transfers : 1),
+                           std::vector<IOUSBIsocFrame>(static_cast<std::size_t>(packetsPerTransfer)));
+        nextFrame_ = 0;
+        return begin(endpoint, packetSize * static_cast<std::size_t>(packetsPerTransfer), transfers, callback);
+    }
+
     bool startStream(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) {
         stopStream();
+        iso_ = false;
+        return begin(endpoint, transferSize, transfers, callback);
+    }
+
+    bool begin(std::uint8_t endpoint, std::size_t transferSize, int transfers, BulkCallback callback) {
         if (transfers < 1 || transfers > 256 || transferSize == 0 || transferSize > kMaxTransfer) {
             setError("startStream: bad transfer count or size");
             return false;
@@ -262,7 +314,7 @@ public:
         inFlight_ = 0;
         running_.store(true);
         // Start from a clean data toggle on both ends (harmless if fine).
-        (*intf_)->ClearPipeStallBothEnds(intf_, pipe_);
+        if (!iso_) (*intf_)->ClearPipeStallBothEnds(intf_, pipe_);
 
         // The thread reports (within microseconds) whether its first
         // submissions worked: -1 = not yet, 0 = failed, 1 = streaming.
@@ -317,7 +369,49 @@ private:
         return 0;
     }
 
+    // The bus frame (1 ms) the next isochronous request starts on: a few
+    // frames ahead of now when unknown or already past.
+    bool scheduleFrame() {
+        UInt64 now = 0;
+        AbsoluteTime at;
+        IOReturn rc = (*intf_)->GetBusFrameNumber(intf_, &now, &at);
+        if (rc != kIOReturnSuccess) {
+            setError("USB stream: GetBusFrameNumber failed: " + ioText(rc));
+            return false;
+        }
+        if (nextFrame_ <= now + 1) nextFrame_ = now + 4;
+        return true;
+    }
+
+    bool submitIso(std::size_t i) {
+        if (!scheduleFrame()) return false;
+        std::vector<IOUSBIsocFrame>& frames = frameLists_[i];
+        for (std::size_t k = 0; k < frames.size(); ++k) {
+            frames[k].frStatus = kIOReturnSuccess;
+            frames[k].frReqCount = static_cast<UInt16>(packetSize_);
+            frames[k].frActCount = 0;
+        }
+        IOReturn rc = (*intf_)->ReadIsochPipeAsync(intf_, pipe_, &buffers_[i][0], nextFrame_,
+                                                   static_cast<UInt32>(frames.size()), &frames[0],
+                                                   &MacDevice::readDone, &slots_[i]);
+        if (rc == kIOReturnIsoTooOld || rc == kIOReturnIsoTooNew) {  // the bus moved on: once more
+            nextFrame_ = 0;
+            if (!scheduleFrame()) return false;
+            rc = (*intf_)->ReadIsochPipeAsync(intf_, pipe_, &buffers_[i][0], nextFrame_,
+                                              static_cast<UInt32>(frames.size()), &frames[0], &MacDevice::readDone,
+                                              &slots_[i]);
+        }
+        if (rc != kIOReturnSuccess) {
+            setError("USB stream: ReadIsochPipeAsync failed: " + ioText(rc));
+            return false;
+        }
+        nextFrame_ += frames.size() / 8;  // high speed: 8 microframes a frame
+        ++inFlight_;
+        return true;
+    }
+
     bool submit(std::size_t i) {
+        if (iso_) return submitIso(i);
         IOReturn rc = (*intf_)->ReadPipeAsync(intf_, pipe_, &buffers_[i][0], static_cast<UInt32>(buffers_[i].size()),
                                               &MacDevice::readDone, &slots_[i]);
         if (rc != kIOReturnSuccess) {
@@ -337,7 +431,29 @@ private:
     void completed(std::size_t i, IOReturn result, std::size_t bytes) {
         --inFlight_;
         bool keep = running_.load();
-        if (result == kIOReturnSuccess) {
+        if (iso_ && result != kIOReturnAborted && result != kIOReturnNoDevice && result != kIOReturnNotResponding) {
+            // Each microframe's data sits at its slot (k x packet size);
+            // short and empty ones are normal.  A request that missed its
+            // frames (too old / new) just gets rescheduled.
+            const std::vector<IOUSBIsocFrame>& frames = frameLists_[i];
+            bool any = false;
+            for (std::size_t k = 0; k < frames.size(); ++k) {
+                const IOReturn st = frames[k].frStatus;
+                std::size_t n = frames[k].frActCount;
+                if (n > packetSize_) n = packetSize_;
+                if ((st == kIOReturnSuccess || st == kIOReturnUnderrun) && n > 0) {
+                    any = true;
+                    if (keep && callback_) callback_(&buffers_[i][k * packetSize_], n);
+                }
+            }
+            if (result == kIOReturnIsoTooOld || result == kIOReturnIsoTooNew) nextFrame_ = 0;
+            consecutiveErrors_ = any ? 0 : consecutiveErrors_ + 1;
+            if (consecutiveErrors_ > 200) {
+                setError("USB stream: no isochronous data, last " + ioText(result));
+                running_.store(false);
+                keep = false;
+            }
+        } else if (result == kIOReturnSuccess) {
             consecutiveErrors_ = 0;
             if (bytes > buffers_[i].size()) bytes = buffers_[i].size();  // (never past the buffer)
             if (keep && bytes > 0 && callback_) callback_(&buffers_[i][0], bytes);
@@ -397,6 +513,12 @@ private:
     BulkCallback callback_;
     std::vector<std::vector<std::uint8_t> > buffers_;
     std::vector<Slot> slots_;
+    // Isochronous streams only.
+    bool iso_;
+    std::size_t packetSize_;
+    int packetsPer_;
+    UInt64 nextFrame_;  // bus frame of the next request
+    std::vector<std::vector<IOUSBIsocFrame> > frameLists_;
 
     mutable std::mutex errorMutex_;
     std::string error_;
@@ -481,7 +603,9 @@ std::unique_ptr<Device> Device::open(const DeviceInfo& info, int interfaceNumber
         }
     }
 
-    // Walk the interfaces of the active configuration for ours.
+    // Walk the interfaces of the active configuration for ours.  A vendor
+    // device no system driver claims (an MSi2500) may report configuration
+    // 1 yet publish no interfaces until it is set again: once more then.
     IOUSBFindInterfaceRequest request;
     request.bInterfaceClass = kIOUSBFindInterfaceDontCare;
     request.bInterfaceSubClass = kIOUSBFindInterfaceDontCare;
@@ -489,6 +613,14 @@ std::unique_ptr<Device> Device::open(const DeviceInfo& info, int interfaceNumber
     request.bAlternateSetting = kIOUSBFindInterfaceDontCare;
     io_iterator_t iterator = 0;
     UsbInterfaceIf** intf = 0;
+    for (int attempt = 0; attempt < 2 && !intf; ++attempt) {
+    if (attempt == 1) {
+        IOUSBConfigurationDescriptorPtr descriptor = 0;
+        if (!deviceOpen || (*dev)->GetConfigurationDescriptorPtr(dev, 0, &descriptor) != kIOReturnSuccess ||
+            (*dev)->SetConfiguration(dev, descriptor->bConfigurationValue) != kIOReturnSuccess) {
+            break;
+        }
+    }
     if ((*dev)->CreateInterfaceIterator(dev, &request, &iterator) == kIOReturnSuccess) {
         while (io_service_t candidate = IOIteratorNext(iterator)) {
             if (!intf) {
@@ -507,6 +639,7 @@ std::unique_ptr<Device> Device::open(const DeviceInfo& info, int interfaceNumber
             IOObjectRelease(candidate);
         }
         IOObjectRelease(iterator);
+    }
     }
     if (!intf) {
         if (error.empty()) error = "USB interface not found";

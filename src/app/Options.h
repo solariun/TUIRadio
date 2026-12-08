@@ -21,13 +21,13 @@
 
 namespace app {
 
-enum class SourceKind { Rtl, HackRf, Tcp, File, Demo, SdrConnect };
+enum class SourceKind { Rtl, HackRf, Tcp, File, Demo, SdrConnect, Msi };
 
 struct Options {
     Options();
 
     SourceKind source;
-    int device;              // --device N (RTL-SDR index) / --hackrf N (HackRF index)
+    int device;              // --device N (RTL-SDR index) / --hackrf N (HackRF index) / --msi N
     bool sourceGiven;        // a source named on the command line (it wins over savedDevice)
     std::string savedDevice; // the receiver used last (settings "device", D42), "" = none
     std::string tcp;         // --tcp host[:port]
