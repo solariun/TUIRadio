@@ -34,6 +34,7 @@
 UPDATE ?= 1
 ifeq ($(UPDATE),1)
 ifneq ($(wildcard .git),)
+$(info submodules: git submodule sync / update --init --recursive (make UPDATE=0 skips))
 SUBMODULES_UPDATED := $(shell git submodule sync --recursive >/dev/null 2>&1; git submodule update --init --recursive >/dev/null 2>&1 || echo "warning: git submodule update failed (offline?); building with the submodules as they are; UPDATE=0 skips this" >&2)
 endif
 endif
