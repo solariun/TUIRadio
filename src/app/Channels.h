@@ -16,7 +16,7 @@
 //  sets the mode and shift from it): the FT8 / FT4 / WSPR dial, a fax or
 //  NAVTEX station's assigned frequency, an ACARS channel, an amateur band's
 //  dial for RTTY / PSK / Hell / VARA, the broadcast bands DRM is in.  Only
-//  SpeedX has none yet; channelsNote() says what a list is.
+//  SpeedX and MTX have none yet; channelsNote() says what a list is.
 //
 //  Contributing
 //  ------------

@@ -26,6 +26,7 @@ libtuiradio-dtv.
 | VDL2 | `Vdl2.h` | `dec::Vdl2Decoder` | VHF Data Link Mode 2 from IQ: every channel 136.6–137 MHz at once; D8PSK, Reed-Solomon, AVLC; aircraft and ground addresses with countries, ACARS over AVLC |
 | ADS-B / Mode S | `Adsb.h` | `dec::AdsbDecoder` | aircraft on 1090 MHz from IQ (2 MS/s and up): DF0/4/5/11/16/17/18/20/21, CRC-24 with one-bit repair, callsigns, CPR positions (global pairs, local from the receiver or the last fix), altitudes (25 ft, Gillham), velocities, squawks, emergencies; an aircraft table with trails; `feedAvr` reads dump1090's raw lines |
 | SpeedX | `SpeedX.h` | `dec::SpeedxDecoder` | the SpeedX data protocol (github.com/solariun/SpeedX, MIT, linked from `external/SpeedX`) heard as a third station: every burst's header, codewords, ACKs and control messages with callsigns, the datagrams rebuilt (AX.25 read); profiles HF-2750 (USB), FM voice / FM data (FM audio), SDR-25/50/100 (IQ) |
+| MTX | `Mtx.h` | `dec::MtxDecoder` | the MTX multi-tone modem (github.com/solariun/MTX, MIT, linked from `external/MTX`): every frame's mode, sender, codewords, SNR, offset and clock; its link report, AX.25 frames (read as AX.25 / APRS) or on-air test pattern; profiles ssb (USB), nfm / wfm (FM audio) |
 | AIS | `Ais.h` | `dec::AisDecoder` | ships from IQ, both channels at once: positions, static/voyage data, class B, aids to navigation, base stations; a vessel table and `!AIVDM` sentences |
 | FT8 / FT4 | `Ft8.h` (`Ftx.h`) | `dec::Ft8Decoder`, `dec::Ft4Decoder` | 15 s / 7.5 s slots by the corrected clock, every 77-bit message type, LDPC, up to three subtract-and-decode passes; country, distance and bearing of the caller; slot timings for the clock |
 | WSPR | `Wspr.h` | `dec::WsprDecoder` | 2-minute slots, Fano decoder, about −28 dB; finds stations with the clock a minute out; measures the clock and the stick's frequency error |
@@ -136,7 +137,7 @@ newest picture due by then. Slot decoders do about
 `tests/test_decoders_psk.cpp` (PSK, Hell), `tests/test_decoders_picture.cpp` (fax,
 SSTV), `tests/test_decoders_time.cpp` (time signals, clock) and
 `tests/test_decoders_ax25.cpp` (AX.25, APRS), `tests/test_decoders_aviation.cpp`
-(ACARS, VDL2), `tests/test_decoders_ais.cpp`, `tests/test_speedx.cpp` (a SpeedX conversation between two link engines, FM data, SDR IQ), `tests/test_decoders_adsb.cpp` (published frames from "The 1090 MHz Riddle", CRC repair, Gillham, CPR, synthetic IQ at 2-20 MS/s), `tests/test_decoders_ftx.cpp` (FT8, FT4,
+(ACARS, VDL2), `tests/test_decoders_ais.cpp`, `tests/test_speedx.cpp` (a SpeedX conversation between two link engines, FM data, SDR IQ), `tests/test_mtx.cpp` (MTX link and test frames from MTX's own transmitter, ssb / nfm / wfm, 44.1 kHz), `tests/test_decoders_adsb.cpp` (published frames from "The 1090 MHz Riddle", CRC repair, Gillham, CPR, synthetic IQ at 2-20 MS/s), `tests/test_decoders_ftx.cpp` (FT8, FT4,
 callsigns, Heard), `tests/test_decoders_wspr.cpp`, `tests/test_decoders_dab.cpp`
 (the demo multiplex: stations, byte-exact audio units, text, slides, logos, sound;
 noise, frequency error, an echo, lost samples) and `tests/test_decoders_drm.cpp`

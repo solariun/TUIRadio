@@ -32,6 +32,7 @@
 //                      1.536 MHz ensemble must fit; sound from the decoder
 //    DRM               AM, the dial on the DRM centre; sound from the decoder
 //    SPEEDX            below 30 MHz USB 3 kHz, profile HF-2750; above, NFM
+//    MTX               below 30 MHz USB 3 kHz, profile ssb; above, NFM 12.5 kHz, profile nfm
 //                      12.5 kHz, profile fm-voice (Settings > Decoder: any profile)
 //    ADSB              IQ: the stick centred exactly on 1090 MHz (the decoder
 //                      gets 4 MS/s from any rate of 2.0125 MS/s and up, 6h)

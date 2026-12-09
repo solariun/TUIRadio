@@ -2825,6 +2825,7 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Dstar: name = "D-STAR (header, messages, D-PRS)"; break;
             case dec::Kind::Isdbt: name = "ISDB-T TV (one-seg: Brazil, Japan, Latin America)"; break;
             case dec::Kind::Dvbt2: name = "DVB-T2 TV (Europe: Netherlands, Germany, UK ...)"; break;
+            case dec::Kind::Mtx: name = "MTX (multi-tone data modem)"; break;
             default: break;
         }
         dec::Kind k = kinds[i];

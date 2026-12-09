@@ -130,7 +130,7 @@ void testTable() {
             which += std::string(dec::kindName(all[i])) + " ";
         }
     }
-    check(all.size() == 26 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
+    check(all.size() == 27 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
     check(iq == 10, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2; SpeedX by its profile)", iq));
     // The audio kinds keep what DecoderPlan had (mode, filter, shift).
     struct Want {

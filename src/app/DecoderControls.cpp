@@ -28,6 +28,7 @@
 #include "../decoders/Navtex.h"
 #include "../decoders/Psk.h"
 #include "../decoders/SpeedX.h"
+#include "../decoders/Mtx.h"
 #include "../decoders/Sstv.h"
 #include "../decoders/Time.h"
 #include "../decoders/Vdl2.h"
@@ -190,6 +191,10 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
             c.push_back(onOff("speedx_bursts", "Every burst"));
             c.push_back(onOff("speedx_hex", "Datagrams in hex"));
             break;
+        case dec::Kind::Mtx:
+            c.push_back(choice("mtx_profile", "Profile", {"Auto", "SSB (HF USB)", "NFM (FM radio audio)", "WFM (FM data port)"}, {0, 1, 2, 3}));
+            c.push_back(onOff("mtx_hex", "Link frames in hex"));
+            break;
         case dec::Kind::Lora:
             c.push_back(choice("lora_sf", "Spreading factor", {"Auto", "Search 7-12", "SF6", "SF7", "SF8", "SF9", "SF10", "SF11", "SF12"},
                                {0, 100, 6, 7, 8, 9, 10, 11, 12}));
@@ -330,6 +335,14 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
                 if (get(v, "speedx_floor") > 0) x->setFloor(get(v, "speedx_floor") == kOn);
                 if (get(v, "speedx_bursts") > 0) x->setBurstLines(get(v, "speedx_bursts") == kOn);
                 if (get(v, "speedx_hex") > 0) x->setHexDump(get(v, "speedx_hex") == kOn);
+            }
+            break;
+        case dec::Kind::Mtx:
+            if (dec::MtxDecoder* x = dynamic_cast<dec::MtxDecoder*>(&d)) {
+                static const char* const kNames[4] = {"", "ssb", "nfm", "wfm"};
+                const int p = static_cast<int>(get(v, "mtx_profile"));
+                if (p >= 1 && p <= 3) x->setProfile(kNames[p]);
+                if (get(v, "mtx_hex") > 0) x->setHexDump(get(v, "mtx_hex") == kOn);
             }
             break;
         case dec::Kind::Lora:

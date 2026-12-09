@@ -49,6 +49,7 @@ again, offscreen, with no hardware).
 | **Aviation** | ACARS (AM, 131.550 / 131.725 MHz …) and VDL2 (every channel 136.6–137 MHz at once): registrations, flights, labels, message text, aircraft countries |
 | **ADS-B / Mode S** | aircraft on 1090 MHz (`--decoder adsb`): every Mode S reply and ADS-B squitter (DF0/4/5/11/16/17/18/20/21), callsigns, positions (CPR, global and from the receiver), altitudes (25 ft and Gillham), speeds, tracks, vertical rates, squawks, emergencies; a **live flight map** (the world's coastlines, borders and lakes built in, from Natural Earth) with the aircraft as arrows, their trails, range rings and a scale, pan and zoom by mouse and keys; an aircraft table; see [ADS-B](#ads-b-flight-map) |
 | **SpeedX** | Gustavo's open HF/VHF data protocol ([SpeedX](https://github.com/solariun/SpeedX), MIT; `--decoder speedx`), heard as a third station: every burst's header (source and destination stations, level, SNR, frequency offset), its codewords, the short bursts (ACKs, CALL / ACCEPT / RESET / BYE with callsigns), and the datagrams the link carries rebuilt from its slots (with IR-HARQ increments), AX.25 frames among them read as AX.25 / APRS; every profile: HF-2750 (USB, floor levels too), FM voice and FM data (an FM radio's audio), SDR-25/50/100 (the stick's IQ); see [SpeedX](#speedx) |
+| **MTX** | Gustavo's multi-tone data modem ([MTX](https://github.com/solariun/MTX), MIT; `--decoder mtx`): every frame heard (mode from 8-FSK to 1024-QAM, the sender, codewords decoded, SNR, frequency offset, clock error) and what it carries: the link report (who hears whom), AX.25 frames read as AX.25 / APRS, or the MTX on-air test pattern; profiles ssb (USB), nfm and wfm (an FM radio's audio); see [MTX](#mtx) |
 | **Ships** | AIS on both channels at once (dial 162.000 MHz): positions, names, call signs, destinations, ETAs, sizes; `!AIVDM` sentences |
 | **LoRa** | LoRa from the IQ (`--decoder lora`), the dial on the channel: any spreading factor 7–12 found at once (or one set), 7.8–500 kHz, CR 4/5–4/8, explicit header, CRC; **LoRa APRS** (433.775 MHz, SF12/125k, sync 0x12) printed as APRS; LoRaWAN's channels (sync 0x34) — the dial picks the parameters. Decodes to about −18 dB SNR at SF12 |
 | **Meshtastic** | the LoRa mesh (`--decoder meshtastic`): LongFast by default or any preset (or every preset at once), packets **decrypted** with the default key (and your channel keys, base64): text messages, positions (distance and bearing), node names, telemetry, traceroutes, routing; nodes shown by name once heard. The *Meshtastic* channel tab lists the LongFast slot of every region (906.875 MHz US, 869.525 MHz EU …) |
@@ -255,6 +256,32 @@ six), **Floor levels** (HF-2750: look for F0–F4 bursts too; default on), **Eve
   queued; on a busy channel the lines come late, and the decoder's status says how far
   behind it is (`12 s behind`). With *Floor levels* off it keeps up easily, but floor
   bursts (SpeedX's CALLs at weak signals) are then not heard.
+
+### MTX
+
+[MTX](https://github.com/solariun/MTX) is a multi-tone data modem: FT8's Costas sync
+stretched over every tone of the channel at once (72 to 115 OFDM carriers), 14 modes from
+FT8-like 8-FSK to 1024-QAM with LDPC, and a KISS modem that carries AX.25 and TCP/IP between
+stations taking turns on one channel. TUIRadio listens to it: `--decoder mtx` or
+*Decoder ▾ > MTX*. MTX's own receiver code is used as it is (the submodule `external/MTX`).
+
+| Profile | What to receive | The radio |
+|---|---|---|
+| **ssb** (default below 30 MHz) | an SSB transceiver's MTX: 72 carriers 359–2609 Hz | USB 3 kHz, the dial on the station's dial frequency |
+| **nfm** (default above 30 MHz) | through an FM radio's microphone and speaker: 86 carriers 328–3016 Hz | NFM 12.5 kHz on the channel |
+| **wfm** | through an FM radio's 9600 data port: 115 carriers 258–5648 Hz | NFM 25 kHz on the channel (flat audio to 5.6 kHz) |
+
+The decoder panel prints a line per frame — the time, the mode (`64QAM-5/6`), the sender
+(`from #3`: the station's id in MTX's turn-taking), the codewords decoded (`5/5`), the SNR,
+frequency offset and clock error MTX measured — and under it what the frame carried: the
+**link report** (`link report from 3: hears 1 at 18.5 dB`), each **AX.25 frame** as its
+monitor line and APRS meaning, other link frames as text, or the **test pattern** of MTX's
+on-air test (`test pattern: MTX TEST DE N0CALL ssb 64QAM-5/6 #9`). Codewords that failed
+are counted; link frames after the first failed codeword are not shown (their lengths are
+lost with it).
+
+**Settings > Decoder** (while MTX runs): **Profile** (Auto: by frequency, or ssb, nfm,
+wfm), **Link frames in hex**. MTX has not been heard on the air by TUIRadio yet (spec P46).
 
 ### Files
 

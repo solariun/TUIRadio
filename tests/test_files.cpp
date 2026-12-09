@@ -226,18 +226,18 @@ void testBandPlans() {
               "bands: ADS-B in Air & sea, 1090 MHz, starts the ADS-B decoder");
     }
     {
-        // Every decoder lists its channels (SpeedX: none yet), each a real frequency with a name.
+        // Every decoder lists its channels (SpeedX, MTX: none yet), each a real frequency with a name.
         std::string empty, bad;
         for (int k = 0; k < static_cast<int>(dec::allKinds().size()); ++k) {
             const dec::Kind kind = static_cast<dec::Kind>(k);
             const std::vector<app::Channel>& c = app::channelsFor(kind);
-            if (c.empty() && kind != dec::Kind::SpeedX) empty += std::string(" ") + dec::kindName(kind);
+            if (c.empty() && kind != dec::Kind::SpeedX && kind != dec::Kind::Mtx) empty += std::string(" ") + dec::kindName(kind);
             if (app::channelsNote(kind).empty()) bad += std::string(" ") + dec::kindName(kind) + "(note)";
             for (size_t i = 0; i < c.size(); ++i)
                 if (c[i].name.empty() || !(c[i].hz >= 100e3 && c[i].hz <= 1.1e9)) bad += std::string(" ") + dec::kindName(kind) + ":" + c[i].name;
         }
-        check(empty.empty() && bad.empty() && app::channelsFor(dec::Kind::SpeedX).empty(),
-              "channels: every decoder but SpeedX has named channels" + empty + bad);
+        check(empty.empty() && bad.empty() && app::channelsFor(dec::Kind::SpeedX).empty() && app::channelsFor(dec::Kind::Mtx).empty(),
+              "channels: every decoder but SpeedX and MTX has named channels" + empty + bad);
         bool ft8 = false, navtex = false, ais = false;
         const std::vector<app::Channel>& f = app::channelsFor(dec::Kind::Ft8);
         for (size_t i = 0; i < f.size(); ++i) ft8 = ft8 || std::fabs(f[i].hz - 14.074e6) < 1;

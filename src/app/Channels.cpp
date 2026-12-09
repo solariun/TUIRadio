@@ -184,7 +184,7 @@ std::vector<Channel> make(dec::Kind k) {
             }
             return v;
         }
-        default: return std::vector<Channel>();  // SpeedX: none yet (the protocol is still being settled)
+        default: return std::vector<Channel>();  // SpeedX, MTX: none yet
     }
 }
 
@@ -220,6 +220,7 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Vara: return "Winlink segments; gateways list their exact dials";
         case dec::Kind::Adsb: return "aircraft on 1090 MHz";
         case dec::Kind::SpeedX: return "none yet: SpeedX is still being settled";
+        case dec::Kind::Mtx: return "none yet: MTX has no calling frequencies";
         case dec::Kind::Lora: return "LoRa APRS and LoRaWAN channels";
         case dec::Kind::Meshtastic: return "LongFast default channel, by region";
         case dec::Kind::Dstar: return "DV simplex calling; repeaters on their outputs";

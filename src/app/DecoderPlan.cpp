@@ -18,6 +18,7 @@
 #include "../decoders/Lora.h"
 #include "../decoders/Time.h"
 #include "../decoders/SpeedX.h"
+#include "../decoders/Mtx.h"
 #include "../decoders/vara/Vara.h"
 
 namespace app {
@@ -66,6 +67,15 @@ DecoderPlan planDecoder(dec::Kind kind, double hz) {
             const std::string profile = hz > 30e6 ? "fm-voice" : "hf2750";
             p.setup = [profile](dec::Decoder& d) {
                 if (dec::SpeedxDecoder* x = dynamic_cast<dec::SpeedxDecoder*>(&d)) x->setProfile(profile);
+            };
+            break;
+        }
+        case dec::Kind::Mtx: {
+            // HF: the profile ssb (USB); VHF / UHF: nfm (an FM radio's audio).
+            // wfm (a 9600 data port's flat audio) only from Settings > Decoder.
+            const std::string profile = hz > 30e6 ? "nfm" : "ssb";
+            p.setup = [profile](dec::Decoder& d) {
+                if (dec::MtxDecoder* x = dynamic_cast<dec::MtxDecoder*>(&d)) x->setProfile(profile);
             };
             break;
         }
