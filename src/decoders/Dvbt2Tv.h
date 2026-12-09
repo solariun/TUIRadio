@@ -8,8 +8,9 @@
 //  What this file does
 //  -------------------
 //  dec::Dvbt2Decoder: DVB-T2 television (Europe: the Netherlands, Germany,
-//  the UK ...) from IQ at 9.142857 MS/s (64/7 MHz, an 8 MHz channel; up to
-//  20 MS/s is resampled).  The receiver (src/dtv/Dvbt2Rx) gives the
+//  the UK ...) from IQ at 9.142857 MS/s (64/7 MHz, an 8 MHz channel; the
+//  program hands it exactly that, D48: inputFor; other rates up to 20 MS/s
+//  are still resampled here for programs that call it directly).  The receiver (src/dtv/Dvbt2Rx) gives the
 //  transport stream; this file chooses a service, plays its sound (AAC in
 //  LATM or ADTS, MPEG-1 / 2 Layer II) and says what the multiplex holds:
 //  the services with their logical channel numbers, which are encrypted,
@@ -51,6 +52,9 @@ public:
     double audioCenterHz() const { return 0; }
 
     bool wantsIq() const { return true; }
+    // The receiver's sample-clock error it measures (Dvbt2Status::clockPpm),
+    // NaN until it is locked.
+    double clockErrorPpm() const;
     void processIq(const std::complex<float>* iq, std::size_t n, double rate, double centerHz, double dialHz);
 
     bool hasAudio() const { return true; }

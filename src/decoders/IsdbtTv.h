@@ -12,7 +12,8 @@
 //  central segment of a 6 MHz TV channel carries the "one-seg" programme: a
 //  320x240 (or 320x180) H.264 picture and AAC / HE-AAC sound.
 //
-//  IQ in (processIq; any rate from 1.02 to 20 MS/s, 2.031746 MS/s best:
+//  IQ in (processIq; the program hands it exactly 1.015873 MS/s, D48; any
+//  rate from 1.02 to 20 MS/s still works directly, 2.031746 MS/s best:
 //  512/63/4 MHz), the TV channel's centre or the dial mixed down, converted
 //  to 512/63/8 MS/s; then libtuiradio-dtv: IsdbtRx (OFDM, TMCC, FEC) ->
 //  TsDemux (services, programme guide, clock) -> h264::Decoder (picture) and

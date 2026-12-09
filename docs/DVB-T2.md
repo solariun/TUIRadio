@@ -2,8 +2,12 @@
 
 TUIRadio receives **DVB-T2** digital television (ETSI EN 302 755, T2-base, SISO), the
 standard of the Netherlands (Digitenne), Germany, the UK and most of Europe. An 8 MHz channel
-is sampled at 64/7 MS/s (9.142857 MS/s), so it needs a **HackRF** (an RTL-SDR tops out
-near 3 MS/s), locally or through a TUIRadio network server. Everything below is TUIRadio's
+is decoded at exactly 64/7 MS/s (9.142857 MS/s) and needs about 8.8 MS/s of the receiver
+(the 7.62 MHz signal and room for the filters), so it needs a **HackRF** (up to 20 MS/s) or an
+**MSi2500 / SDRplay RSP1** (up to 10 MS/s) — an RTL-SDR tops out near 3 MS/s — locally or
+through a TUIRadio network server. Whatever rate the receiver runs at, TUIRadio cuts the
+channel out of it and hands the decoder exactly 9.142857 MS/s (the decoder input contract,
+spec.md §6h). Everything below is TUIRadio's
 own C++11 code: no libraries.
 
 What you get today:
@@ -47,10 +51,14 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
 ## Using it
 
 * **Decoder ▾ > DVB-T2 TV (Europe: Netherlands, Germany, UK ...)**, or
-  `--decoder dvbt2` (also `dvb-t2`, `t2`). It sets 9.142857 MS/s and tunes to the nearest
-  European channel, or, when the dial is outside the TV bands, to the channel that last
-  locked (remembered; channel 21, 474 MHz, the first time). Any rate from 9.14 to 20 MS/s
-  works (checked at 20 MS/s with the channel 5 MHz off the centre).
+  `--decoder dvbt2` (also `dvb-t2`, `t2`). It tunes to the nearest European channel, or,
+  when the dial is outside the TV bands, to the channel that last locked (remembered;
+  channel 21, 474 MHz, the first time). **The receiver's rate:** kept when it is already
+  8.8 MS/s or more (a HackRF at 20 MS/s keeps its 20 MHz view; only the channel is read);
+  raised when it is lower, to exactly 9.142857 MS/s when the receiver can run it (a HackRF,
+  an MSi: then nothing is resampled at all), else to the next rate it can run. The baseband
+  filter is set to hold the channel, and the stick's clock error, measured by the decoder,
+  is corrected before the decoder sees the samples.
 * **A receiver too slow for it** (an RTL-SDR tops out near 3 MS/s): if a HackRF is plugged
   in, a dialog offers to switch to it; otherwise a message says DVB-T2 needs about 9 million
   samples a second, such as a HackRF One. The status says the same.

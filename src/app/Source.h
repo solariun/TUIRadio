@@ -124,6 +124,15 @@ public:
     virtual double maxFrequency() const { return 1.766e9; }
     // The lowest sample rate it runs at (a HackRF: 2 MS/s).
     virtual double minSampleRate() const { return 0; }
+    // Every rate it can run, as ranges [low, high] in S/s (a fixed rate:
+    // low = high).  The decoders' rate plan chooses from these (D49).
+    struct RateRange {
+        double low, high;
+    };
+    virtual std::vector<RateRange> sampleRateRanges() const {
+        const RateRange only = {sampleRate(), sampleRate()};
+        return std::vector<RateRange>(1, only);
+    }
     virtual std::string lastError() const { return std::string(); }
     // Which receiver this is, as DeviceChoice::id ("rtl:<serial>",
     // "hackrf:<serial>", "demo", "tcp:<host:port>"; "" for the others).

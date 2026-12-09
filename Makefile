@@ -204,6 +204,10 @@ bin/test_rates: build/tests/test_rates.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_D
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+bin/test_decoder_input: build/tests/test_decoder_input.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 bin/test_server: build/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@

@@ -153,6 +153,10 @@ public:
     // frequency (its band lies above it: e.g. +2 to +26.8 kHz for sdr-25).
     void processIq(const std::complex<float>* iq, std::size_t n, double rate, double centerHz, double dialHz);
     bool wantsIq() const;
+    // Its input (D48): an audio profile the receiver's sound (NFM above
+    // 30 MHz, USB below); an SDR profile IQ at the profile's rate r_p, the
+    // band dial .. dial + r_p/2 centred (channel dial + r_p/4, r_p/2 wide).
+    InputSpec input(double dialHz) const;
     void takeText(std::string& out);
     Status status() const;
     double audioCenterHz() const;

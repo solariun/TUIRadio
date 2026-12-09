@@ -142,8 +142,21 @@ int headless(app::Radio& radio, const app::Options& o) {
     // TV pictures shown (the UI's 10 Hz look at the newest one), counted per second.
     std::shared_ptr<const dec::Decoder::VideoFrame> lastVideo;
     unsigned videoShown = 0;
+    unsigned refusals = 0;
     while (!gStop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        {
+            // A decoder this receiver cannot feed (D49): why, once.
+            app::Snapshot sn;
+            radio.snapshot(sn);
+            if (sn.decoderRefusals != refusals) {
+                refusals = sn.decoderRefusals;
+                if (!sn.decoderRefused.empty()) {
+                    std::printf("%s\n", app::printable(sn.decoderRefused).c_str());
+                    std::fflush(stdout);
+                }
+            }
+        }
         std::shared_ptr<const dec::Decoder::VideoFrame> video = radio.videoFrame();
         if (video && video != lastVideo) {
             lastVideo = video;
@@ -168,6 +181,10 @@ int headless(app::Radio& radio, const app::Options& o) {
             if (!std::isnan(snap.carrierHz))
                 std::printf("  carrier %+.1f Hz (%+.2f ppm)", snap.carrierHz, -snap.carrierHz / radio.settings().frequency * 1e6);
             if (snap.decoderBlocksDropped) std::printf("  decoder behind %u", snap.decoderBlocksDropped);
+            if (snap.decoderOn && snap.feed.outRate > 0)  // the decoder's input (D48-D50): receiver -> exact rate
+                std::printf("  feed %.6g->%.6g MS/s%s%s clock %+.1f ppm", snap.feed.inRate / 1e6, snap.feed.outRate / 1e6,
+                            snap.feed.halfBands ? (" /" + std::to_string(1 << snap.feed.halfBands)).c_str() : "",
+                            snap.feed.resampling ? " resampled" : "", snap.feed.ppm);
             if (snap.decoderOn)
                 std::printf("  %s %s%s", snap.decoder.mode.empty() ? dec::kindName(snap.decoderKind) : snap.decoder.mode.c_str(),
                             snap.decoder.locked ? "locked" : "searching", snap.decoder.info.empty() ? "" : (" " + snap.decoder.info).c_str());

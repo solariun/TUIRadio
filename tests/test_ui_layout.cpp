@@ -71,6 +71,52 @@ namespace {
 // The demo band dressed as a HackRF (gain stages, a baseband filter, an id
 // "hackrf:..."): the Settings panel's HackRF rows without the board.  Its
 // samples are the demo's, moved from the demo's queue into its own.
+// A receiver that runs any rate from 2 to 20 MS/s (as a HackRF): the demo
+// band's samples, whatever rate it is set to (for the decoders that need a
+// fast receiver: DVB-T2 starts, finds nothing, and its screen can be used).
+class FastDemo : public app::Source {
+public:
+    explicit FastDemo(double centre) : inner_(app::makeDemoSource(2048000, centre)), rate_(2048000), running_(false) {}
+    ~FastDemo() { stop(); }
+    bool start(std::string& error) {
+        if (!inner_->start(error)) return false;
+        running_ = true;
+        pump_ = std::thread([this]() {
+            std::vector<std::uint8_t> block;
+            while (running_)
+                if (inner_->queue().pop(block, 50)) queue_.push(&block[0], block.size());
+        });
+        return true;
+    }
+    void stop() {
+        running_ = false;
+        if (pump_.joinable()) pump_.join();
+        inner_->stop();
+    }
+    std::string name() const { return "fast demo"; }
+    double sampleRate() const { return rate_; }
+    bool setSampleRate(double hz) {
+        if (!(hz >= 2e6 && hz <= 20e6)) return false;
+        rate_ = hz;
+        return true;
+    }
+    std::vector<RateRange> sampleRateRanges() const {
+        const RateRange r = {2e6, 20e6};
+        return std::vector<RateRange>(1, r);
+    }
+    double centerFrequency() const { return inner_->centerFrequency(); }
+    bool setCenterFrequency(double hz) { return inner_->setCenterFrequency(hz); }
+    bool setGain(double dB) { return inner_->setGain(dB); }
+    std::vector<double> gains() const { return inner_->gains(); }
+    double maxFrequency() const { return 6e9; }
+
+private:
+    std::unique_ptr<app::Source> inner_;
+    std::atomic<double> rate_;
+    std::atomic<bool> running_;
+    std::thread pump_;
+};
+
 class StagedDemo : public app::Source {
 public:
     StagedDemo(double rate, double centre) : inner_(app::makeDemoSource(rate, centre)), running_(false), filter_(0) {
@@ -1160,25 +1206,35 @@ int main() {
             check(pictureCells() < 20, "decoder off: the radio's view again");
         }
 
-        // ---- DVB-T2: no demo multiplex; the decoder on, the channel and the TV
-        // screen; Left / Right step the Europe channels.
+        // ---- DVB-T2 (no demo multiplex).  The demo band runs at its one
+        // rate, 2.048 MS/s: too slow, so the decoder is not started and a
+        // message says what it needs (D49).  Then a receiver fast enough (a
+        // test source that runs 2-20 MS/s): the decoder on, the channel and
+        // the TV screen; Left / Right step the Europe channels.
         {
             radio.tune(571.5e6);  // off the channel: starting the decoder tunes to channel 33
             ui.app().trigger("decoder.DVBT2");
             run(ui, screen, 0.8);
             app::Snapshot sn;
             radio.snapshot(sn);
-            check(sn.decoderOn && sn.decoderKind == dec::Kind::Dvbt2 && std::fabs(radio.settings().frequency - 570e6) < 1,
-                  "DVB-T2: the decoder on, tuned to channel 33 (570 MHz)", std::to_string(radio.settings().frequency) + " Hz");
-            // The demo band runs at its one rate (it refuses 9.142857 MS/s): the
-            // decoder says what it needs, on the TV screen.
-            // No HackRF to offer: a message says what is needed, in words.
-            check(screen.contains("9 million samples a second") && screen.contains("HackRF"),
-                  "DVB-T2: on a receiver too slow for it, a message says what it needs (a HackRF)", screen.text());
+            check(!sn.decoderOn && sn.decoderRefused.find("DVB-T2 cannot start on") == 0 && screen.contains("needs 8.763 MS/s") &&
+                      screen.contains("HackRF"),
+                  "DVB-T2 on the demo band (2.048 MS/s): not started; a message says what it needs and what can (a HackRF)", screen.text());
             screen.key(gfx::terminal::KeyEscape);
             run(ui, screen, 0.3);
-            check(screen.contains("DVB-T2 TV 33") && screen.contains("DVB-T2 needs a receiver"),
-                  "DVB-T2: the TV screen titled with the channel, the receiver it needs (the demo's rate is fixed)", screen.text());
+            std::string e;
+            check(radio.switchSource(std::unique_ptr<app::Source>(new FastDemo(o.radio.frequency)), e), "a receiver that runs 2-20 MS/s switched in", e);
+            radio.tune(571.5e6);
+            ui.app().trigger("decoder.DVBT2");
+            run(ui, screen, 0.8);
+            radio.snapshot(sn);
+            check(sn.decoderOn && sn.decoderKind == dec::Kind::Dvbt2 && std::fabs(radio.settings().frequency - 570e6) < 1,
+                  "DVB-T2: the decoder on, tuned to channel 33 (570 MHz)", std::to_string(radio.settings().frequency) + " Hz");
+            run(ui, screen, 0.5);
+            radio.snapshot(sn);
+            check(std::fabs(sn.sampleRate - 64e6 / 7) < 1, "DVB-T2: the receiver raised from 2.048 to exactly 64/7 MS/s",
+                  std::to_string(sn.sampleRate));
+            check(screen.contains("DVB-T2 TV 33"), "DVB-T2: the TV screen titled with the channel", screen.text());
             screen.key(gfx::terminal::KeyRight);
             run(ui, screen, 0.3);
             const double up = radio.settings().frequency;
@@ -1192,9 +1248,9 @@ int main() {
             radio.tune(587.25e6);
             run(ui, screen, 0.3);
             check(screen.contains("DVB-T2 TV 35"), "DVB-T2: tuned by hand into channel 35 (586 MHz): the title follows", screen.text());
-            check(screen.contains("\xE2\x96\xB8TV 35"), "DVB-T2: the channels list marks channel 35 too", [&]() { std::string o; for (int y = 0; y < 60; ++y) if (screen.row(y).find("TV 3") != std::string::npos) o += screen.row(y).substr(screen.row(y).find("TV 3") > 4 ? screen.row(y).find("TV 3") - 4 : 0, 40) + "|"; return o; }());
-            check(screen.contains("DVB-T2 needs a receiver") && !screen.contains("reading its signalling"),
-                  "DVB-T2: the picture's place says why there is none", screen.text());
+            check(screen.contains("\xE2\x96\xB8TV 35"), "DVB-T2: the channels list marks channel 35 too", [&]() { std::string o2; for (int y = 0; y < 60; ++y) if (screen.row(y).find("TV 3") != std::string::npos) o2 += screen.row(y).substr(screen.row(y).find("TV 3") > 4 ? screen.row(y).find("TV 3") - 4 : 0, 40) + "|"; return o2; }());
+            check(!screen.contains("reading its signalling") && !screen.contains("DVB-T2 needs a receiver"),
+                  "DVB-T2: the picture's place shows no picture yet (nothing on the air here)", screen.text());
             screen.key('p');
             run(ui, screen, 0.3);
             check(screen.contains("DVB-T2 35") && screen.contains("p: big"), "DVB-T2: p gives the radio's view with the small TV panel", screen.text());
@@ -1203,6 +1259,11 @@ int main() {
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("DVB-T2 TV"), "decoder off: the radio's view again");
+            run(ui, screen, 0.5);
+            radio.snapshot(sn);
+            check(std::fabs(sn.sampleRate - 2.048e6) < 1, "decoder off: the receiver's 2.048 MS/s given back", std::to_string(sn.sampleRate));
+            check(radio.switchSource(app::makeDemoSource(o.sampleRate, o.radio.frequency), e), "back to the demo band", e);
+            run(ui, screen, 0.3);
 
             // The channel that worked last time: DVB-T2 opens there.
             store.set("tv_channel_dvbt2", "642000000");

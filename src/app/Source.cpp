@@ -152,6 +152,20 @@ namespace {
 
 const std::uint32_t kDefaultRate = 2048000;  // a new stick's rate, S/s
 
+// The RTL2832U's rates (librtlsdr's ranges; RtlSdr::supportsRate).
+std::vector<Source::RateRange> rtlRanges() {
+    const Source::RateRange a = {225001, 300000}, b = {900001, 3200000};
+    std::vector<Source::RateRange> r;
+    r.push_back(a);
+    r.push_back(b);
+    return r;
+}
+
+std::vector<Source::RateRange> oneRange(double low, double high) {
+    const Source::RateRange r = {low, high};
+    return std::vector<Source::RateRange>(1, r);
+}
+
 class RtlSource : public Source {
 public:
     explicit RtlSource(int index) : index_(index), rate_(kDefaultRate), center_(100e6) {}
@@ -229,6 +243,7 @@ public:
         return steps;
     }
     std::string deviceId() const { return rtl_.isOpen() ? kRtlIdPrefix + info_.serial : std::string(); }
+    std::vector<RateRange> sampleRateRanges() const { return rtlRanges(); }
     double maxFrequency() const {
         return rtl_.isOpen() && rtl_.maximumFrequency() > 0 ? static_cast<double>(rtl_.maximumFrequency()) : 1.766e9;
     }
@@ -255,6 +270,15 @@ public:
           maxHz_(maxHz) {}
     // A TUIRadio server's beacon says how far its receiver tunes (a HackRF: 6 GHz).
     double maxFrequency() const { return maxHz_ > 0 ? maxHz_ : 1.766e9; }
+    // rtl_tcp: an RTL-SDR's rates; a TUIRadio server tells its receiver by
+    // how far it tunes (a HackRF 6 GHz, an MSi 2 GHz).
+    std::vector<RateRange> sampleRateRanges() const {
+        if (maxHz_ >= static_cast<double>(hackrf::HackRf::kMaxFrequency) - 1)
+            return oneRange(hackrf::HackRf::kMinSampleRate, hackrf::HackRf::kMaxSampleRate);
+        if (std::fabs(maxHz_ - static_cast<double>(msisdr::MsiSdr::kMaxFrequency)) < 1)
+            return oneRange(msisdr::MsiSdr::kMinSampleRate, msisdr::MsiSdr::kMaxSampleRate);
+        return rtlRanges();
+    }
     ~TcpSource() { stop(); }
 
     bool start(std::string& error) {
@@ -1184,6 +1208,7 @@ public:
     double maxFrequency() const { return static_cast<double>(hackrf::HackRf::kMaxFrequency); }
     std::string deviceId() const { return rf_.isOpen() ? kHackRfIdPrefix + info_.serial : std::string(); }
     double minSampleRate() const { return hackrf::HackRf::kMinSampleRate; }
+    std::vector<RateRange> sampleRateRanges() const { return oneRange(hackrf::HackRf::kMinSampleRate, hackrf::HackRf::kMaxSampleRate); }
     std::string lastError() const { return rf_.error(); }
 
 private:
@@ -1312,6 +1337,7 @@ public:
         return rf_.isOpen() ? kMsiIdPrefix + (info_.serial.empty() ? info_.path : info_.serial) : std::string();
     }
     double minSampleRate() const { return msisdr::MsiSdr::kMinSampleRate; }
+    std::vector<RateRange> sampleRateRanges() const { return oneRange(msisdr::MsiSdr::kMinSampleRate, msisdr::MsiSdr::kMaxSampleRate); }
     std::string lastError() const { return rf_.error(); }
 
 private:

@@ -295,11 +295,8 @@ struct Ui::Impl {
     // (DVB-T2 on an RTL-SDR: the HackRF, if one is plugged in).
     std::string tvSavedHz;       // as in the store (written when it changes)
     static const char* tvChannelKey(dec::Kind k) { return k == dec::Kind::Dvbt2 ? "tv_channel_dvbt2" : "tv_channel_isdbt"; }
-    bool tvRateOk() const {
-        return snap.decoderKind == dec::Kind::Dvbt2 ? snap.sampleRate >= 9.14e6 && snap.sampleRate <= 20.1e6
-                                                     : snap.sampleRate >= 1.05e6 && snap.sampleRate <= 20e6;
-    }
-    void offerDvbt2Receiver();
+    void decoderRefused(dec::Kind kind, const std::string& reason);
+    unsigned refusalsSeen = 0;  // snap.decoderRefusals already shown
     void tvTick();
     // The world map's lines (Natural Earth, built in), read once for both maps.
     std::vector<MapView::Line> worldLines;
@@ -926,11 +923,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         ftxDashAt = -1e9;
     }
     if (kind == dec::Kind::Adsb) {
-        // Mode S needs 2 MS/s at least and reads best from 2.4 (two samples a bit is
-        // ambiguous half a sample off): 2.4 MS/s on an RTL-SDR, 4 MS/s on a HackRF (D44).
-        const bool hackrf = radio.sourceId().compare(0, 7, "hackrf:") == 0;
-        const double want = hackrf ? 4e6 : 2.4e6;
-        if (snap.sampleRate < 2.39e6 && radio.setSampleRate(want)) say("ADS-B: sample rate " + formatShort(want) + "S/s");
+        // (the receiver's rate: the decoder's input, D48-D49, Radio::applyDecoderInput)
         adsbFull = store.get("adsb_map", "1") == "1";
         adsbViewSet = false;
         adsbSelected = 0;
@@ -942,9 +935,6 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         loadAdsbMap();
     }
     if (kind == dec::Kind::Isdbt) {
-        // One-seg wants 512/63/4 MHz (2.031746 MS/s); anything from 1.02 to 20 MS/s works.
-        if (!(snap.sampleRate >= 1.05e6 && snap.sampleRate <= 20e6) && radio.setSampleRate(2031746))
-            say("ISDB-T: sample rate 2.031746 MS/s");
         tvFull = store.get("tv_screen", "1") == "1";
         tvShownFrame.reset();
         tvPicture.image = Image();
@@ -960,11 +950,6 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         if (std::fabs(ch.hz - radio.settings().frequency) > 1e3) tune(ch.hz, false);
     }
     if (kind == dec::Kind::Dvbt2) {
-        // 64/7 MHz (9.142857 MS/s) for an 8 MHz channel; up to 20 MS/s is resampled.
-        if (!(snap.sampleRate >= 9.14e6 && snap.sampleRate <= 20.1e6)) {
-            if (radio.setSampleRate(9142857)) say("DVB-T2: sample rate 9.142857 MS/s");
-            else offerDvbt2Receiver();  // (an RTL-SDR, the demo band: too slow)
-        }
         tvFull = store.get("tv_screen", "1") == "1";
         tvShownFrame.reset();
         tvPicture.image = Image();
@@ -990,27 +975,29 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     app.relayout();
 }
 
-// DVB-T2 on a receiver that cannot take 9.14 MS/s: the HackRF if one is
-// plugged in (asked), else what is needed, in words.
-void Ui::Impl::offerDvbt2Receiver() {
+// A decoder this receiver cannot feed (D49: Radio refused it): why, and a
+// receiver that can, if one is plugged in (asked), else what is needed.
+void Ui::Impl::decoderRefused(dec::Kind kind, const std::string& reason) {
+    if (decoderShown) stopDecoder();  // (the Radio did not start it: the panel closes too)
+    const dec::InputSpec in = dec::inputFor(kind, radio.settings().frequency);
+    const double need = in.bandwidthHz * dec::kInputGuard;
     const std::vector<DeviceChoice> found = options.findDevices ? availableDevices() : std::vector<DeviceChoice>();
     for (size_t i = 0; i < found.size(); ++i) {
         const DeviceChoice c = found[i];
-        if (c.kind != DeviceChoice::HackRf || c.id == radio.sourceId()) continue;
-        app.confirm("DVB-T2 TV",
-                    "DVB-T2 needs a receiver that takes about 9 million samples a second; " + printable(radio.sourceName(), false, 60) +
-                        " cannot. The " + printable(c.label, false, 80) + " can: use it?",
-                    [this, c]() {
-                        useSource(makeSource(c, 9142857, radio.settings().frequency), c.label);
-                        radio.setSampleRate(9142857);
+        const double top = c.kind == DeviceChoice::HackRf ? 20e6 : c.kind == DeviceChoice::Msi ? 10e6 : c.kind == DeviceChoice::Rtl ? 3.2e6 : 0;
+        if (top < need || c.id == radio.sourceId()) continue;
+        const double rate = std::max(in.rate, std::ceil(need));
+        app.confirm(std::string(dec::kindTitle(kind)), printable(reason, false, 200) + " The " + printable(c.label, false, 80) + " can: use it?",
+                    [this, c, kind, rate]() {
+                        useSource(makeSource(c, rate, radio.settings().frequency), c.label);
+                        startDecoder(kind);
                     },
-                    "Use the HackRF", "Not now");
+                    "Use it", "Not now");
         return;
     }
-    showMessage("DVB-T2 TV", "DVB-T2 needs a receiver that takes about 9 million samples a second, such as a HackRF One. " +
-                                 printable(radio.sourceName(), false, 60) +
-                                 " cannot (an RTL-SDR stick reaches about 3). Plug in a HackRF and choose it in Device, or use a "
-                                 "TUIRadio server with one over a wired network.");
+    showMessage(std::string(dec::kindTitle(kind)), printable(reason, false, 200) +
+                                                      " Plug in a faster receiver (a HackRF One reaches 20 MS/s, an MSi 10) and choose it in "
+                                                      "Device, or use a TUIRadio server with one over a wired network.");
 }
 
 // Every frame with a TV decoder on: remember the channel that locks.  A
@@ -5182,6 +5169,10 @@ void Ui::Impl::updateVara(const Theme& t) {
 
 void Ui::Impl::update() {
     radio.snapshot(snap);
+    if (snap.decoderRefusals != refusalsSeen) {  // a decoder this receiver cannot feed (D49)
+        refusalsSeen = snap.decoderRefusals;
+        if (!snap.decoderRefused.empty()) decoderRefused(snap.decoderKind, snap.decoderRefused);
+    }
     syncChannelsTab();
     if (serversShown) {  // the Network servers list: fresh while open
         if (!app.popupOpen()) {
@@ -5199,7 +5190,7 @@ void Ui::Impl::update() {
         store.set(kDeviceKey, radio.sourceId());  // the receiver to open at the next start (D42)
     if (radio.sourceId() != settingsSourceId && !radio.scopeSpans().empty())
         radio.setScopeSpan(store.getNumber("scope_span", 1e6));  // a transceiver: the scope width chosen last
-    // A rate the list lacks (a decoder set it, e.g. DVB-T2's 9.142857 MS/s on
+    // A rate the list lacks (a decoder's input set it, e.g. DVB-T2's 9.142857 MS/s on
     // a network receiver): rebuilt, so the Sample rate row shows it.
     bool rateListed = !(snap.sampleRate > 0);
     for (size_t i = 0; i < rateChoices.size() && !rateListed; ++i) rateListed = std::fabs(rateChoices[i] - snap.sampleRate) < 1;

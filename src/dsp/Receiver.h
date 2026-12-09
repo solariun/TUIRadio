@@ -37,6 +37,8 @@
 #include <string>
 #include <vector>
 
+#include "Mode.h"
+
 namespace dsp {
 
 typedef std::complex<float> Complex;
@@ -44,13 +46,7 @@ typedef std::complex<float> Complex;
 // Unsigned 8-bit IQ bytes (RTL-SDR) -> complex samples in -1..1.
 void convertU8(const std::uint8_t* bytes, std::size_t count, std::vector<Complex>& out);
 
-// DSB: both sidebands, product-detected (no carrier needed).  RAW: the
-// channel's I and Q, unfiltered by any demodulator, as left and right.
-// (New modes go at the end: saved settings keep their meaning.)
-enum class Mode { WFM, NFM, AM, SAM, USB, LSB, CW, DSB, RAW };
-const char* modeName(Mode mode);              // "WFM", "NFM", ...
-bool parseMode(const std::string& name, Mode& mode);
-double defaultBandwidth(Mode mode);           // Hz: WFM 150k, NFM 12.5k, AM 10k, SAM 10k, SSB 2.8k, CW 500, DSB 6k, RAW 40k
+// dsp::Mode, modeName, parseMode, defaultBandwidth: Mode.h.
 
 struct ReceiverConfig {
     ReceiverConfig();

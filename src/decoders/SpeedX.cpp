@@ -267,6 +267,16 @@ void SpeedxDecoder::setFloor(bool on) {
     impl_->build();
 }
 
+InputSpec SpeedxDecoder::input(double dialHz) const {
+    const speedx::Profile* p = impl_->prof;
+    if (!p || !p->iq) return inputFor(Kind::SpeedX, dialHz);
+    const double pr = static_cast<double>(p->rate);
+    InputSpec s = iqInput(dialHz + pr / 4, pr / 2, pr, 2048, false);
+    s.mode = dialHz > 30e6 ? dsp::Mode::NFM : dsp::Mode::USB;
+    s.filterHz = dialHz > 30e6 ? 12500 : 3000;
+    return s;
+}
+
 bool SpeedxDecoder::wantsIq() const { return impl_->prof->iq; }
 
 double SpeedxDecoder::audioCenterHz() const { return impl_->prof->iq ? 0 : (impl_->prof->lowHz() + impl_->prof->highHz()) / 2; }

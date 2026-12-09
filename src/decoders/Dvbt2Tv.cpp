@@ -892,6 +892,12 @@ void Dvbt2Decoder::processIq(const std::complex<float>* iq, std::size_t n, doubl
     m.announce();
 }
 
+double Dvbt2Decoder::clockErrorPpm() const {
+    const dtv::t2::Dvbt2Status r = d_->rx->status();
+    if (r.state != dtv::t2::Dvbt2Status::Locked || !std::isfinite(r.clockPpm)) return std::numeric_limits<double>::quiet_NaN();
+    return r.clockPpm;
+}
+
 void Dvbt2Decoder::takeText(std::string& out) {
     out += d_->text;
     d_->text.clear();

@@ -38,6 +38,7 @@
 #include "../dsp/AudioPacer.h"
 #include "../dsp/Hilbert.h"
 
+#include "RatePlan.h"
 #include "SafeText.h"
 
 #include "../decoders/Ais.h"
@@ -129,7 +130,8 @@ Snapshot::Snapshot()
       carrierHz(0),
       voiceProbability(0),
       decoderOn(false),
-      decoderKind(dec::Kind::Cw) {}
+      decoderKind(dec::Kind::Cw),
+      decoderRefusals(0) {}
 
 Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput> audio)
     : source_(std::move(source)),
@@ -150,6 +152,20 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       decoderActive_(false),
       decoderIq_(false),
       decoderBoth_(false),
+      savedRate_(0),
+      savedFilter_(-1),
+      savedCenterOnDial_(false),
+      inputApplied_(false),
+      inputBandwidth_(0),
+      decoderRefusals_(0),
+      feedTime_(0),
+      audioRsIn_(0),
+      audioRsOut_(0),
+      audioTime_(0),
+      feedStatsAt_(0),
+      clockTrim_(0),
+      clockTrimAt_(0),
+      replanInput_(false),
       decoderOn_(false),
       decoderWanted_(false),
       decoderDirty_(false),
@@ -353,6 +369,17 @@ bool Radio::switchSource(std::unique_ptr<Source> next, std::string& error) {
     const RadioSettings s = settings();
     const double rate = source_->sampleRate();
     stop();
+    {
+        // The decoder's input is planned again for the new receiver (what
+        // was set on the old one is not given back to the new one).
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (savedCenterOnDial_) centerOnDial_ = false;
+        inputApplied_ = savedCenterOnDial_ = false;
+        savedRate_ = 0;
+        savedFilter_ = -1;
+        inputBandwidth_ = 0;
+        if (decoderWanted_) decoderDirty_ = true;
+    }
     if (rate > 0) next->setSampleRate(std::max(rate, next->minSampleRate()));
     std::unique_ptr<Source> previous = std::move(source_);
     source_ = std::move(next);
@@ -431,6 +458,10 @@ void Radio::applyReceiver() {
 
 void Radio::tune(double hz) {
     std::lock_guard<std::mutex> lock(mutex_);
+    tuneLocked(hz);
+}
+
+void Radio::tuneLocked(double hz) {
     hz = std::max(24e3, std::min(source_->maxFrequency(), hz));
     if (!source_->tunable()) {
         // A recording: only inside its span.
@@ -446,7 +477,10 @@ void Radio::tune(double hz) {
         return;
     }
     double rate = source_->sampleRate();
-    const bool move = centerOnDial_ ? std::fabs(hz - center_) > 1 : std::fabs(hz - center_) > rate * 0.4;
+    // The stick moves when the dial leaves its view; with an IQ decoder on,
+    // when the decoder's band would no longer fit beside the centre (6h R6h.5).
+    const double room = std::max(0.0, rate * 0.45 - inputBandwidth_ / 2);
+    const bool move = centerOnDial_ ? std::fabs(hz - center_) > 1 : std::fabs(hz - center_) > std::min(rate * 0.4, room);
     if (source_->tunable() && move) {
         center_ = centerOnDial_ ? hz : hz - rate / 4;
         if (center_ < 0) center_ = hz + rate / 4;
@@ -677,6 +711,9 @@ void Radio::snapshot(Snapshot& out) const {
         if (out.decoderKind != decoderKind_) out.decoder = dec::Status();
         out.decoderKind = decoderKind_;
         out.decoderOn = decoderDirty_ ? decoderWanted_ : decoderOn_;
+        out.decoderRefused = decoderRefused_;
+        out.decoderRefusals = decoderRefusals_;
+        out.feed = feedStats_;
         out.sourceDown = sourceDown_;
         out.sourceStatus = sourceStatus_;
         if (!dspEnabled_) {  // (the server: the DSP loop publishes nothing, the source is the truth)
@@ -718,9 +755,10 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderWanted_ = on;
     decoderKind_ = kind;
     decoderSetup_ = setup;
-    decoderIq_ = kind == dec::Kind::Ais || kind == dec::Kind::Vdl2 || kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Adsb ||
-                 kind == dec::Kind::SpeedX || kind == dec::Kind::Lora || kind == dec::Kind::Meshtastic || kind == dec::Kind::Dstar ||
-                 kind == dec::Kind::Isdbt || kind == dec::Kind::Dvbt2;
+    // IQ or the receiver's sound: as the decoder declares (D48); SpeedX gets
+    // both, its profile chooses.
+    decoderIq_ = dec::inputFor(kind, settings_.frequency).iq || kind == dec::Kind::SpeedX;
+    if (on) decoderRefused_.clear();
     decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
     video_.reset();
@@ -1302,6 +1340,144 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
     replaying_ = false;
 }
 
+// ------------------------------------------------ decoder input (D48-D50) --
+
+// The receiver set for the decoder's input (mutex_ held): the rate (never
+// lowered; raised to the exact rate or the next one up), the baseband filter,
+// the centre.  A receiver that cannot reach the need: the decoder is not
+// started and decoderRefused_ says why (spec 6h R6h.2-R6h.5, R6h.8).
+void Radio::applyDecoderInput() {
+    if (!decoder_ || !source_) return;
+    const dec::InputSpec spec = decoder_->input(settings_.frequency);
+    if (!spec.iq) {
+        inputBandwidth_ = 0;
+        return;
+    }
+    const RatePlan plan = planRate(spec, source_->sampleRateRanges(), source_->sampleRate());
+    if (!plan.ok) {
+        decoderRefused_ = std::string(dec::kindTitle(decoder_->kind())) + " cannot start on " +
+                          printable(source_->name(), false, 60) + ": it " + plan.reason + ".";
+        ++decoderRefusals_;
+        decoder_.reset();
+        decoderWanted_ = false;
+        decoderActive_ = false;
+        return;
+    }
+    decoderRefused_.clear();
+    if (!inputApplied_) {
+        savedRate_ = 0;
+        savedFilter_ = -1;
+        inputApplied_ = true;
+    }
+    if (plan.change && std::fabs(source_->sampleRate() - plan.rate) >= 1) {
+        if (savedRate_ == 0) savedRate_ = source_->sampleRate();
+        source_->setSampleRate(plan.rate);
+    }
+    const std::vector<double> filters = source_->basebandFilters();
+    if (!filters.empty()) {
+        if (savedFilter_ < 0) savedFilter_ = settings_.basebandFilterHz;
+        source_->setBasebandFilter(planFilter(spec.bandwidthHz, filters));
+    }
+    const double rate = source_->sampleRate();
+    inputBandwidth_ = spec.bandwidthHz;
+    // Centred on the channel when the decoder copes with DC there, or when
+    // there is no room beside it; savedCenterOnDial_: this turned it on.
+    if ((spec.dcInside || spec.bandwidthHz / 2 + rate / 4 > 0.45 * rate) && !centerOnDial_) {
+        centerOnDial_ = true;
+        savedCenterOnDial_ = true;
+    }
+    if (source_->tunable()) {
+        center_ = -1e12;  // placed again for the decoder's band (a recording: its centre is its own)
+        tuneLocked(settings_.frequency);
+    }
+    receiverDirty_ = true;
+}
+
+// The receiver as it was before the decoder (mutex_ held).
+void Radio::restoreDecoderInput() {
+    if (!inputApplied_) return;
+    inputApplied_ = false;
+    if (savedRate_ > 0 && std::fabs(source_->sampleRate() - savedRate_) >= 1) source_->setSampleRate(savedRate_);
+    if (savedFilter_ >= 0) source_->setBasebandFilter(savedFilter_);
+    if (savedCenterOnDial_) centerOnDial_ = false;
+    savedRate_ = 0;
+    savedFilter_ = -1;
+    savedCenterOnDial_ = false;
+    inputBandwidth_ = 0;
+    if (source_->tunable()) {
+        center_ = -1e12;
+        tuneLocked(settings_.frequency);
+    }
+    feedStats_ = dsp::FeedStats();
+}
+
+// IQ: the channel cut out of the receiver's samples, at the decoder's exact
+// rate, in its blocks (decoder thread).
+void Radio::feedIq(const DecoderJob& job) {
+    dec::InputSpec spec = decoder_->input(job.dial);
+    if (!spec.iq || !(spec.rate > 0) || !(job.iqRate > 0)) return;
+    spec.rate = dec::exactRate(spec, job.iqRate);
+    if (spec.bandwidthHz * dec::kInputGuard > job.iqRate + 1) replanInput_ = true;  // (its band grew: LoRa 500 kHz ...)
+    if (!feed_.setFor(job.iqRate, spec.rate, spec.bandwidthHz, spec.block)) {
+        feed_.setup(job.iqRate, spec.rate, spec.bandwidthHz, spec.block);
+        feedTime_ = job.timestamp;
+        clockTrim_ = 0;
+    }
+    // The decoder's clock error is of what it receives (already trimmed):
+    // the trim follows it slowly, once a second (D50).
+    const double now0 = steadySeconds();
+    if (now0 - clockTrimAt_ >= 1.0 || now0 < clockTrimAt_) {
+        clockTrimAt_ = now0;
+        const double residual = decoder_->clockErrorPpm();
+        if (residual == residual) clockTrim_ = std::max(-300.0, std::min(300.0, clockTrim_ + 0.25 * residual));
+        feed_.setClockErrorPpm(clockTrim_);
+    }
+    const double channel = spec.channelHz > 0 ? spec.channelHz : job.dial;
+    if (feed_.pendingSamples() == 0) feedTime_ = job.timestamp;
+    feed_.process(&job.iq[0], job.iq.size(), channel - job.center);
+    while (feed_.takeBlock(feedBlock_)) {
+        decoder_->setTimestamp(feedTime_);
+        decoder_->processIq(&feedBlock_[0], feedBlock_.size(), spec.rate, channel, job.dial);
+        feedTime_ += static_cast<double>(feedBlock_.size()) / spec.rate;
+    }
+    const double now = steadySeconds();
+    if (now - feedStatsAt_ >= 0.5 || now < feedStatsAt_) {
+        feedStatsAt_ = now;
+        std::lock_guard<std::mutex> lock(mutex_);
+        feedStats_ = feed_.stats();
+    }
+}
+
+// Audio: the receiver's sound at the decoder's exact rate, in its blocks.
+void Radio::feedAudio(const DecoderJob& job) {
+    const dec::InputSpec spec = decoder_->input(job.dial);
+    const double out = spec.rate > 0 ? spec.rate : job.audioRate;
+    const std::size_t block = std::max<std::size_t>(1, spec.block);
+    if (audioPend_.empty()) audioTime_ = job.timestamp;
+    if (std::fabs(job.audioRate - out) >= 1) {
+        if (!audioRs_ || audioRsIn_ != job.audioRate || audioRsOut_ != out) {
+            audioRs_.reset(new dsp::detail::Resampler);
+            const double low = std::min(job.audioRate, out);
+            audioRs_->setup(job.audioRate, out, 0.45 * low, 0.5 * low);
+            audioRsIn_ = job.audioRate;
+            audioRsOut_ = out;
+        }
+        audioTmp_.resize(audioRs_->maxOutput(job.audio.size()));
+        const std::size_t m = audioRs_->process(&job.audio[0], 0, job.audio.size(), audioTmp_.empty() ? 0 : &audioTmp_[0], 0);
+        audioPend_.insert(audioPend_.end(), audioTmp_.begin(), audioTmp_.begin() + static_cast<std::ptrdiff_t>(m));
+    } else {
+        audioPend_.insert(audioPend_.end(), job.audio.begin(), job.audio.end());
+    }
+    std::size_t at = 0;
+    while (audioPend_.size() - at >= block) {
+        decoder_->setTimestamp(audioTime_);
+        decoder_->process(&audioPend_[at], block, out);
+        at += block;
+        audioTime_ += static_cast<double>(block) / out;
+    }
+    audioPend_.erase(audioPend_.begin(), audioPend_.begin() + static_cast<std::ptrdiff_t>(at));
+}
+
 // ----------------------------------------------------------- decoder thread --
 
 void Radio::decoderLoop() {
@@ -1334,6 +1510,7 @@ void Radio::decoderLoop() {
                 decoderDirty_ = false;
                 decoderReset_ = false;
                 decoder_.reset();
+                restoreDecoderInput();
                 if (decoderWanted_) {
                     decoder_ = dec::makeDecoder(decoderKind_);
                     if (decoder_ && decoderSetup_) decoderSetup_(*decoder_);
@@ -1349,8 +1526,19 @@ void Radio::decoderLoop() {
                             if (!x->home(hl, ho)) x->setHome(lat, lon);
                     }
                 }
+                if (decoder_) applyDecoderInput();  // (may refuse: decoder_ is then gone)
+                decoderReset_ = false;
                 decoderOn_ = decoder_ != 0;
                 decStatus_ = dec::Status();
+                feed_.setup(0, 0, 0, 1);
+                clockTrim_ = 0;
+                audioPend_.clear();
+                audioRs_.reset();
+            }
+            if (replanInput_ && decoder_) {
+                replanInput_ = false;
+                applyDecoderInput();
+                decoderOn_ = decoder_ != 0;
             }
             if (decoderReset_) {
                 decoderReset_ = false;
@@ -1399,9 +1587,9 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
         decoder_->setTimestamp(job.timestamp);
         decoder_->setClockOffset(job.clockOffset);
         if (decoder_->wantsIq()) {
-            if (!job.iq.empty()) decoder_->processIq(&job.iq[0], job.iq.size(), job.iqRate, job.center, job.dial);
+            if (!job.iq.empty()) feedIq(job);
         } else if (!job.audio.empty()) {
-            decoder_->process(&job.audio[0], job.audio.size(), job.audioRate);
+            feedAudio(job);
         }
         text.clear();
         lines.clear();
@@ -1831,12 +2019,15 @@ void Radio::loopOnce() {
             }
             if (queue) {
                 std::lock_guard<std::mutex> lock(jobMutex_);
-                // ~2 s of work at most: a decoder that falls behind loses the
-                // oldest blocks (counted) rather than the radio stalling.
+                // ~2 s of work at most: a decoder that falls that far behind
+                // loses the whole backlog at once (counted) rather than the
+                // radio stalling.  One clean gap: dropping the oldest block
+                // each time left a gap every few blocks, and an OFDM decoder
+                // (ISDB-T, DVB-T2, DAB) never saw a run long enough to lock.
                 const size_t maxJobs = static_cast<size_t>(2.0 * rate / std::max<size_t>(1, iq.size())) + 1;
-                while (jobs_.size() >= maxJobs) {
-                    jobs_.pop_front();
-                    ++jobsDropped_;
+                if (jobs_.size() >= maxJobs) {
+                    jobsDropped_ += static_cast<unsigned>(jobs_.size());
+                    jobs_.clear();
                 }
                 jobs_.push_back(DecoderJob());
                 jobs_.back().audio.swap(job.audio);

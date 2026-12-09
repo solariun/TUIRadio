@@ -87,11 +87,14 @@
 #include <string>
 #include <vector>
 
+#include "../dsp/Mode.h"
+
 namespace dec {
 
 enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar, Isdbt, Dvbt2 };
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
+const char* kindTitle(Kind kind);  // as written for people: "DVB-T2", "ADS-B", "AX.25", "D-STAR" ...
 
 // ---- Untrusted data from the air (anyone with a transmitter can send it)
 // Text received over the air, made safe to print to a terminal or a log:
@@ -115,6 +118,54 @@ const long kMaxImagePixels = 16L << 20;
 // "image/jpeg" and "image/png" the dimensions read from its header (which
 // must be found).  w and h (optional) get the dimensions (0 if unknown).
 bool imageWithinLimits(const std::vector<unsigned char>& bytes, const std::string& mime, int* w = 0, int* h = 0);
+
+// What a decoder needs as input (D48, spec 6h): the program provides
+// exactly this, whatever the receiver's own rate.
+//   IQ decoders: the channel `channelHz` (its centre; <= 0 = the dial), at
+//     least `bandwidthHz` of spectrum around it, cut out of the receiver's
+//     samples and handed to processIq() already centred (centerHz =
+//     channelHz), at exactly `rate` S/s, `block` samples per call.  With
+//     `dcInside` the receiver's DC may lie in the channel (the decoder copes
+//     with it), else the receiver is tuned beside it when there is room.
+//   Audio decoders: the receiver set to `mode` with a `filterHz` filter
+//     (0 = the mode's default), the dial `shiftHz` above where it is tuned
+//     (centerOnDial: the stick centred exactly on the dial), and the
+//     demodulated sound at `rate` S/s, `block` samples per call.
+struct InputSpec {
+    InputSpec()
+        : iq(false), mode(dsp::Mode::USB), filterHz(3000), shiftHz(0), centerOnDial(false), channelHz(0),
+          bandwidthHz(0), rate(48000), block(1024), dcInside(false) {}
+    bool iq;
+    dsp::Mode mode;
+    double filterHz;
+    double shiftHz;
+    bool centerOnDial;
+    double channelHz;
+    double bandwidthHz;
+    double rate;
+    std::size_t block;
+    bool dcInside;
+    // IQ: other exact rates it reads as well (empty: only `rate`).  The
+    // program then gives it the highest of {rate, rates} the receiver holds
+    // without interpolating (exactRate): ADS-B reads a 2.048 MS/s stick best
+    // at 2.048, a 20 MS/s board best at 4.
+    std::vector<double> rates;
+};
+// The exact rate the decoder gets from a receiver at receiverRate (see
+// InputSpec::rates): the highest listed rate at or below it, else the lowest.
+double exactRate(const InputSpec& spec, double receiverRate);
+// The room the anti-alias filters need: the receiver must run at least
+// bandwidthHz x kInputGuard (D49).
+const double kInputGuard = 1.15;
+// An IQ input: the channel, its width, the exact rate and block length.
+InputSpec iqInput(double channelHz, double bandwidthHz, double rate, std::size_t block, bool dcInside);
+// An audio input: the receiver's mode, filter and dial shift (48000 S/s,
+// blocks of 1024).
+InputSpec audioInput(dsp::Mode mode, double filterHz, double shiftHz);
+// What a decoder of `kind` needs for the dial at dialHz, with its default
+// settings (Decoder::input's default; spec 6h R6h.1 lists every kind).
+// Programs use it to set the receiver up before the decoder exists.
+InputSpec inputFor(Kind kind, double dialHz);
 
 // What a decoder reports about the signal it is following.
 struct Status {
@@ -246,6 +297,15 @@ public:
     // seconds (PC time - true time, the sign of dec::ClockCorrection), so
     // their slots follow the true time.
     virtual void setClockOffset(double pcMinusTrue) { (void)pcMinusTrue; }
+
+    // What this decoder needs, for the dial at `dialHz` (D48): inputFor(kind,
+    // dial) unless its own settings change it (LoRa's bandwidth, SpeedX's
+    // profile).
+    virtual InputSpec input(double dialHz) const { return inputFor(kind(), dialHz); }
+    // The decoder's measure of the receiver's sample-clock error, ppm
+    // (positive: the receiver's clock runs fast), or NaN when it has none.
+    // The program trims its resampler with it (D50).
+    virtual double clockErrorPpm() const;
 
     // IQ decoders (AIS, VDL2): they take the stick's complex samples instead
     // of audio (several channels at once).  Programs call processIq() for

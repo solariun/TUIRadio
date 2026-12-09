@@ -9,8 +9,11 @@
 //  What this file does
 //  -------------------
 //  app::planDecoder(kind, frequency): the mode, filter, dial shift and
-//  decoder settings for listening with a decoder at a frequency, following
-//  the browser version (modeShift, sstvSb, the AX.25 speeds):
+//  decoder settings for listening with a decoder at a frequency.  The mode,
+//  filter, shift and centring come from what the decoder declares
+//  (dec::inputFor, D48, spec 6h); here only its settings for the place
+//  (TIME's station, LoRa's parameters, SpeedX's profile, AX.25's speed).
+//  As the browser version (modeShift, sstvSb, the AX.25 speeds):
 //    CW                CW mode, no shift
 //    RTTY/NAVTEX/DSC   USB, 3 kHz, dial 1.5 kHz below the signal
 //    PSK, HELL         USB, 3 kHz, dial 1 kHz below
@@ -30,8 +33,8 @@
 //    DRM               AM, the dial on the DRM centre; sound from the decoder
 //    SPEEDX            below 30 MHz USB 3 kHz, profile HF-2750; above, NFM
 //                      12.5 kHz, profile fm-voice (Settings > Decoder: any profile)
-//    ADSB              IQ: the stick centred exactly on 1090 MHz (2.4 MS/s
-//                      or more is set by the interface, Ui::startDecoder)
+//    ADSB              IQ: the stick centred exactly on 1090 MHz (the decoder
+//                      gets 4 MS/s from any rate of 2.0125 MS/s and up, 6h)
 //  The interface (Ui) and the headless mode (main) both use it.
 // ============================================================================
 #ifndef TUIRADIO_APP_DECODERPLAN_H

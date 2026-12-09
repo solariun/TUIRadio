@@ -41,6 +41,8 @@
 #include "../decoders/Heard.h"
 #include "../dsp/AudioAnalyzer.h"
 #include "../dsp/AutoMode.h"
+#include "../dsp/ChannelFeed.h"
+#include "../dsp/Filters.h"
 #include "../dsp/Receiver.h"
 #include "../dsp/SignalMonitor.h"
 #include "Source.h"
@@ -141,6 +143,11 @@ struct Snapshot {
     bool decoderOn;
     dec::Kind decoderKind;
     dec::Status decoder;          // the decoder's status (when on)
+    // The decoder input contract (D48-D50): why the decoder could not start
+    // on this receiver ("" = it did), and how its input is being made.
+    std::string decoderRefused;
+    unsigned decoderRefusals;     // counts refusals (a new one: show it)
+    dsp::FeedStats feed;
 };
 
 class Radio {
@@ -420,6 +427,31 @@ private:
     std::atomic<bool> decoderActive_;      // the DSP thread queues jobs only when on
     std::atomic<bool> decoderIq_;          // ... with IQ instead of audio
     std::atomic<bool> decoderBoth_;        // ... with IQ and audio (SpeedX: its profile picks one)
+    // The decoder input contract (D48-D50, spec 6h).
+    //   mutex_: what the receiver was set to for the decoder, to give back.
+    double savedRate_, savedFilter_;       // 0 = nothing changed
+    bool savedCenterOnDial_;               // the decoder's input turned centerOnDial_ on
+    bool inputApplied_;
+    double inputBandwidth_;                // the running IQ decoder's band (tune() keeps it in view)
+    std::string decoderRefused_;
+    unsigned decoderRefusals_;
+    dsp::FeedStats feedStats_;
+    //   decoder thread only: the feed and the audio blocks.
+    dsp::ChannelFeed feed_;
+    std::vector<dsp::Complex> feedBlock_;
+    double feedTime_;                      // the computer's clock at the next IQ block's first sample
+    std::unique_ptr<dsp::detail::Resampler> audioRs_;
+    double audioRsIn_, audioRsOut_;
+    std::vector<float> audioPend_, audioTmp_;
+    double audioTime_;                     // ... at the next audio block's first sample
+    double feedStatsAt_;
+    double clockTrim_, clockTrimAt_;       // the feed's clock correction (ppm) and when it last moved
+    std::atomic<bool> replanInput_;        // the decoder's band outgrew the rate: plan again
+    void applyDecoderInput();              // mutex_ held: rate, filter, centre for decoder_ (or refuse)
+    void restoreDecoderInput();            // mutex_ held: give them back
+    void tuneLocked(double hz);            // tune() with mutex_ held
+    void feedIq(const DecoderJob& job);    // decoder thread
+    void feedAudio(const DecoderJob& job);
     dec::Status decStatus_;                // guarded by mutex_
     bool decoderOn_;                       // guarded by mutex_
     std::unique_ptr<dec::Decoder> decoder_;  // decoder thread only

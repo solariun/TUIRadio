@@ -23,7 +23,9 @@
 // ============================================================================
 #include "Decoder.h"
 
+#include <algorithm>
 #include <cctype>
+#include <limits>
 
 #include "Acars.h"
 #include "Adsb.h"
@@ -51,6 +53,151 @@
 
 namespace dec {
 
+InputSpec iqInput(double channelHz, double bandwidthHz, double rate, std::size_t block, bool dcInside) {
+    InputSpec s;
+    s.iq = true;
+    s.mode = dsp::Mode::RAW;
+    s.filterHz = 0;
+    s.channelHz = channelHz;
+    s.bandwidthHz = bandwidthHz;
+    s.rate = rate;
+    s.block = block;
+    s.dcInside = dcInside;
+    return s;
+}
+
+InputSpec audioInput(dsp::Mode mode, double filterHz, double shiftHz) {
+    InputSpec s;
+    s.mode = mode;
+    s.filterHz = filterHz;
+    s.shiftHz = shiftHz;
+    return s;
+}
+
+namespace {
+
+// Exact rates and the bands they keep (spec 6h R6h.1; each decoder's own
+// file says why).
+const double kDabRate = 2048000;               // DAB's own rate (Dab.h)
+const double kDabBand = 1.54e6;                // 1.536 MHz ensemble
+const double kTvIsdbtRate = 512e6 / 63.0 / 8.0;  // ISDB-T one-seg, 1.015873 MS/s
+const double kTvIsdbtBand = 450e3;             // one segment (429 kHz) and its edges
+const double kDvbt2Rate = 64e6 / 7;            // DVB-T2, 8 MHz channels: 9.142857 MS/s
+const double kDvbt2Band = 7.62e6;              // 7.61 MHz occupied (+-3.81 MHz)
+const double kAdsbRate = 4e6;                  // each bit's halves compared directly from 3 MS/s (D44)
+const double kAdsbAlso[] = {2.048e6, 2.4e6};   // a stick's own rates read better than interpolated to 4
+const double kAdsbBand = 1.75e6;               // the pulses main lobe (2.0125 MS/s needed: a stick at 2.048 qualifies)
+const double kAisRate = 240000;                // both channels, 25 kHz either side of 162.000
+const double kAisBand = 64e3;
+const double kVdl2Rate = 2048000;              // its CIC /4 needs the 10 channels un-aliased (> 1.4 MS/s)
+const double kVdl2Center = 136.8125e6;         // the middle of 136.650 ... 136.975 MHz
+const double kVdl2Band = 350e3;
+const double kNarrowRate = 48000;              // DRM, D-STAR
+const double kDrmBand = 34e3;                  // +-17 kHz around the reference carrier (the 20 kHz modes)
+const double kDstarBand = 16e3;                // the 3 kHz channel and its +-3.5 kHz pull-in
+const std::size_t kWideBlock = 16384, kMidBlock = 8192, kNarrowBlock = 2048;
+
+}  // namespace
+
+InputSpec inputFor(Kind kind, double hz) {
+    InputSpec s;  // audio, USB 3 kHz, no shift, 48000 S/s, blocks of 1024
+    switch (kind) {
+        case Kind::Cw: return audioInput(dsp::Mode::CW, 0, 0);
+        case Kind::Rtty:
+        case Kind::Navtex:
+        case Kind::Dsc: return audioInput(dsp::Mode::USB, 3000, 1500);
+        case Kind::Psk:
+        case Kind::Hell:
+        case Kind::Time: return audioInput(dsp::Mode::USB, 3000, 1000);
+        case Kind::Fax: return audioInput(dsp::Mode::USB, 3000, 1900);
+        case Kind::Sstv:
+            if (hz > 30e6) return audioInput(dsp::Mode::NFM, 12500, 0);  // (the ISS on 145.800)
+            return audioInput(hz < 10e6 ? dsp::Mode::LSB : dsp::Mode::USB, 3000, 0);
+        case Kind::Ax25:  // 1200 Bd AFSK in NFM above 30 MHz; 300 Bd in USB below
+            return hz > 30e6 ? audioInput(dsp::Mode::NFM, 12500, 0) : audioInput(dsp::Mode::USB, 3000, 0);
+        case Kind::Acars: return audioInput(dsp::Mode::AM, 0, 0);
+        case Kind::Ft8:
+        case Kind::Ft4:
+        case Kind::Wspr:
+        case Kind::Vara: return audioInput(dsp::Mode::USB, 3000, 0);
+        case Kind::SpeedX:  // (an SDR profile asks for IQ: SpeedxDecoder::input)
+            return hz > 30e6 ? audioInput(dsp::Mode::NFM, 12500, 0) : audioInput(dsp::Mode::USB, 3000, 0);
+        case Kind::Vdl2:
+            s = iqInput(kVdl2Center, kVdl2Band, kVdl2Rate, kMidBlock, false);
+            s.mode = dsp::Mode::AM;
+            s.filterHz = 0;
+            return s;
+        case Kind::Ais:
+            s = iqInput(kAisCenter, kAisBand, kAisRate, kNarrowBlock * 2, false);
+            s.mode = dsp::Mode::NFM;
+            s.filterHz = 0;
+            return s;
+        case Kind::Adsb:
+            s = iqInput(kAdsbFrequency, kAdsbBand, kAdsbRate, kWideBlock, true);
+            s.rates.assign(kAdsbAlso, kAdsbAlso + sizeof kAdsbAlso / sizeof kAdsbAlso[0]);
+            s.mode = dsp::Mode::AM;
+            s.filterHz = 0;
+            return s;
+        case Kind::Dab: {
+            DabChannel ch;
+            s = iqInput(dabChannelNear(hz, ch) ? ch.hz : hz, kDabBand, kDabRate, kMidBlock, true);
+            s.mode = dsp::Mode::WFM;
+            s.filterHz = 0;
+            return s;
+        }
+        case Kind::Drm:  // the dial on DRM's reference carrier (k = 0), not the band's middle
+            s = iqInput(hz, kDrmBand, kNarrowRate, kNarrowBlock, false);
+            s.mode = dsp::Mode::AM;
+            s.filterHz = 20000;
+            return s;
+        case Kind::Dstar:
+            s = iqInput(hz, kDstarBand, kNarrowRate, kNarrowBlock, false);
+            s.mode = dsp::Mode::NFM;
+            s.filterHz = 12500;
+            return s;
+        case Kind::Lora:
+        case Kind::Meshtastic:  // (the bandwidth in use: LoraDecoder::input)
+        {
+            // (values, not the constexpr members themselves: no odr-use in C++11)
+            const double mesh = LoraDecoder::kMeshBandwidth, lora = LoraDecoder::kDefaultBandwidth;
+            const double bw = kind == Kind::Meshtastic ? mesh : lora;
+            s = iqInput(hz, bw * 1.5, bw * 4, kMidBlock, false);
+            s.mode = dsp::Mode::NFM;
+            s.filterHz = 0;
+            return s;
+        }
+        case Kind::Isdbt: {
+            TvChannel ch;
+            s = iqInput(isdbtChannelNear(hz, ch) ? ch.hz : hz, kTvIsdbtBand, kTvIsdbtRate, kMidBlock, false);
+            s.mode = dsp::Mode::WFM;
+            s.filterHz = 0;
+            return s;
+        }
+        case Kind::Dvbt2: {
+            TvChannel ch;
+            s = iqInput(dvbtChannelNear(hz, ch) ? ch.hz : hz, kDvbt2Band, kDvbt2Rate, kWideBlock, true);
+            s.mode = dsp::Mode::WFM;
+            s.filterHz = 0;
+            return s;
+        }
+    }
+    return s;
+}
+
+double exactRate(const InputSpec& spec, double receiverRate) {
+    const double kSame = 1;  // S/s
+    double best = 0, lowest = spec.rate;
+    std::vector<double> all(spec.rates);
+    all.push_back(spec.rate);
+    for (size_t i = 0; i < all.size(); ++i) {
+        lowest = std::min(lowest, all[i]);
+        if (all[i] <= receiverRate + kSame && all[i] > best) best = all[i];
+    }
+    return best > 0 ? best : lowest;
+}
+
+double Decoder::clockErrorPpm() const { return std::numeric_limits<double>::quiet_NaN(); }
+
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
                               "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2"};
@@ -60,6 +207,13 @@ const int kCount = 26;
 const char* kindName(Kind kind) {
     int i = static_cast<int>(kind);
     return i >= 0 && i < kCount ? kNames[i] : "?";
+}
+
+const char* kindTitle(Kind kind) {
+    static const char* const kTitles[] = {"CW",  "RTTY", "PSK", "NAVTEX", "DSC",  "Hell", "Fax",    "SSTV",   "Time",       "AX.25",  "ACARS",  "VDL2",  "AIS",
+                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2"};
+    const int i = static_cast<int>(kind);
+    return i >= 0 && i < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[i] : "?";
 }
 
 bool parseKind(const std::string& name, Kind& kind) {

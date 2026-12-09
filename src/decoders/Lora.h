@@ -144,6 +144,12 @@ public:
     double audioCenterHz() const { return 0; }
     bool wantsIq() const { return true; }
     void processIq(const std::complex<float>* iq, std::size_t n, double rate, double centerHz, double dialHz);
+    // Its input (D48): the dial's channel at 4 x the LoRa bandwidth in use
+    // (Meshtastic "Auto": its widest preset, 500 kHz), keeping +-0.75 x it.
+    static constexpr double kDefaultBandwidth = 125e3;  // Kind::Lora
+    static constexpr double kMeshBandwidth = 250e3;     // Kind::Meshtastic (LongFast)
+    static constexpr double kWidestBandwidth = 500e3;
+    InputSpec input(double dialHz) const;
 
     // --- settings (kept by reset(); cheap to call again with the same value) ---
     // sf 7..12, or 0 = search SF7..SF12 at once; bandwidth 7.8e3..500e3 Hz;

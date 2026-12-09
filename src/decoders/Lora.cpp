@@ -20,6 +20,7 @@
 #include "Lora.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -692,6 +693,17 @@ void LoraDecoder::clearHome() { impl_->mesh.clearHome(); }
 void LoraDecoder::takePackets(std::vector<LoraPacket>& out) {
     out.insert(out.end(), packets_.begin(), packets_.end());
     packets_.clear();
+}
+
+InputSpec LoraDecoder::input(double dialHz) const {
+    InputSpec s = inputFor(kind_, dialHz);
+    std::string p = preset_;
+    for (size_t k = 0; k < p.size(); ++k) p[k] = static_cast<char>(std::tolower(static_cast<unsigned char>(p[k])));
+    const double widest = kWidestBandwidth;  // (a value: no odr-use of the constexpr member in C++11)
+    const double bw = kind_ == Kind::Meshtastic && p == "auto" ? widest : bw_;
+    s.bandwidthHz = bw * 1.5;
+    s.rate = bw * 4;
+    return s;
 }
 
 void LoraDecoder::processIq(const std::complex<float>* iq, std::size_t n, double rate, double centerHz, double dialHz) {
