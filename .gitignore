@@ -2,3 +2,6 @@ build/
 bin/
 *.wav
 *.cu8
+
+# The interface's picture saves (FAX, SSTV, ...)
+tuiradio-*.png
