@@ -302,6 +302,7 @@ void applyStore(const app::Store& st, app::Options& o) {
     o.radio.frequency = st.getNumber("frequency", o.radio.frequency);
     dsp::Mode m;
     if (dsp::parseMode(st.get("mode"), m)) o.radio.mode = m;
+    o.radio.dataMode = st.get("data_mode", "0") == "1";
     o.radio.bandwidth = st.getNumber("bandwidth", o.radio.bandwidth);
     o.radio.volume = st.getNumber("volume", o.radio.volume);
     o.radio.squelchDb = st.getNumber("squelch", o.radio.squelchDb);

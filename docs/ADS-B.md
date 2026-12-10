@@ -110,6 +110,23 @@ centre): lines outside the view are skipped by their bounding boxes, segments ar
 clipped before they are drawn, and points closer than a dot are skipped, so the
 whole world draws in about 2 ms.
 
+### The dashboard
+
+`src/decoders/AdsbInfo.*` works out what the dashboard shows, from ADS-B data alone:
+
+* **Operator**: a callsign of three letters then a digit starts with an ICAO airline
+  designator (BAW15: BAW, British Airways); a short table of about 150 is built in. A
+  registration as callsign (PHABC, PKAR23) has none.
+* **Military**: callsign prefixes of air forces and transport commands (RCH, RRR, GAF, ASY
+  ...) or an address in the US military block ADF7C8-AFFFFF.
+* **Phase**: on the ground by the ground flag; else climbing or descending beyond 300
+  ft/min, level otherwise.
+* **Closest approach**: flat earth from the receiver. With d the distance, b the bearing
+  to the aircraft, t its track and v its speed, the angle off the way home is
+  a = t - (b + 180); it passes |d sin a| km away after d cos a km (none when d cos a <= 0:
+  flying away), that is d cos a / v hours. Only airborne aircraft at 50 kt or more.
+  *Coming up* lists those passing within 25 km in the next hour.
+
 ## 6. Testing it without an aircraft
 
 * `bin/tuiradio --demo -f 1090M --decoder adsb`: six aircraft around Schiphol

@@ -86,6 +86,14 @@ const Row kAis[] = {{"AIS 1 + 2 (161.975/162.025)", 162000}};
 const Row kWspr[] = {{"2200 m", 136},     {"630 m", 474.2},   {"160 m", 1836.6},  {"80 m", 3568.6},  {"60 m", 5287.2},
                      {"40 m", 7038.6},    {"30 m", 10138.7},  {"20 m", 14095.6},  {"17 m", 18104.6}, {"15 m", 21094.6},
                      {"12 m", 24924.6},   {"10 m", 28124.6},  {"6 m", 50293},     {"2 m", 144489}};
+// JS8Call's dials (its FrequencyList defaults)
+const Row kJs8[] = {{"160 m", 1842},   {"80 m", 3578},    {"40 m", 7078},    {"30 m", 10130},   {"20 m", 14078},
+                    {"17 m", 18104},  {"15 m", 21078},   {"12 m", 24922},   {"10 m", 28078},   {"6 m", 50318},
+                    {"2 m", 144178}};
+// FreeDV's calling frequencies (USB; freedv-gui's list and the FreeDV
+// Reporter's usual activity)
+const Row kFreeDv[] = {{"80 m", 3625},   {"80 m (EU)", 3643}, {"60 m", 5403.5}, {"40 m", 7177},  {"20 m", 14236},
+                       {"17 m", 18118},  {"15 m", 21313},     {"12 m", 24933},  {"10 m", 28330}};
 // the Feld Hell Club's activity frequencies
 const Row kHell[] = {{"160 m", 1837.5},  {"80 m", 3577.5},   {"40 m", 7077.5},   {"30 m", 10137.5},
                      {"20 m", 14077.5},  {"17 m", 18102.5},  {"15 m", 21077.5},  {"12 m", 24927.5},
@@ -144,6 +152,8 @@ std::vector<Channel> make(dec::Kind k) {
         case dec::Kind::Ft8: return ftx(dec::ft8Dials());
         case dec::Kind::Ft4: return ftx(dec::ft4Dials());
         case dec::Kind::Wspr: return ROWS(kWspr);
+        case dec::Kind::Js8: return ROWS(kJs8);
+        case dec::Kind::FreeDv: return ROWS(kFreeDv);
         case dec::Kind::Adsb: return ROWS(kAdsb);
         case dec::Kind::Hell: return ROWS(kHell);
         case dec::Kind::Drm: return ROWS(kDrm);
@@ -215,6 +225,8 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Ft8: return "FT8 dials";
         case dec::Kind::Ft4: return "FT4 dials";
         case dec::Kind::Wspr: return "WSPR dials";
+        case dec::Kind::Js8: return "JS8Call dials";
+        case dec::Kind::FreeDv: return "FreeDV calling frequencies (USB)";
         case dec::Kind::Dab: return "DAB Band III channels";
         case dec::Kind::Drm: return "broadcast bands with DRM; check the stations' schedules";
         case dec::Kind::Vara: return "Winlink segments; gateways list their exact dials";

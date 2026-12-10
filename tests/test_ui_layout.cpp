@@ -1066,6 +1066,41 @@ int main() {
         ui.app().trigger("decoder.off");
         run(ui, screen, 0.3);
 
+        // ---- JS8: the screen (band activity, call activity, messages), p back and forth
+        {
+            radio.tune(7078000);
+            ui.app().trigger("decoder.JS8");
+            run(ui, screen, 1);
+            app::Snapshot sn;
+            radio.snapshot(sn);
+            check(sn.decoderOn && sn.decoderKind == dec::Kind::Js8, "JS8: the decoder on");
+            check(radio.settings().dataMode && radio.settings().bandwidth == 3000 && screen.contains("DATA"),
+                  "JS8: DATA turned on as it starts (the DATA button before the modes), USB 3 kHz");
+            check(screen.contains("band activity") && screen.contains("call activity") && screen.contains("messages") &&
+                      screen.contains("Callsign") && screen.contains("next decode"),
+                  "JS8: the screen with band activity, call activity and messages", screen.text());
+            screen.key('p');
+            run(ui, screen, 0.5);
+            check(!screen.contains("call activity"), "JS8, p: the radio's view");
+            screen.key('p');
+            run(ui, screen, 0.5);
+            check(screen.contains("call activity"), "JS8, p again: the JS8 screen");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(!radio.settings().dataMode, "JS8 off: DATA back off (it was off before)");
+            screen.key('0');
+            run(ui, screen, 0.3);
+            check(radio.settings().dataMode, "0: DATA on by hand");
+            ui.app().trigger("decoder.JS8");
+            run(ui, screen, 1);
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(radio.settings().dataMode, "DATA set by hand stays on after a decoder stops");
+            screen.key('0');
+            run(ui, screen, 0.3);
+            check(!radio.settings().dataMode, "0 again: DATA off");
+        }
+
         // ---- ADS-B: the demo's six aircraft on the flight map, in the table
         {
             radio.tune(1090000000);

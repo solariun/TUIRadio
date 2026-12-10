@@ -99,6 +99,10 @@ GEN_BANDPLANS := build/gen/BandPlanData.cpp
 # built into the program the same way.
 WORLDMAP      := data/maps/world-50m.bin
 GEN_WORLDMAP  := build/gen/WorldMapData.cpp
+# JS8Call's JSC dictionary (data/js8; tools/js8-jsc-extract.py made it from
+# JS8Call's sources), built into libtuiradio-decoders for Js8Message.cpp.
+JS8_JSC       := data/js8/jsc_words.txt data/js8/jsc_index.txt
+GEN_JS8_JSC   := build/gen/Js8JscData.cpp
 APP_OBJS      := $(call obj,$(APP_SRCS)) build/gen/BandPlanData.o build/gen/WorldMapData.o
 APP_LIB_OBJS  := $(filter-out build/src/app/main.o,$(APP_OBJS))
 
@@ -132,7 +136,7 @@ $(LIB_RTLSDR): $(call obj,$(RTLSDR_SRCS))
 $(LIB_HACKRF): $(call obj,$(HACKRF_SRCS))
 $(LIB_MSISDR): $(call obj,$(MSISDR_SRCS))
 $(LIB_DSP): $(call obj,$(DSP_SRCS))
-$(LIB_DECODERS): $(call obj,$(DECODERS_SRCS))
+$(LIB_DECODERS): $(call obj,$(DECODERS_SRCS)) build/gen/Js8JscData.o
 $(LIB_AUDIO): $(call obj,$(AUDIO_SRCS))
 $(LIB_SDRC): $(call obj,$(SDRC_SRCS))
 $(LIB_CODECS): $(call obj,$(CODECS_SRCS))
@@ -195,8 +199,26 @@ $(GEN_WORLDMAP): bin/embed $(WORLDMAP)
 build/gen/WorldMapData.o: $(GEN_WORLDMAP)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+# The JSC dictionary's tables (src/decoders/Js8JscData.h; data/js8/README.md).
+bin/js8-jscgen: tools/js8-jscgen.cpp
+	@mkdir -p bin
+	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
+
+$(GEN_JS8_JSC): bin/js8-jscgen $(JS8_JSC)
+	@mkdir -p build/gen
+	bin/js8-jscgen $(JS8_JSC) > $@.tmp && mv $@.tmp $@
+
+build/gen/Js8JscData.o: $(GEN_JS8_JSC)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 # The world map's maker (run by hand on Natural Earth's GeoJSON; data/maps/README.md).
 bin/mapgen: tools/mapgen.cpp
+	@mkdir -p bin
+	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
+
+# Codec 2's codebook generator (run by hand on codec2's src/codebook;
+# data/codec2/README.md).
+bin/codec2-cbgen: tools/codec2-cbgen.cpp
 	@mkdir -p bin
 	$(CXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
 

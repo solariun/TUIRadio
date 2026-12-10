@@ -39,6 +39,7 @@
 #include "../decoders/Adsb.h"
 #include "../decoders/Decoder.h"
 #include "../decoders/Heard.h"
+#include "../decoders/Js8.h"
 #include "../dsp/AudioAnalyzer.h"
 #include "../dsp/AutoMode.h"
 #include "../dsp/ChannelFeed.h"
@@ -102,6 +103,11 @@ struct RadioSettings {
     bool stageAmp;        // RF amplifier (default off)
     bool stageAutoGain;   // the driver's software gain control (default off)
     double basebandFilterHz;  // 0 = automatic (follows the rate)
+    // DATA (as a transceiver's USB-D / DATA mode): the sound for a digital
+    // mode decoder, as it is.  Every clean-up filter and the audio high-pass
+    // are bypassed (their settings kept for later) and SSB opens to at least
+    // 3 kHz; a transceiver (ICOM) is put in its own data mode (USB-D).
+    bool dataMode;        // default off
 };
 
 // The sound being played, measured (the audio panel): what comes out of the
@@ -208,6 +214,7 @@ public:
     void setInvertIq(bool on);
     void setRds(bool on);
     void setAudioHighPass(bool on);
+    void setDataMode(bool on);   // DATA (RadioSettings::dataMode)
     void setAudioLowPass(bool on);
     void setMuted(bool on);
     void setFftSize(int n);
@@ -243,6 +250,9 @@ public:
     // position it measures distances from (false: none).
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsbAircraft() const;
     bool adsbHome(double& lat, double& lon) const;
+    double adsbMessageRate() const;  // Mode S messages a second (0 when off)
+    // JS8: band activity, stations and messages (empty when JS8 is off).
+    std::shared_ptr<const dec::Js8View> js8View() const;
     // Digital TV (ISDB-T): the picture due now (timed against the sound the
     // sound card plays; null until one is decoded or when another decoder
     // runs), and the receiver's details, copied about twice a second.
@@ -432,6 +442,7 @@ private:
     double savedRate_, savedFilter_;       // 0 = nothing changed
     bool savedCenterOnDial_;               // the decoder's input turned centerOnDial_ on
     bool inputApplied_;
+    int savedData_ = -1;                   // DATA before a digital decoder turned it on (-1: untouched)
     double inputBandwidth_;                // the running IQ decoder's band (tune() keeps it in view)
     std::string decoderRefused_;
     unsigned decoderRefusals_;
@@ -448,7 +459,8 @@ private:
     double clockTrim_, clockTrimAt_;       // the feed's clock correction (ppm) and when it last moved
     std::atomic<bool> replanInput_;        // the decoder's band outgrew the rate: plan again
     void applyDecoderInput();              // mutex_ held: rate, filter, centre for decoder_ (or refuse)
-    void restoreDecoderInput();            // mutex_ held: give them back
+    void restoreDecoderInput();
+    void applyAudioDecoderInput(const dec::InputSpec& spec);            // mutex_ held: give them back
     void tuneLocked(double hz);            // tune() with mutex_ held
     void feedIq(const DecoderJob& job);    // decoder thread
     void feedAudio(const DecoderJob& job);
@@ -465,6 +477,8 @@ private:
     std::shared_ptr<const dec::vara::VaraView> varaView_;        // mutex_
     bool varaConfirmed_;                                         // mutex_
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsb_;  // mutex_
+    double adsbRate_ = 0;                                          // mutex_
+    std::shared_ptr<const dec::Js8View> js8_;                      // mutex_
     bool adsbHasHome_;                                           // mutex_
     double adsbLat_, adsbLon_, adsbCopiedAt_;                    // mutex_ (adsbCopiedAt_: decoder thread)
     std::vector<dec::Decoder::EncodedImage> images_;             // mutex_

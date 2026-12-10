@@ -152,6 +152,7 @@ Frames look like `FE FE <to> <from> <cmd> [data] FD`. TUIRadio's controller addr
 | `05` | set the frequency |
 | `04` / `01` | read the mode / the radio's announcement |
 | `06` | set the mode (the radio keeps its filter) |
+| `1A 06 01 01` / `1A 06 00 00` | DATA on (USB-D, FIL1: the widest filter) / off; sent after every mode change while DATA is on, because a mode change ends the radio's data mode |
 | `15 02` | S-meter, 0000-0255: S0 = 0, S9 = 120 (-73 dBm), S9+60 = 241 |
 | `19 00` | read the radio's address (AUTO on USB: asked of `00`, then of each known model's address) |
 | `1C 01 02` / `1C 01` | start the antenna tuner / read it (`02` tuning, `01` on, `00` off) |

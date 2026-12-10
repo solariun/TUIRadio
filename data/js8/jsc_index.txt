@@ -1,0 +1,140 @@
+prefix ! 1 262143
+prefix " 1 262142
+prefix # 1 262141
+prefix $ 1 262140
+prefix % 1 262139
+prefix & 1 262138
+prefix ' 8 262130
+prefix ( 1 262129
+prefix ) 1 262128
+prefix * 1 262127
+prefix + 1 262126
+prefix , 1 262125
+prefix - 16 262109
+prefix . 3 262106
+prefix / 1 262105
+prefix 0 1 262104
+prefix 1 8 262096
+prefix 2 3 262093
+prefix 3 5 262088
+prefix 4 3 262085
+prefix 5 13 262072
+prefix 6 3 262069
+prefix 7 4 262065
+prefix 8 4 262061
+prefix 9 2 262059
+prefix : 8 262051
+prefix ; 1 262050
+prefix < 2 262048
+prefix = 3 262045
+prefix > 1 262044
+prefix ? 1 262043
+prefix @ 1 262042
+prefix A 14867 247175
+prefix B 13306 233869
+prefix C 17608 216261
+prefix D 13749 202512
+prefix E 12403 190109
+prefix \\ 1 180060
+prefix \x0A 1 180059
+prefix F 11252 178857
+prefix G 10672 168185
+prefix H 9060 159125
+prefix I 9503 149622
+prefix \x1A 1 145916
+prefix J 4262 145360
+prefix K 7986 137374
+prefix L 12241 125133
+prefix M 15859 109274
+prefix N 9214 100060
+prefix O 9506 90554
+prefix P 15720 74834
+prefix Q 2412 72422
+prefix R 14534 57888
+prefix S 19054 38834
+prefix T 10883 27951
+prefix U 7461 20490
+prefix V 4632 15858
+prefix W 7447 8411
+prefix X 1799 6612
+prefix Y 4348 2264
+prefix Z 2254 10
+prefix [ 1 9
+prefix \x20 1 8
+prefix ] 1 7
+prefix ^ 1 6
+prefix _ 1 5
+prefix ` 1 4
+prefix { 1 3
+prefix | 1 2
+prefix } 1 1
+prefix ~ 1 0
+prefix \xA1 1 239518
+prefix \xBF 1 239517
+prefix \xC0 1 239516
+prefix \xC1 1 239515
+prefix \xC2 1 239514
+prefix \xC3 1 239513
+prefix \xC4 1 239512
+prefix \xC5 1 239511
+prefix \xC6 1 239510
+prefix \xC7 1 239509
+prefix \xC8 1 239508
+prefix \xC9 1 239507
+prefix \xCA 1 239506
+prefix \xCB 1 239505
+prefix \xCC 1 239504
+prefix \xCD 1 239503
+prefix \xCE 1 239502
+prefix \xCF 1 239501
+prefix \xD0 1 239500
+prefix \xD1 1 239499
+prefix \xD2 1 239498
+prefix \xD3 1 239497
+prefix \xD4 1 239496
+prefix \xD5 1 239495
+prefix \xD6 1 239494
+prefix \xD8 1 239493
+prefix \xD9 1 239492
+prefix \xDA 1 239491
+prefix \xDB 1 239490
+prefix \xDC 1 239489
+prefix \xDD 1 239488
+prefix \xDE 1 239487
+list 8 67
+list 145916 72
+list 180059 69
+list 180060 68
+list 239487 10735
+list 239488 10734
+list 239489 10733
+list 239490 10732
+list 239491 10731
+list 239492 10730
+list 239493 10729
+list 239494 10728
+list 239495 10727
+list 239496 10726
+list 239497 10725
+list 239498 10724
+list 239499 10723
+list 239500 10722
+list 239501 10721
+list 239502 10720
+list 239503 10719
+list 239504 10718
+list 239505 10717
+list 239506 10716
+list 239507 10715
+list 239508 10714
+list 239509 10713
+list 239510 10712
+list 239511 10711
+list 239512 10710
+list 239513 10709
+list 239514 10708
+list 239515 10707
+list 239516 10706
+list 239517 10705
+list 239518 10704
+list 256644 81

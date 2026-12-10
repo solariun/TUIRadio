@@ -147,6 +147,8 @@ public:
     // demodulator (setRadioMode: "USB", "LSB", "AM", "CW", "FM", "WFM").
     virtual bool audioSource() const { return false; }
     virtual bool setRadioMode(const std::string&) { return false; }
+    // The transceiver's data mode (ICOM: USB-D, CI-V 1A 06), after its mode.
+    virtual bool setRadioData(bool) { return false; }
     // Turned on the radio itself since the last call: true, with hz (0:
     // unchanged) and mode ("": unchanged).
     virtual bool takeRadioChange(double&, std::string&) { return false; }

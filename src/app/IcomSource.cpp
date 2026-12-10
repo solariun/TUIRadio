@@ -212,6 +212,15 @@ public:
         send(icom::CmdSetMode, std::vector<unsigned char>(1, static_cast<unsigned char>(code)));
         return true;
     }
+    // DATA: CI-V 1A 06 <data 00/01> <filter 00 / 01 = FIL1, the widest>.
+    bool setRadioData(bool on) {
+        std::vector<unsigned char> d;
+        d.push_back(0x06);
+        d.push_back(on ? 0x01 : 0x00);
+        d.push_back(on ? 0x01 : 0x00);
+        send(icom::CmdDataMode, d);
+        return true;
+    }
     bool hasTuner() const { return true; }  // (a radio without an ATU answers NG: tunerState -1)
     bool startTuner() {
         if (!running_) return false;

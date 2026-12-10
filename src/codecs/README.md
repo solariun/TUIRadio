@@ -1,14 +1,15 @@
 # libtuiradio-codecs — the audio decoders of digital radio, in C++11
 
-The sound of DAB, DAB+ and DRM: an AAC decoder (AAC-LC, HE-AAC with SBR, HE-AAC v2 with
+The sound of DAB, DAB+, DRM and FreeDV: an AAC decoder (AAC-LC, HE-AAC with SBR, HE-AAC v2 with
 parametric stereo, 960- and 1024-sample frames, DRM's error-resilient AAC) and an MPEG Audio
-Layer II decoder (classic DAB). Compressed units in, interleaved float PCM out. No threads, no
+Layer II decoder (classic DAB), and the Codec 2 speech codec (FreeDV). Compressed units in, interleaved float PCM out. No threads, no
 devices, no external libraries, no global state: the C++11 standard library only.
 
 | Decoder | Header | Class | What it decodes |
 |---|---|---|---|
 | AAC | `Aac.h` | `codec::AacDecoder` | DAB+ AUs, DRM audio frames, raw AUs with an AudioSpecificConfig, ADTS frames |
 | MP2 | `Mp2.h` | `codec::Mp2Decoder` | MPEG-1 Layer II (48/44.1/32 kHz) and MPEG-2 half rates (24/22.05/16 kHz), mono, stereo, joint stereo, dual channel; plus each frame's ancillary bytes (DAB's X-PAD and F-PAD) |
+| Codec 2 | `Codec2.h` | `codec::Codec2` | Codec 2 speech, 8 kHz, encode and decode: modes 3200, 2400, 1600, 1400, 1300 (FreeDV 1600) and 700C (FreeDV 700C/D/E) |
 
 The AAC decoder is a port of [FAAD2](https://github.com/knik0/faad2) (GPL-2.0-or-later; M. Bakker,
 Nero AG, Ahead Software AG and contributors) at the commit OFFgrid-SDR's browser version embeds
@@ -17,6 +18,11 @@ OFFgrid-SDR's DAB+ fill-element change. The MP2 decoder is a port of
 [pl_mpeg](https://github.com/phoboslab/pl_mpeg)'s (MIT; Dominic Szablewski, after kjmp2 by
 Martin J. Fiedler) with OFFgrid-SDR's DAB changes (`licenses/pi_mpeg`). Both produce
 **sample-for-sample the same output as the originals** compiled as C (see the tests).
+The Codec 2 port is of [codec2](https://github.com/drowe67/codec2) by David Rowe VK5DGR and
+contributors (LGPL-2.1, which permits its use in this GPL-3.0-or-later program; with KISS FFT by
+Mark Borgerding, BSD-3-Clause) at the commit in `licenses/codec2`; its codebooks are generated
+from codec2's (`data/codec2`). Built as the original is built, it gives **the same bits and the
+same samples as codec2's C code**, encoding and decoding (see the tests).
 
 ## Use
 
@@ -60,6 +66,19 @@ if (mp2.decode(frame, len, pcm)) {                      // 1152 stereo pairs
 }
 ```
 
+Codec 2, one frame per call (8 kHz, 16-bit; `samplesPerFrame()` samples to and from
+`bytesPerFrame()` bytes, bits packed MSB first, as codec2 does):
+
+```cpp
+#include "codecs/Codec2.h"
+
+codec::Codec2 c2(codec::Codec2::Mode700C);     // 28 bits <-> 320 samples (40 ms)
+std::vector<unsigned char> bits(c2.bytesPerFrame());
+std::vector<short> speech(c2.samplesPerFrame());
+c2.encode(mic, bits.data());
+c2.decode(bits.data(), speech.data());          // or float*, -1..1
+```
+
 ## What comes out
 
 - **AAC**: interleaved float, 16-bit full scale = 1.0 (FAAD2's float output), always **2 channels**:
@@ -68,6 +87,8 @@ if (mp2.decode(frame, len, pcm)) {                      // 1152 stereo pairs
   after a rebuild, below) gives no samples: FAAD2's start-up delay. 960-sample frames give 960
   (1920 with SBR) samples per channel, 1024-sample frames 1024 (2048).
 - **MP2**: 1152 interleaved stereo pairs per frame (mono duplicated), about -1..1.
+- **Codec 2**: mono 8 kHz, 160 (3200, 2400) or 320 samples per frame, as `short` or as float
+  (`short` / 32768).
 
 ## Damaged input
 
@@ -104,6 +125,10 @@ not until the next one arrives.
 | `AacDrmPs.*` | DRM's parametric stereo |
 | `AacOutput.*` | PCM output |
 | `Mp2.h`, `Mp2.cpp` | `codec::Mp2Decoder` |
+| `Codec2.h`, `Codec2.cpp` | `codec::Codec2`: codec2.c (create, encode and decode of each mode, energy, ear protection) |
+| `Codec2Dsp.h`, `Codec2Dsp.cpp` | the sinusoidal model: KISS FFT, NLP pitch estimator, analysis and synthesis (sine.c), LPC/LSP, phase, post filter, interpolation |
+| `Codec2Quant.cpp` | the quantisers (quantise.c, newamp1.c, mbest.c) and bit packing (pack.c) |
+| `Codec2Codebooks.cpp` | generated codebooks (`tools/codec2-cbgen.cpp`, `data/codec2`) |
 
 ### What of FAAD2 is here, and what isn't
 
@@ -130,6 +155,21 @@ pl_mpeg's byte stream (so no sync search, and no check that a header matches the
 A free-format bit rate (index 0), which read pl_mpeg's table at -1, is refused, as is a frame whose
 audio runs past its own end.
 
+### What of codec2 is here, and what isn't
+
+Ported: modes 3200, 2400, 1600, 1400, 1300 and 700C at 8 kHz, encode and decode, with what
+FreeDV calls (`codec2_decode_ber` as `decodeBer`, `codec2_get_energy`, `codec2_700c_eq`,
+`codec2_700c_post_filter`, `codec2_set_lpc_post_filter`, `codec2_set_natural_or_gray`,
+`codec2_get_var`, the spare-bit pair of FreeDV 1600). Left out: mode 1200 (its codebooks alone are
+about 95 kB, and FreeDV does not use it), 450/450PWB and 16 kHz sampling, codebook loading at run
+time, the "user rate K" vector and the ML/debug dumps, `codec2_set_softdec` (stored but never
+read by codec2), the ARM CMSIS math. The code is codec2's, converted by hand: no global state (the
+random seed is per codec), fixed arrays instead of `malloc`, `<math.h>` calls through wrappers
+with C's argument types (`cosf(float)`, `pow(double, double)`, ...) so that it rounds as codec2
+built as C does. One change: codec2 converts `floorf()` of a possibly infinite value to `int`
+(an all-zero frame's energy), which is undefined behaviour; the port clamps first, giving the
+index codec2's arm64 and x86 builds give.
+
 ## Test
 
 ```sh
@@ -143,8 +183,22 @@ frame with the original FAAD2's and pl_mpeg's output (`tests/data/codec_referenc
 the original C code), feeds thousands of damaged units through every configuration, and prints the
 real-time factor. Build it with `-fsanitize=address,undefined` for a memory-safety run.
 
+```sh
+c++ -std=c++11 -O2 -Isrc src/codecs/Codec2*.cpp tests/test_codec2.cpp -o test_codec2
+./test_codec2            # data in tests/data
+```
+
+It encodes codec2's test sentence (`tests/data/codec2_hts1a.raw`) in every mode and compares
+the bits, the decoded samples, `energy()`, the eq and soft-mute paths and the decoding of 1000
+random frames with the original codec2's (`tests/data/codec2_reference.txt`,
+`codec2_ref_*.s16`, made by codec2's C code), then checks hostile input, `reset()` and that
+codecs share no state. Built -O2 with clang, everything is identical; a build that fuses
+multiply-adds differently (-O0, -O1, sanitizers, another compiler) moves the encoder's output by
+a borderline frame, as it moves codec2's own (the test allows 2 frames; INFO lines report it).
+
 ## Speed
 
 On an Apple M-series core, -O2: DAB+ AAC-LC 32 kHz mono about 3000x real time, DRM AAC 24 kHz
 about 500x, HE-AAC v2 48 kHz about 600x, MP2 1500-3500x. Peak stack use about 110 kB (HE-AAC v2),
-16 kB (MP2): fine for any thread.
+16 kB (MP2): fine for any thread. Codec 2: encoding about 600-750x real time, decoding
+1200-1700x.

@@ -49,7 +49,8 @@ enum Command : unsigned char {
     CmdLevel = 0x14,           // 0x14 0x01 AF, 0x14 0x02 RF gain
     CmdMeter = 0x15,           // 0x15 0x02 S-meter
     CmdPreampAgc = 0x16,
-    CmdReadId = 0x19,          // 0x19 0x00: the radio's address
+    CmdReadId = 0x19,
+    CmdDataMode = 0x1A,        // 0x1A 0x06 data filter: the data mode (USB-D: 01 01; off: 00 00)          // 0x19 0x00: the radio's address
     CmdTuner = 0x1C,           // 0x1C 0x01: the ATU (00 off, 01 on, 02 tune now / tuning)
     CmdScope = 0x27,           // 0x27 0x00 waveform; 0x10 scope on, 0x11 data output, 0x14 mode, 0x15 span
     CmdNg = 0xFA,

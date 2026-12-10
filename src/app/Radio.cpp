@@ -94,7 +94,8 @@ RadioSettings::RadioSettings()
       stageVga(24),
       stageAmp(false),
       stageAutoGain(false),
-      basebandFilterHz(0) {}
+      basebandFilterHz(0),
+      dataMode(false) {}
 
 namespace {
 
@@ -277,6 +278,7 @@ void Radio::applyStages() {
         source_->setGainStages(g);
     }
     if (settings_.basebandFilterHz > 0) source_->setBasebandFilter(settings_.basebandFilterHz);
+    if (settings_.dataMode && source_->audioSource()) source_->setRadioData(true);
 }
 
 bool Radio::reopenSource(std::string& error) {
@@ -408,6 +410,16 @@ void Radio::stop() {
 // The settings' clean-up filters into a receiver configuration.
 static void applyFilters(const RadioSettings& s, dsp::ReceiverConfig& c) {
     static const double kMix[] = {0, 0.5, 0.75, 0.9, 1.0};
+    if (s.dataMode) {
+        // DATA: the sound as it is for a decoder (no blanker, NR, notch, cleaner,
+        // limiter, high-pass), SSB at least 3 kHz wide.
+        c.noiseBlanker = c.noiseReduction = c.autoNotch = c.voiceCleaner = c.limiter = false;
+        c.humFilterHz = 0;
+        c.retuneMuteSeconds = 0;
+        c.audioHighPass = false;
+        if ((s.mode == dsp::Mode::USB || s.mode == dsp::Mode::LSB) && c.bandwidthHz < 3000) c.bandwidthHz = 3000;
+        return;
+    }
     c.noiseBlanker = s.noiseBlanker;
     c.noiseReduction = s.noiseReduction > 0;
     c.noiseReductionLevel = std::max(1, std::min(3, s.noiseReduction));
@@ -443,7 +455,7 @@ void Radio::applyReceiver() {
     c.rds = settings_.rds;
     c.audioHighPass = settings_.audioHighPass;
     c.audioLowPass = settings_.audioLowPass;
-    applyFilters(settings_, c);
+    applyFilters(settings_, c);   // (after the bandwidth and high-pass: DATA overrides them)
     if (source_->audioSource()) {
         // A transceiver's sound (made analytic, the dial at 0 Hz): its real
         // part as it is; the mode is the radio's own (setMode).
@@ -522,7 +534,10 @@ void Radio::nudge(double hz) {
 
 void Radio::setMode(dsp::Mode m) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (source_->audioSource()) source_->setRadioMode(dsp::modeName(m));  // (the radio demodulates)
+    if (source_->audioSource()) {  // (the radio demodulates; a mode change ends its data mode)
+        source_->setRadioMode(dsp::modeName(m));
+        if (settings_.dataMode) source_->setRadioData(true);
+    }
     settings_.mode = m;
     settings_.bandwidth = 0;
     receiverDirty_ = true;
@@ -678,6 +693,14 @@ void Radio::setRds(bool on) {
     receiverDirty_ = true;
 }
 
+void Radio::setDataMode(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.dataMode = on;
+    savedData_ = -1;  // (by hand: kept when the decoder stops)
+    if (source_->audioSource()) source_->setRadioData(on);
+    receiverDirty_ = true;
+}
+
 void Radio::setAudioHighPass(bool on) {
     std::lock_guard<std::mutex> lock(mutex_);
     settings_.audioHighPass = on;
@@ -763,7 +786,7 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     adsb_.reset();
     video_.reset();
     tv_.reset();
-    decoderAudio_ = on && (kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Isdbt || kind == dec::Kind::Dvbt2);
+    decoderAudio_ = on && dec::hasOwnSound(kind);   // (its own sound replaces the receiver's)
     decoderActive_ = on;
     services_.clear();
     flushAudio_ = true;
@@ -908,6 +931,16 @@ bool Radio::varaConfirmed() const {
 std::shared_ptr<const std::vector<dec::AdsbAircraft> > Radio::adsbAircraft() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return decoderOn_ && decoderKind_ == dec::Kind::Adsb ? adsb_ : std::shared_ptr<const std::vector<dec::AdsbAircraft> >();
+}
+
+std::shared_ptr<const dec::Js8View> Radio::js8View() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Js8 ? js8_ : std::shared_ptr<const dec::Js8View>();
+}
+
+double Radio::adsbMessageRate() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Adsb ? adsbRate_ : 0;
 }
 
 bool Radio::adsbHome(double& lat, double& lon) const {
@@ -1350,7 +1383,7 @@ void Radio::applyDecoderInput() {
     if (!decoder_ || !source_) return;
     const dec::InputSpec spec = decoder_->input(settings_.frequency);
     if (!spec.iq) {
-        inputBandwidth_ = 0;
+        applyAudioDecoderInput(spec);
         return;
     }
     const RatePlan plan = planRate(spec, source_->sampleRateRanges(), source_->sampleRate());
@@ -1394,7 +1427,53 @@ void Radio::applyDecoderInput() {
 }
 
 // The receiver as it was before the decoder (mutex_ held).
+// A decoder of the sound (every digital mode but CW) gets it as a
+// transceiver's DATA mode would give it, the moment it starts: DATA on (the
+// clean-up filters bypassed; an ICOM put in USB-D), the decoder's filter
+// width, and a receiver rate that holds its band (raised when below it, when
+// the receiver can run more; never lowered).  restoreDecoderInput puts DATA
+// back as it was.
+void Radio::applyAudioDecoderInput(const dec::InputSpec& spec) {
+    inputBandwidth_ = 0;
+    if (!inputApplied_) {
+        savedRate_ = 0;
+        savedFilter_ = -1;
+        inputApplied_ = true;
+    }
+    if (spec.mode == dsp::Mode::CW) return;
+    if (!settings_.dataMode) {
+        if (savedData_ < 0) savedData_ = 0;
+        settings_.dataMode = true;
+        if (source_->audioSource()) source_->setRadioData(true);
+    }
+    if (settings_.mode == spec.mode && spec.filterHz > 0) settings_.bandwidth = spec.filterHz;
+    // the rate: the audio band (filter and shift) as a band of the receiver's samples
+    dec::InputSpec band = spec;
+    band.iq = true;
+    band.bandwidthHz = 2 * (spec.filterHz + std::fabs(spec.shiftHz));
+    band.rate = 48000;
+    band.rates.clear();
+    const RatePlan plan = planRate(band, source_->sampleRateRanges(), source_->sampleRate());
+    if (plan.ok && plan.change && std::fabs(source_->sampleRate() - plan.rate) >= 1) {
+        savedRate_ = source_->sampleRate();
+        source_->setSampleRate(plan.rate);
+        if (source_->tunable() && !source_->audioSource()) {
+            center_ = -1e12;
+            tuneLocked(settings_.frequency);
+        }
+    }
+    receiverDirty_ = true;
+}
+
 void Radio::restoreDecoderInput() {
+    if (savedData_ >= 0) {  // (unless DATA was turned off by hand meanwhile)
+        if (settings_.dataMode && savedData_ == 0) {
+            settings_.dataMode = false;
+            if (source_->audioSource()) source_->setRadioData(false);
+            receiverDirty_ = true;
+        }
+        savedData_ = -1;
+    }
     if (!inputApplied_) return;
     inputApplied_ = false;
     if (savedRate_ > 0 && std::fabs(source_->sampleRate() - savedRate_) >= 1) source_->setSampleRate(savedRate_);
@@ -1521,6 +1600,7 @@ void Radio::decoderLoop() {
                         if (dec::Ax25Decoder* x = dynamic_cast<dec::Ax25Decoder*>(decoder_.get())) x->setHome(lat, lon);
                         if (dec::LoraDecoder* x = dynamic_cast<dec::LoraDecoder*>(decoder_.get())) x->setHome(lat, lon);
                         if (dec::DstarDecoder* x = dynamic_cast<dec::DstarDecoder*>(decoder_.get())) x->setHome(lat, lon);
+                        if (dec::Js8Decoder* x = dynamic_cast<dec::Js8Decoder*>(decoder_.get())) x->setHome(locator_);
                         double hl, ho;  // (ADS-B: a position set in its own settings wins over the locator's square)
                         if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(decoder_.get()))
                             if (!x->home(hl, ho)) x->setHome(lat, lon);
@@ -1602,6 +1682,11 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             varaView_ = view;
             varaConfirmed_ = proof;
         }
+        if (dec::Js8Decoder* j = dynamic_cast<dec::Js8Decoder*>(decoder_.get())) {
+            std::shared_ptr<const dec::Js8View> v = j->view();
+            std::lock_guard<std::mutex> lock(mutex_);
+            js8_ = v;
+        }
         if (dec::AdsbDecoder* a = dynamic_cast<dec::AdsbDecoder*>(decoder_.get())) {
             const double now = steadySeconds();
             if (now - adsbCopiedAt_ >= 0.5 || now < adsbCopiedAt_) {  // (the table twice a second is plenty)
@@ -1609,8 +1694,10 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
                 std::shared_ptr<const std::vector<dec::AdsbAircraft> > table(new std::vector<dec::AdsbAircraft>(a->aircraft()));
                 double hl = 0, ho = 0;
                 const bool home = a->home(hl, ho);
+                const double rate = a->messageRate();
                 std::lock_guard<std::mutex> lock(mutex_);
                 adsb_ = table;
+                adsbRate_ = rate;
                 adsbHasHome_ = home;
                 adsbLat_ = hl;
                 adsbLon_ = ho;
@@ -1618,7 +1705,7 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
         }
         decoder_->takeText(text);
         if (decoder_->hasImage()) decoder_->takeColumns(columns);
-        // Decoders with their own sound (DAB, DRM): played instead of the
+        // Decoders with their own sound (DAB, DRM, TV, FreeDV): played instead of the
         // receiver's, resampled (linear) to the sound card's rate.
         if (decoder_->hasAudio()) {
             if (decFifoOwner_ != decoder_.get()) {

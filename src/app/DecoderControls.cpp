@@ -29,6 +29,8 @@
 #include "../decoders/Psk.h"
 #include "../decoders/SpeedX.h"
 #include "../decoders/Mtx.h"
+#include "../decoders/Js8.h"
+#include "../decoders/FreeDv.h"
 #include "../decoders/Sstv.h"
 #include "../decoders/Time.h"
 #include "../decoders/Vdl2.h"
@@ -173,6 +175,21 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
             c.push_back(text("ft_mycall", "My call"));
             c.push_back(onOff("ft_explain", "Explain messages"));
             break;
+        case dec::Kind::FreeDv:
+            c.push_back(choice("fdv_mode", "FreeDV mode", {"Auto", "1600", "700D", "700E"}, {0, 1, 2, 3}));
+            c.push_back(onOff("fdv_squelch", "Squelch"));
+            break;
+        case dec::Kind::Js8:
+            c.push_back(onOff("js8_normal", "Normal (15 s)"));
+            c.push_back(onOff("js8_fast", "Fast (10 s)"));
+            c.push_back(onOff("js8_turbo", "Turbo (6 s)"));
+            c.push_back(onOff("js8_slow", "Slow (30 s)"));
+            c.push_back(onOff("js8_deep", "Deep decoding"));
+            c.push_back(number("js8_lo", "Band low (Hz)", 0, 3000, 50, true));
+            c.push_back(number("js8_hi", "Band high (Hz)", 0, 3000, 50, true));
+            c.push_back(text("js8_mycall", "My call"));
+            c.push_back(text("js8_groups", "My groups (@JS8NET ...)"));
+            break;
         case dec::Kind::Wspr:
             c.push_back(number("wspr_lo", "Search low (Hz)", 0, 2900, 50, true));
             c.push_back(number("wspr_hi", "Search high (Hz)", 0, 2900, 50, true));
@@ -309,6 +326,41 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
                 if (get(v, "ft_lo") > 0 && get(v, "ft_hi") > get(v, "ft_lo")) x->setBand(get(v, "ft_lo"), get(v, "ft_hi"));
                 std::map<std::string, std::string>::const_iterator call = v.texts.find("ft_mycall");
                 if (call != v.texts.end() && !call->second.empty()) x->setMyCall(call->second);
+            }
+            break;
+        case dec::Kind::FreeDv:
+            if (dec::FreeDvDecoder* x = dynamic_cast<dec::FreeDvDecoder*>(&d)) {
+                const int m = static_cast<int>(get(v, "fdv_mode"));
+                if (m >= 0 && m <= 3 && m != x->modeChoice()) x->setMode(static_cast<dec::FreeDvDecoder::ModeChoice>(m));
+                if (get(v, "fdv_squelch") > 0) x->setSquelch(get(v, "fdv_squelch") == kOn);
+            }
+            break;
+        case dec::Kind::Js8:
+            if (dec::Js8Decoder* x = dynamic_cast<dec::Js8Decoder*>(&d)) {
+                static const char* const kKeys[4] = {"js8_normal", "js8_fast", "js8_turbo", "js8_slow"};
+                unsigned mask = 0;
+                for (int i = 0; i < 4; ++i)
+                    if (get(v, kKeys[i]) != kOff) mask |= 1u << i;   // (Auto: on)
+                x->setSubmodes(mask);
+                if (get(v, "js8_deep") > 0) x->setDeep(get(v, "js8_deep") == kOn);
+                if (get(v, "js8_lo") > 0 && get(v, "js8_hi") > get(v, "js8_lo")) x->setBand(get(v, "js8_lo"), get(v, "js8_hi"));
+                std::map<std::string, std::string>::const_iterator call = v.texts.find("js8_mycall");
+                if (call != v.texts.end() && !call->second.empty()) x->setMyCall(call->second);
+                std::map<std::string, std::string>::const_iterator groups = v.texts.find("js8_groups");
+                if (groups != v.texts.end()) {
+                    std::vector<std::string> g;
+                    std::string w;
+                    for (std::size_t i = 0; i <= groups->second.size(); ++i) {
+                        const char ch = i < groups->second.size() ? groups->second[i] : ' ';
+                        if (ch == ' ' || ch == ',') {
+                            if (!w.empty()) g.push_back(w);
+                            w.clear();
+                        } else {
+                            w += ch;
+                        }
+                    }
+                    x->setMyGroups(g);
+                }
             }
             break;
         case dec::Kind::Wspr:

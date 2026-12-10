@@ -45,6 +45,7 @@
 // ============================================================================
 #include "decoders/Adsb.h"
 #include "decoders/AdsbEncoders.h"
+#include "decoders/AdsbInfo.h"
 
 #include <chrono>
 #include <cmath>
@@ -476,6 +477,50 @@ int main() {
         check(all.size() == 6 && named == 6 && placed == 6, "the demo traffic: six aircraft, named and placed",
               str("%.0f aircraft", static_cast<double>(all.size())) + str(", %.0f named", named) + str(", %.0f placed", placed));
         check(s / 6.5 < 0.5, "CPU at 2.4 MS/s: " + str("%.1f%% of a core", 100 * s / 6.5));
+    }
+    {  // what the dashboard says of an aircraft (AdsbInfo)
+        check(std::string(dec::adsbAirline("BAW15")) == "British Airways" && std::string(dec::adsbAirline("AAL1")) == "American Airlines" &&
+                  std::string(dec::adsbAirline("WZZ123")) == "Wizz Air",
+              "airline: first, middle and last of the table");
+        check(std::string(dec::adsbAirline("PHABC")) == "" && std::string(dec::adsbAirline("XYZ12")) == "" && dec::adsbDesignator("PKAR23") == "" &&
+                  dec::adsbDesignator("KLM1") == "KLM" && dec::adsbDesignator("") == "",
+              "airline: registrations and unknown designators give none");
+        check(dec::adsbMilitary(0xAE1234, "") && dec::adsbMilitary(0x400000, "RRR4501") && !dec::adsbMilitary(0x400000, "BAW15") &&
+                  !dec::adsbMilitary(0xADF7C7, "RR"),
+              "military: the US block and callsign prefixes");
+        check(std::string(dec::adsbSquawkMeaning(7700)) == "emergency" && std::string(dec::adsbSquawkMeaning(7500)) == "hijack" &&
+                  std::string(dec::adsbSquawkMeaning(1200)) == "VFR" && std::string(dec::adsbSquawkMeaning(1234)) == "",
+              "squawk meanings");
+        dec::AdsbAircraft a;
+        check(dec::adsbPhase(a) == dec::AdsbPhase::Unknown, "phase: nothing known");
+        a.altitudeFt = 5000;
+        a.verticalRateFpm = -1200;
+        check(dec::adsbPhase(a) == dec::AdsbPhase::Descending, "phase: descending");
+        a.verticalRateFpm = 100;
+        check(dec::adsbPhase(a) == dec::AdsbPhase::Level, "phase: level");
+        a.onGround = true;
+        check(dec::adsbPhase(a) == dec::AdsbPhase::Ground, "phase: on the ground");
+        a.onGround = false;
+        double minutes = 0, closest = 0;
+        // 30 km due north of the receiver (bearing 0), flying south at 324 kt (600 km/h): overhead in 3 min.
+        a.lat = 1;
+        a.lon = 0;
+        a.distanceKm = 30;
+        a.bearingDeg = 0;
+        a.groundSpeedKt = 600 / 1.852;
+        a.trackDeg = 180;
+        check(dec::adsbClosestApproach(a, minutes, closest) && std::fabs(minutes - 3) < 0.01 && closest < 0.01,
+              "closest approach: straight at the receiver", str("%.2f min", minutes) + str(" %.2f km", closest));
+        a.trackDeg = 150;  // 30 degrees off: passes 15 km away after 26 km
+        check(dec::adsbClosestApproach(a, minutes, closest) && std::fabs(closest - 15) < 0.01 && std::fabs(minutes - 2.598) < 0.01,
+              "closest approach: passing to one side", str("%.2f min", minutes) + str(" %.2f km", closest));
+        a.trackDeg = 0;
+        check(!dec::adsbClosestApproach(a, minutes, closest), "closest approach: flying away gives none");
+        a.trackDeg = 180;
+        a.groundSpeedKt = 20;
+        check(!dec::adsbClosestApproach(a, minutes, closest), "closest approach: too slow gives none");
+        a.squawk = 7600;
+        check(dec::adsbEmergency(a), "emergency by squawk");
     }
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

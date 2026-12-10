@@ -24,13 +24,14 @@ libtuiradio-dtv.
 | Clock | `Clock.h` | `dec::ClockCorrection` | the corrected time: offset, source, history, the PC clock's drift from two readings, save/load |
 | ACARS | `Acars.h` | `dec::AcarsDecoder` | aircraft messages: 2400 bd MSK on AM audio; registration, flight, label (with its meaning), text; the parser is shared with VDL2 |
 | VDL2 | `Vdl2.h` | `dec::Vdl2Decoder` | VHF Data Link Mode 2 from IQ: every channel 136.6–137 MHz at once; D8PSK, Reed-Solomon, AVLC; aircraft and ground addresses with countries, ACARS over AVLC |
-| ADS-B / Mode S | `Adsb.h` | `dec::AdsbDecoder` | aircraft on 1090 MHz from IQ (2 MS/s and up): DF0/4/5/11/16/17/18/20/21, CRC-24 with one-bit repair, callsigns, CPR positions (global pairs, local from the receiver or the last fix), altitudes (25 ft, Gillham), velocities, squawks, emergencies; an aircraft table with trails; `feedAvr` reads dump1090's raw lines |
+| ADS-B / Mode S | `Adsb.h` | `dec::AdsbDecoder` | aircraft on 1090 MHz from IQ (2 MS/s and up): DF0/4/5/11/16/17/18/20/21, CRC-24 with one-bit repair, callsigns, CPR positions (global pairs, local from the receiver or the last fix), altitudes (25 ft, Gillham), velocities, squawks, emergencies; an aircraft table with trails; `feedAvr` reads dump1090's raw lines; `AdsbInfo.h`: airline from the callsign, military, flight phase, squawk meaning, closest approach (the dashboard) |
 | SpeedX | `SpeedX.h` | `dec::SpeedxDecoder` | the SpeedX data protocol (github.com/solariun/SpeedX, MIT, linked from `external/SpeedX`) heard as a third station: every burst's header, codewords, ACKs and control messages with callsigns, the datagrams rebuilt (AX.25 read); profiles HF-2750 (USB), FM voice / FM data (FM audio), SDR-25/50/100 (IQ) |
 | MTX | `Mtx.h` | `dec::MtxDecoder` | the MTX multi-tone modem (github.com/solariun/MTX, MIT, linked from `external/MTX`): every frame's mode, sender, codewords, SNR, offset and clock; its link report, AX.25 frames (read as AX.25 / APRS) or on-air test pattern; profiles ssb (USB), nfm / wfm (FM audio) |
 | AIS | `Ais.h` | `dec::AisDecoder` | ships from IQ, both channels at once: positions, static/voyage data, class B, aids to navigation, base stations; a vessel table and `!AIVDM` sentences |
 | FT8 / FT4 | `Ft8.h` (`Ftx.h`) | `dec::Ft8Decoder`, `dec::Ft4Decoder` | 15 s / 7.5 s slots by the corrected clock, every 77-bit message type, LDPC, up to three subtract-and-decode passes; country, distance and bearing of the caller; slot timings for the clock |
 | WSPR | `Wspr.h` | `dec::WsprDecoder` | 2-minute slots, Fano decoder, about −28 dB; finds stations with the clock a minute out; measures the clock and the stick's frequency error |
 | Callsigns, locators | `Callsign.h` | `dec::countryOf`, `dec::Locator` | offline callsign → country (ITU prefixes and areas), Maidenhead ↔ lat/lon, distance and bearing, 620 cities |
+| JS8 | `Js8.h` (`Js8Modem.h`, `Js8Message.h`) | `dec::Js8Decoder` | JS8Call's Normal, Fast, Turbo and Slow speeds at once by the corrected clock: Costas sync, LDPC (174,87), subtract and decode again; every frame type (JS8Call's varicode, Huffman and JSC); messages put together from their frames, band activity, stations with distance; `buildFrames` / `js8::synthesize` make the signal |
 | Heard | `Heard.h` | `dec::HeardList` | every FT8/FT4/WSPR decode, band by band: stations, countries, farthest, open directions, trend |
 | DAB / DAB+ | `Dab.h` | `dec::DabDecoder` | digital radio from IQ at 2.048 MS/s (Band III, 5A–13F): lock, FIC, the ensemble and its stations, DAB+ (AAC) and classic DAB (MP2) sound through libtuiradio-codecs, dynamic label text, MOT slideshow and SPI logos; choose a station with `selectService` |
 | ISDB-T TV | `IsdbtTv.h` | `dec::IsdbtDecoder` | one-seg digital television (Brazil ISDB-Tb, Japan, Latin America) from IQ at 1.02 MS/s up (2.031746 best): the receiver, transport stream and H.264 decoder of libtuiradio-dtv, the sound (AAC / HE-AAC v2 in LATM) through libtuiradio-codecs; the picture as RGB with `takeVideoFrame`, timed against the sound; services, network, now / next, the station's clock; `tv()` for the details and the constellation; the channel list in `isdbtChannels()` |
@@ -38,6 +39,8 @@ libtuiradio-dtv.
 | DRM | `Drm.h` | `dec::DrmDecoder` | Digital Radio Mondiale from IQ (48 kS/s up): robustness modes A–D, every occupancy, 4/16/64-QAM, FAC and SDC, up to four services, AAC sound (with SBR/PS) through libtuiradio-codecs, text messages, MOT slideshow, Journaline pages; xHE-AAC is recognised but not played |
 | VARA HF | `vara/Vara.h` | `dec::vara::VaraDecoder` | VARA HF frames (Winlink) from USB audio centred on 1500 Hz, any rate: every level of 500, 2300 and 2750 Hz (tone-shift, PSK, OFDM with a trellis/iterative receiver), the generator seeds learned from the air, beacons, CQ callsign frames, control frames, Morse IDs, the tuning tone, compressed text, transmissions and files; `view()` for a panel; `decodeRecording()` for a WAV/FLAC file; every setting in `VaraOptions.h`. A C++11 port of vara-by-ear (MIT); the protocol in docs/VARA-HF.md |
 | AX.25 / APRS | `Ax25.h` | `dec::Ax25Decoder` | packet radio: AFSK 1200 (VHF), AFSK 300 (HF), G3RUH 9600; frames with digipeater paths; APRS positions (plain, compressed, Mic-E), weather, messages, status, objects, items, telemetry |
+| FreeDV | `FreeDv.h` | `dec::FreeDvDecoder` | FreeDV digital voice from USB audio: Auto (1600, 700D, 700E at once; locked after three clean frames), Codec 2 speech at 48 kHz (`hasAudio`), freedv_api's muting of frames with errors, squelch by SNR, the text channel, mode / SNR / offset in the status |
+| FreeDV modems | `FreeDvModem.h` | `dec::freedv::Rx`, `dec::freedv::Tx` | FreeDV digital voice from USB audio at 8 kHz: 1600 (FDMDV, 16 DQPSK carriers, Golay), 700D and 700E (OFDM, LDPC HRA_112_112 / HRA_56_56); sync, SNR, frequency offset, the varicode text channel, and Codec2 frames (1300 / 700C, packed as `codec2_decode` wants them) with the FEC's verdict and FreeDV's own bit-error flag for its squelch; `Tx` makes the signal. Speech itself is `src/codecs`. A C++11 port of codec2's modems (David Rowe VK5DGR, LGPL-2.1), cross-checked frame for frame against the C |
 
 Signal generators for each (tests, demos, training): `FskEncoders.h` (namespace
 `dec::enc`: CW, RTTY, NAVTEX, DSC, noise), `PskEncoders.h` (`synthPsk`, `synthHell`),
@@ -45,7 +48,7 @@ Signal generators for each (tests, demos, training): `FskEncoders.h` (namespace
 (CHU, WWV, WWVH, RWM at any UTC time), `Ax25Encoders.h` (AX.25 frames, AFSK/G3RUH
 audio, the demo APRS packets), `AviationEncoders.h` (ACARS audio, VDL2 bursts),
 `AisEncoders.h` (AIS messages and GMSK bursts), `AdsbEncoders.h` (Mode S / ADS-B frames and their 1090 MHz pulses as IQ, the demo traffic), `Ftx.h` (FT8/FT4 synthesis),
-`WsprEncoders.h` (WSPR transmissions), `DabEncoders.h` (the browser version's demo
+`WsprEncoders.h` (WSPR transmissions), `FreeDvModem.h` (`dec::freedv::Tx`, FreeDV 1600/700D/700E), `DabEncoders.h` (the browser version's demo
 multiplex, `dec::DabDemoMultiplex`) and `DrmEncoders.h` (a DRM transmitter for every
 mode and occupancy, and the two demo stations).
 
@@ -97,6 +100,7 @@ Every setting survives `reset()`:
 | AX.25 | `setBaud`, `setSlicers`, `setToneOffset` (±500 Hz) |
 | TIME | `setStation` |
 | FT8, FT4 | `setDeep`, `setMaxPasses`, `setBand`, `setMyCall` |
+| JS8 | `setSubmodes`, `setDeep`, `setBand`, `setMyCall`, `setMyGroups`, `setHome`; `view()` |
 | WSPR | `setSearchRange`, `setFano` |
 
 ## Where the signal must be in the audio
@@ -115,7 +119,7 @@ Demodulate in USB with the dial below the signal by the decoder's
 | AX.25 300 | 1600/1800 Hz | F (the listed dial) in USB |
 | CW | the tone anywhere 300–1200 Hz | the CW mode's pitch |
 
-Time and slot decoders (TIME, FT8, FT4, WSPR) also need `setTimestamp(unix seconds)`
+Time and slot decoders (TIME, FT8, FT4, JS8, WSPR) also need `setTimestamp(unix seconds)`
 before each `process()`: the computer's clock at the block's first sample; slot
 decoders also `setClockOffset()`. IQ decoders (AIS, VDL2, ADS-B, DAB, DRM: `wantsIq()`) take
 `processIq(iq, n, rate, centerHz, dialHz)` instead of audio. DAB needs exactly 2.048 MS/s
@@ -137,7 +141,7 @@ newest picture due by then. Slot decoders do about
 `tests/test_decoders_psk.cpp` (PSK, Hell), `tests/test_decoders_picture.cpp` (fax,
 SSTV), `tests/test_decoders_time.cpp` (time signals, clock) and
 `tests/test_decoders_ax25.cpp` (AX.25, APRS), `tests/test_decoders_aviation.cpp`
-(ACARS, VDL2), `tests/test_decoders_ais.cpp`, `tests/test_speedx.cpp` (a SpeedX conversation between two link engines, FM data, SDR IQ), `tests/test_mtx.cpp` (MTX link and test frames from MTX's own transmitter, ssb / nfm / wfm, 44.1 kHz), `tests/test_decoders_adsb.cpp` (published frames from "The 1090 MHz Riddle", CRC repair, Gillham, CPR, synthetic IQ at 2-20 MS/s), `tests/test_decoders_ftx.cpp` (FT8, FT4,
+(ACARS, VDL2), `tests/test_decoders_ais.cpp`, `tests/test_speedx.cpp` (a SpeedX conversation between two link engines, FM data, SDR IQ), `tests/test_mtx.cpp` (MTX link and test frames from MTX's own transmitter, ssb / nfm / wfm, 44.1 kHz), `tests/test_decoders_adsb.cpp` (published frames from "The 1090 MHz Riddle", CRC repair, Gillham, CPR, synthetic IQ at 2-20 MS/s), `tests/test_js8.cpp` and `tests/test_js8_message.cpp` (JS8: every speed, thresholds, messages from JS8Call's frame builder), `tests/test_decoders_ftx.cpp` (FT8, FT4,
 callsigns, Heard), `tests/test_decoders_wspr.cpp`, `tests/test_decoders_dab.cpp`
 (the demo multiplex: stations, byte-exact audio units, text, slides, logos, sound;
 noise, frequency error, an echo, lost samples) and `tests/test_decoders_drm.cpp`

@@ -31,7 +31,7 @@ again, offscreen, with no hardware).
 
 ![The ADS-B flight map: aircraft around the receiver with their trails, the aircraft table and the events](docs/img/adsb.png)
 
-**ADS-B:** aircraft on 1090 MHz placed live on the built-in world map (arrows by track, colour by altitude, trails, range rings round the receiver), the aircraft table and the events; here the demo band's six aircraft around Schiphol.
+**ADS-B:** aircraft on 1090 MHz placed live on the built-in world map (arrows by track, colour by altitude, trails, range rings round the receiver), a dashboard (the nearest or selected aircraft's card, the airspace in numbers, what passes near you next), the aircraft table and the events; here the demo band's six aircraft around Schiphol.
 
 ## What it does
 
@@ -191,6 +191,24 @@ events then go to the decoder panel):
   (7500, 7600, 7700, or the emergency status message).
 * **The title** sums up: aircraft, how many are on the map, messages a second, the
   receiver's position.
+* **The dashboard** down the right and beside the events, worked out from ADS-B alone
+  (nothing is looked up on line, so no routes or schedules):
+  * **One aircraft's card**: the one selected (map, table or *coming up*), else the
+    nearest. Its callsign in big letters; the operator from the callsign's ICAO
+    designator (about 150 airlines built in; military prefixes and the US military address
+    block say "military"); the country of registration from the ICAO address; category;
+    squawk and what it means (VFR, emergency, radio failure, hijack); altitude in ft and m;
+    speed in kt and km/h; vertical rate in ft/min and m/s; track with its compass point;
+    phase (on the ground, climbing, descending, level); distance and bearing from you;
+    where and when it passes closest if it keeps its course; signal and messages.
+  * **Airspace**: aircraft, on the map, airborne, on the ground, climbing, descending,
+    level, military, emergencies, helicopters, messages a second.
+  * **Coming up**: the aircraft that will pass within 25 km of the receiver in the next
+    hour, soonest first: altitude, distance now, closest distance, minutes. Click one to
+    select it and centre the map on it.
+
+  On a narrow terminal (under 130 columns) the card, airspace and coming up sit in a row
+  under the map.
 
 **The receiver's position** gives distances, bearings and range rings, and lets one
 position frame place an aircraft at once (CPR local decoding; otherwise an even and an odd
@@ -256,6 +274,31 @@ six), **Floor levels** (HF-2750: look for F0–F4 bursts too; default on), **Eve
   queued; on a busy channel the lines come late, and the decoder's status says how far
   behind it is (`12 s behind`). With *Floor levels* off it keeps up easily, but floor
   bursts (SpeedX's CALLs at weak signals) are then not heard.
+
+### JS8
+
+TUIRadio receives **JS8**, the mode of [JS8Call](https://github.com/js8call/js8call):
+`--decoder js8` or *Decoder ▾ > JS8 (JS8Call messages)*, in USB on a JS8 dial (side list,
+**JS8** tab). It listens to the Normal, Fast, Turbo and Slow speeds at once, by the corrected
+clock, and puts each message together from its frames. **p** shows JS8Call's main window, read
+only, under a strip of the spectrum and waterfall:
+* **band activity:** the text heard at each offset;
+* **call activity:** the stations heard, with grid and distance;
+* **messages:** each message as *from → to: text*. Messages to your call or groups (Settings)
+  are highlighted. Pick a station to see its conversation only.
+
+It does not transmit. Details: [docs/JS8.md](docs/JS8.md).
+
+### FreeDV
+
+TUIRadio receives **FreeDV** digital voice: `--decoder freedv` or *Decoder ▾ > FreeDV*, in USB on a
+FreeDV calling frequency (side list, **FreeDV** tab: 3.625, 3.643, 5.4035, 7.177, 14.236, 18.118,
+21.313, 24.933, 28.330 MHz). It listens for **1600**, **700D** and **700E** at once, follows the
+mode that gives clean frames, and plays the speech in place of the radio's sound. When nothing is
+in sync it is silent; with *Squelch* off you hear the band. The decoder panel shows the mode, SNR,
+frequency offset and the share of clean frames, plus the sender's text (usually its callsign).
+DATA goes on as it starts. FreeDV 2020 and RADE are not received: they need neural vocoders
+(LPCNet, RADE) that are not ported. Details: [docs/FreeDV.md](docs/FreeDV.md).
 
 ### MTX
 
@@ -392,7 +435,7 @@ windows). Display comes right under Radio:
 | **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone; *Dots*: the line over a halftone of braille dots, denser and brighter higher up, as a fastfetch logo. *Line*, *ASCII line* and *Dots* leave the background as it is), hide the DC spike |
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
-| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **VDL2:** messages only. **AIS:** NMEA in text. **SpeedX:** profile, floor levels, every burst, hex ([SpeedX](#speedx)). **LoRa:** spreading factor (or search SF7–12), bandwidth, sync word, payload in hex. **Meshtastic:** modem preset (LongFast … ShortTurbo, or every preset), channel key (base64, beside the default key), payload in hex. **D-STAR:** slow data in hex. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual / **Auto + lock**: the two peaks found in the audio and the dial moved to follow them, the pair centred so the dial reads the signal's frequency), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
+| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **JS8:** speeds (Normal, Fast, Turbo, Slow), deep decoding, band, my call, my groups ([JS8](#js8)). **FreeDV:** mode (Auto, 1600, 700D, 700E), squelch ([FreeDV](#freedv)). **VDL2:** messages only. **AIS:** NMEA in text. **SpeedX:** profile, floor levels, every burst, hex ([SpeedX](#speedx)). **LoRa:** spreading factor (or search SF7–12), bandwidth, sync word, payload in hex. **Meshtastic:** modem preset (LongFast … ShortTurbo, or every preset), channel key (base64, beside the default key), payload in hex. **D-STAR:** slow data in hex. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual / **Auto + lock**: the two peaks found in the audio and the dial moved to follow them, the pair centred so the dial reads the signal's frequency), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
 | **VARA** | levels, bandwidths, seeds (*Forget seeds*), OFDM receiver, control frames, window, threads, raw bytes, brief, phrase list (*Learn phrases again*), lessons, *Decode a recording…*, save folder (see [VARA HF](#vara-hf)) |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
@@ -417,6 +460,7 @@ with its key.
 | PgUp / PgDn | ±1 MHz | *Tune ▾* |
 | Enter or f | type a frequency (`94.0`, `7074k`, `145.8M`, `1090 MHz`) | click the frequency; *Tune ▾* |
 | 1 … 9, m | WFM, NFM, AM, SAM, USB, LSB, CW, DSB (both sidebands), RAW (the channel's I and Q as left and right); next mode | the mode buttons; *Tune ▾* |
+| 0 | **DATA**, as a transceiver's USB-D: the sound as it is for a digital mode. The clean-up filters and the audio high-pass are bypassed (grayed out in Settings and the Filters menu until DATA is off), SSB opens to at least 3 kHz, and an ICOM goes into its own data mode. Every digital decoder (all but CW) turns DATA on as it starts, with its bandwidth and a high enough sample rate, and turns it back off when it stops if it was off before; DATA set by hand stays. | the **DATA** button before the modes; *Tune ▾* |
 | b | the side list: Bands, Memories, Log, Heard, Monitor tabs, and while a decoder runs a tab named after it with **the channels known to carry it** (FT8 dials, fax and NAVTEX stations, APRS by region, ACARS channels, DRM broadcast bands, Winlink segments for VARA...; Enter tunes there) (← → change tab, ↑ ↓ Enter) | click a tab or a line; *View ▾* |
 | Tab / Esc | move through the side controls / give the keys back to tuning | (keyboard focus only) |
 | + / -, space | volume, mute | *Vol* ◀ ▶, *Mute*; the Volume slider; *Radio ▾* |
@@ -430,7 +474,7 @@ with its key.
 | R | record the sound to `tuiradio-DATE-TIME.wav` | *Record* |
 | d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
 | m | FT8 / FT4 showing: the map big / beside the text; otherwise the next mode | *Decoder ▾ > FT8 / FT4 map, big*; the mode buttons |
-| p | ADS-B: the flight map / the usual screen; ISDB-T, DVB-T2: the TV screen / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *Decoder ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
+| p | ADS-B: the flight map / the usual screen; ISDB-T, DVB-T2: the TV screen / the usual screen; JS8: the JS8 screen (band activity, call activity, messages) / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *Decoder ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
 | M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
 | l | label this frequency on the spectrum (empty text removes it) | *Label* |
 | L | log what you hear (with your notes) | *Log* |
@@ -534,9 +578,9 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-msisdr`](src/msisdr/README.md) | the MSi2500 / MSi001 driver: MSI.SDR, SDRplay RSP1 (no libmirisdr) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
-| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, JS8 (JS8Call), FreeDV (1600, 700D, 700E), DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-dtv`](src/dtv/README.md) | digital TV: an ISDB-T one-seg receiver (OFDM, TMCC, de-interleavers, Viterbi, Reed-Solomon) and a DVB-T2 receiver (P1, L1, pilots, rotated constellations, LDPC / BCH with worker threads), their modulators for tests, MPEG transport stream and PSI/SI tables (ISDB and DVB: Annex A text, channel numbers, CA), an H.264 Baseline decoder, an HEVC Main / Main 10 decoder (tiles on threads), LATM / ADTS audio framing |
-| [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg |
+| [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg; the Codec 2 speech codec |
 | [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
 | [`libtuiradio-sdrconnect`](src/sdrconnect/README.md) | an SDRconnect client (WebSocket, own code) for SDRplay receivers |
 | [`libtuiradio-icom`](src/icom/README.md) | ICOM transceivers: CI-V, the network remote client (login, CI-V and receive audio over UDP), USB serial, sound capture, the profiles file |
@@ -560,15 +604,15 @@ src/decoders/ decoders: Cw, Rtty, Psk, Navtex (+DSC), Hell, Fax, Sstv, Time (+Cl
               ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Adsb, SpeedX, Ft8/Ftx, Wspr, Dab, Drm,
               vara/ (VARA HF: VaraCore, VaraFsk, VaraPsk, VaraOfdm, VaraControl, VaraPayload,
               VaraPhrases, Vara); encoders for tests and the demo
-src/codecs/   AAC (FAAD2 port) and MP2 (pl_mpeg port)
+src/codecs/   AAC (FAAD2 port), MP2 (pl_mpeg port) and Codec 2 (codec2 port)
 src/sdrconnect/  WebSocket and the SDRconnect client
 src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe); AudioFile (WAV, FLAC)
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
               labels, log), Bands, Options, WorldMap (the built-in map), main
-tools/        rtl-probe, hackrf-probe, msi-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth)
+tools/        rtl-probe, hackrf-probe, msi-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth), codec2-cbgen (Codec 2's codebooks)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
-tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_sdrconnect,
+tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_codec2, test_sdrconnect,
               test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara, test_speedx,
               test_ui_layout (the whole screen, offscreen), test_rates (every decoder with a demo station
               at 2.048 and 20 MS/s through the whole Radio)
@@ -618,7 +662,10 @@ GPL-2.0-or-later). The RTL-SDR driver follows
 [signals](https://github.com/jtarrio/signals) by Jacobo Tarrio (Apache-2.0),
 which follow librtlsdr (GPL-2.0-or-later). The AAC decoder ports
 [FAAD2](https://github.com/knik0/faad2) (GPL-2.0-or-later), the MP2 decoder
-[pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT), the voice cleaner
+[pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT), the FreeDV speech codec and the FreeDV
+1600/700D/700E modems (FDMDV, OFDM, LDPC, Golay, varicode)
+[Codec 2](https://github.com/drowe67/codec2) by David Rowe VK5DGR and contributors (LGPL-2.1,
+which allows its use in this GPL-3.0-or-later program), the voice cleaner
 [RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause), DRM follows
 [Dream](https://sourceforge.net/projects/drm/) (GPL-2.0-or-later), the VARA HF decoder is a C++11
 port of [vara-by-ear](https://github.com/whatthebaud/vara-by-ear) by whatthebaud (MIT), whose
@@ -629,6 +676,6 @@ from [gr-isdbt](https://github.com/git-artes/gr-isdbt) (GPL-3.0-or-later, the AR
 Universidad de la República), the DVB-T2 tables (LDPC, P1, pilots, interleavers) from
 [GNU Radio gr-dtv](https://github.com/gnuradio/gnuradio/tree/main/gr-dtv) (GPL-3.0-or-later), the H.264 CAVLC tables converted from
 [h264bsd](https://github.com/oneam/h264bsd) (BSD); no code of any of them is used. The HEVC decoder is written from ITU-T H.265; its test clips were made once with x265 and checked with FFmpeg, neither of which is used or needed. The ICOM network remote follows the packet layouts worked out by [wfview](https://wfview.org)
-(GPL-3.0) and [kappanhang](https://github.com/nonoo/kappanhang) (MIT), written again here. The world map is made with [Natural Earth](https://www.naturalearthdata.com)
+(GPL-3.0) and [kappanhang](https://github.com/nonoo/kappanhang) (MIT), written again here. The JS8 decoder follows [JS8Call](https://github.com/js8call/js8call) (GPL-3.0, Jordan Sherer KN4CRD): its message layer and JSC dictionary are ported from it, and its LDPC (174,87) tables are those of WSJT-X (GPL-3.0, Joe Taylor K1JT and the WSJT team). The world map is made with [Natural Earth](https://www.naturalearthdata.com)
 (public domain). The SpeedX decoder links [SpeedX](https://github.com/solariun/SpeedX) by Gustavo
 Campos (MIT, `external/SpeedX`). Graphicx is MIT.

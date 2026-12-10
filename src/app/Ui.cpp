@@ -79,9 +79,12 @@
 #include <sys/time.h>
 
 #include "../decoders/Adsb.h"
+#include "../decoders/AdsbInfo.h"
+#include "../decoders/Vdl2.h"
 #include "../decoders/Callsign.h"
 #include "../decoders/Clock.h"
 #include "../decoders/Ft8.h"
+#include "../decoders/Js8.h"
 #include "../decoders/IsdbtTv.h"
 #include "../decoders/Dvbt2Tv.h"
 #include "../decoders/Rtty.h"
@@ -203,6 +206,8 @@ struct Ui::Impl {
     SegmentDisplay freqText;  // the dial, as an old seven-segment LCD
     gfx::ui::Label infoLabel, clockLabel;
     RadioGroup modes;
+    Button dataButton;   // DATA (USB-D): before the modes, as on a transceiver
+    void setData(bool on);
     Led ledStereo, ledRds, ledSquelch, ledOverload, ledRecord, ledMute, ledScan, ledDecoder;
     Meter meter;
     Sparkline levelHistory;
@@ -243,6 +248,16 @@ struct Ui::Impl {
     MapView adsbMap;
     Table adsbTable;
     TextView adsbLog;
+    // The dashboard beside the map: one aircraft's card (the one picked,
+    // else the nearest), the airspace in numbers, and what passes near the
+    // receiver next.
+    Panel adsbCardPanel, adsbCountsPanel, adsbComingPanel;
+    BigText adsbCallsign;
+    KeyValue adsbCard, adsbCounts;
+    Table adsbComing;
+    std::vector<std::uint32_t> adsbComingIcao;  // adsbComing.rows[i] -> address
+    void selectAdsb(std::uint32_t icao, bool centre);
+    void updateAdsbDashboard(const std::vector<dec::AdsbAircraft>& v, double now);
     bool adsbFull = true;                 // the ADS-B screen shown (else the usual one)
     bool adsbMapLoaded = false;
     bool adsbViewSet = false;             // the map was centred once (on the receiver or the traffic)
@@ -252,6 +267,19 @@ struct Ui::Impl {
     bool adsbScreen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Adsb && adsbFull; }
     void loadAdsbMap();
     void updateAdsb(const Theme& t);
+    // JS8 (p): JS8Call's main window, read only: band activity (the text at
+    // each offset), call activity (the stations heard) and the messages,
+    // put together from their frames; a station picked shows its own.
+    Panel js8Panel;
+    Table js8Activity, js8Calls;
+    TextView js8Messages;
+    bool js8Full = true;
+    std::string js8Call;          // the station picked (empty: every message)
+    double js8At = -1e9;          // last refresh (pcNow)
+    unsigned js8ShownTotal = ~0u; // messagesTotal shown in js8Messages
+    std::string js8ShownCall;
+    bool js8Screen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Js8 && js8Full; }
+    void updateJs8();
     // ISDB-T / DVB-T2 TV (p): the picture, with the programme and the signal beside
     // it, in place of the spectrum and waterfall while the decoder runs.
     Panel tvPanel;
@@ -784,6 +812,14 @@ void Ui::Impl::setMode(dsp::Mode m) {
     syncControls();
 }
 
+void Ui::Impl::setData(bool on) {
+    radio.setDataMode(on);
+    store.set("data_mode", on ? "1" : "0");
+    dataButton.active = on;
+    say(on ? "DATA on: the sound as it is for a digital mode (filters bypassed, SSB 3 kHz; a transceiver in USB-D)"
+           : "DATA off");
+}
+
 void Ui::Impl::syncControls() {
     RadioSettings s = radio.settings();
     double lo, hi, st;
@@ -921,6 +957,16 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
         ftxDashFull = store.get("ftx_dash", "0") == "1";
         ftxMapFull = store.get("ftx_map", "0") == "1";
         ftxDashAt = -1e9;
+    }
+    if (kind == dec::Kind::Js8) {
+        js8Full = store.get("js8_screen", "1") == "1";
+        js8Call.clear();
+        js8Activity.rows.clear();
+        js8Calls.rows.clear();
+        js8Calls.selected = -1;
+        js8Messages.clear();
+        js8ShownTotal = ~0u;
+        js8At = -1e9;
     }
     if (kind == dec::Kind::Adsb) {
         // (the receiver's rate: the decoder's input, D48-D49, Radio::applyDecoderInput)
@@ -1967,6 +2013,10 @@ void Ui::Impl::build() {
         stopScan();
         setMode(kModes[i]);
     };
+    dataButton.label = "DATA";
+    dataButton.brackets = false;
+    dataButton.tooltip = "DATA (0): the sound for digital modes, as a transceiver's USB-D (every decoder turns it on)";
+    dataButton.onPress = [this]() { setData(!radio.settings().dataMode); };
 
     meter.label = "S";
     meter.min = -120;
@@ -2164,6 +2214,35 @@ void Ui::Impl::build() {
     tvSignal.addColumn("", 26);
     tvIq.title = "constellation";
     tvIq.setRange(1.5).setAxes(true);
+    // JS8: band activity, call activity, messages
+    js8Panel.title = "JS8";
+    js8Panel.onTitleClick = [this]() { openDecoderMenu(); };
+    js8Activity.title = "band activity";
+    js8Activity.addColumn("Offset", 6, Align::Right);
+    js8Activity.addColumn("Spd", 3);
+    js8Activity.addColumn("Age", 4, Align::Right);
+    js8Activity.addColumn("SNR", 4, Align::Right);
+    js8Activity.addColumn("Text", 0);
+    js8Activity.sortable = false;
+    js8Calls.title = "call activity";
+    js8Calls.addColumn("Callsign", 9);
+    js8Calls.addColumn("Age", 4, Align::Right);
+    js8Calls.addColumn("SNR", 4, Align::Right);
+    js8Calls.addColumn("Grid", 6);
+    js8Calls.addColumn("km", 6, Align::Right);
+    js8Calls.addColumn("Offset", 6, Align::Right);
+    js8Calls.onSelect = [this](int row) {  // a station picked: its messages only
+        if (row < 0 || row >= static_cast<int>(js8Calls.rows.size()) || js8Calls.rows[static_cast<size_t>(row)].empty()) return;
+        js8Call = js8Calls.rows[static_cast<size_t>(row)][0];
+        js8At = -1e9;
+    };
+    js8Calls.onActivate = [this](int) {  // Enter on the picked station: every message again
+        js8Call.clear();
+        js8Calls.selected = -1;
+        js8At = -1e9;
+    };
+    js8Messages.title = "messages";
+    js8Messages.setPlaceholder("Messages heard appear here, put together from their frames.");
     // ADS-B: the map, the table, the events
     adsbPanel.title = "ADS-B";
     adsbPanel.onTitleClick = [this]() { openDecoderMenu(); };
@@ -2182,20 +2261,28 @@ void Ui::Impl::build() {
     adsbTable.addColumn("Msgs", 5, Align::Right);
     adsbTable.onSelect = [this](int row) {  // a row picked: that aircraft, centred on the map
         if (row < 0 || row >= static_cast<int>(adsbTable.rows.size()) || adsbTable.rows[static_cast<size_t>(row)].size() < 2) return;
-        adsbSelected = static_cast<std::uint32_t>(std::strtoul(adsbTable.rows[static_cast<size_t>(row)][1].c_str(), 0, 16));
-        for (size_t i = 0; i < adsbMarkerIcao.size() && i < adsbMap.markers.size(); ++i)
-            if (adsbMarkerIcao[i] == adsbSelected) {
-                adsbMap.selected = static_cast<int>(i);
-                adsbMap.setCenter(adsbMap.markers[i].lat, adsbMap.markers[i].lon);
-            }
+        selectAdsb(static_cast<std::uint32_t>(std::strtoul(adsbTable.rows[static_cast<size_t>(row)][1].c_str(), 0, 16)), true);
     };
     adsbMap.setRings(-1);
     adsbMap.onSelect = [this](int i) {  // a click on an aircraft on the map: its row
         if (i < 0 || i >= static_cast<int>(adsbMarkerIcao.size())) return;
-        adsbSelected = adsbMarkerIcao[static_cast<size_t>(i)];
-        const std::string icao = dec::adsbIcaoText(adsbSelected);
-        for (size_t r = 0; r < adsbTable.rows.size(); ++r)
-            if (adsbTable.rows[r].size() > 1 && adsbTable.rows[r][1] == icao) adsbTable.selected = static_cast<int>(r);
+        selectAdsb(adsbMarkerIcao[static_cast<size_t>(i)], false);
+    };
+    adsbCardPanel.title = "nearest";
+    adsbCountsPanel.title = "airspace";
+    adsbComingPanel.title = "coming up \xC2\xB7 passing near you";
+    adsbCallsign.font = Font::Font3x5;
+    adsbCallsign.mode = PixelMode::Quadrants;
+    adsbCard.wrapValues = false;
+    adsbCounts.wrapValues = false;
+    adsbCounts.keyWidth = 15;
+    adsbComing.addColumn("Flight", 8);
+    adsbComing.addColumn("Alt ft", 6, Align::Right);
+    adsbComing.addColumn("km", 4, Align::Right);
+    adsbComing.addColumn("Pass", 4, Align::Right);
+    adsbComing.addColumn("min", 4, Align::Right);
+    adsbComing.onSelect = [this](int row) {
+        if (row >= 0 && row < static_cast<int>(adsbComingIcao.size())) selectAdsb(adsbComingIcao[static_cast<size_t>(row)], true);
     };
     setupFtxDash();
     ft8Panel.title = "map";
@@ -2398,10 +2485,10 @@ void Ui::Impl::buildLayout() {
                         // (Beside a tall dial they sit a row down, centred.)
                         .add(column()
                                  .add(Layout().showIf([this]() { return freqText.digitHeight > 3; }), fixed(1))
-                                 .add(modes, fixed(1))
+                                 .add(row().add(dataButton, fixed(6)).add(spacer(), fixed(1)).add(modes, flex()), fixed(1))
                                  .add(infoLabel, fixed(1))
                                  .add(leds, fixed(1)),
-                             flex().atLeast(54))
+                             flex().atLeast(61))
                         .add(column()
                                  .add(Layout().showIf([this]() { return freqText.digitHeight > 3; }), fixed(1))
                                  .add(meter, fixed(2))
@@ -2549,12 +2636,34 @@ void Ui::Impl::buildLayout() {
                            .add(decoderArea, percent(33.4).atLeast(5));
     // ADS-B (p): the flight map with the table and the events beside it
     // (under it in narrow windows), in place of the spectrum and waterfall.
+    // Wide: the map over the table and the events, the dashboard (card,
+    // airspace, coming up) down the right.  Narrow: the map, the three
+    // dashboard panels side by side, the table and the events.
     Layout adsbArea = framed(adsbPanel, responsive()
                                             .when(130, row()
-                                                           .add(adsbMap, flex(3))
+                                                           .add(column()
+                                                                    .add(adsbMap, flex(3))
+                                                                    .add(row()
+                                                                             .add(adsbTable, flex(3))
+                                                                             .add(spacer(), fixed(1))
+                                                                             .add(adsbLog, flex(2))
+                                                                             .add(framed(adsbCountsPanel, Layout(adsbCounts)), fixed(25)),
+                                                                         flex(2)),
+                                                                flex())
                                                            .add(spacer(), fixed(1))
-                                                           .add(column().add(adsbTable, flex(2)).add(adsbLog, flex(1)), percent(42).atLeast(58)))
-                                            .otherwise(column().add(adsbMap, flex(3)).add(adsbTable, flex(2)).add(adsbLog, fixed(5))));
+                                                           .add(column()
+                                                                    .add(framed(adsbCardPanel, column().add(adsbCallsign, fixed(3)).add(adsbCard, flex())), flex(3).atMost(19))
+                                                                    .add(framed(adsbComingPanel, Layout(adsbComing)), flex(2).atLeast(6)),
+                                                                percent(30).atLeast(42).atMost(58)))
+                                            .otherwise(column()
+                                                           .add(adsbMap, flex(3))
+                                                           .add(row()
+                                                                    .add(framed(adsbCardPanel, column().add(adsbCallsign, fixed(3)).add(adsbCard, flex())), flex(3))
+                                                                    .add(framed(adsbCountsPanel, Layout(adsbCounts)), flex(2))
+                                                                    .add(framed(adsbComingPanel, Layout(adsbComing)), flex(3)),
+                                                                flex(2).atLeast(8).atMost(17))
+                                                           .add(adsbTable, flex(2))
+                                                           .add(adsbLog, fixed(4))));
     // The picture, or (none yet) why not, in the middle of its place.
     auto tvPictureArea = [this]() {
         return stack()
@@ -2571,11 +2680,20 @@ void Ui::Impl::buildLayout() {
                                                        .add(column().add(tvNow, fixed(6)).add(tvSignal, flex(3)).add(tvIq, flex(2)),
                                                             percent(30).atLeast(36).atMost(48)))
                                         .otherwise(column().add(tvPictureArea(), flex()).add(tvNow, fixed(4))));
+    // JS8 (p): band activity and the messages, call activity beside them
+    // (all three stacked in narrow windows).
+    Layout js8Area = framed(js8Panel, responsive()
+                                          .when(120, row()
+                                                         .add(column().add(js8Activity, flex(3)).add(js8Messages, flex(2)), flex())
+                                                         .add(spacer(), fixed(1))
+                                                         .add(js8Calls, percent(32).atLeast(42).atMost(52)))
+                                          .otherwise(column().add(js8Activity, flex(3)).add(js8Calls, flex(2)).add(js8Messages, flex(2))));
     Layout mainArea = stack()
                           .add(radioArea)
                           .add(column().add(strip(), fixed(kStripRows)).add(adsbArea, flex()))
                           .add(column().add(strip(), fixed(kStripRows)).add(tvArea, flex()))
-                          .page([this]() { return adsbScreen() ? 1 : tvScreen() ? 2 : 0; });
+                          .add(column().add(strip(), fixed(kStripRows)).add(js8Area, flex()))
+                          .page([this]() { return adsbScreen() ? 1 : tvScreen() ? 2 : js8Screen() ? 3 : 0; });
     // The side bar: the lists, and the Settings panel (a Graphicx Form with
     // sections; the old Controls sliders are in it).
     // Settings: [-] [+] on its top border, at the right (collapse / expand every section).
@@ -2723,6 +2841,11 @@ void Ui::Impl::registerActions() {
         .group("Decoders")
         .enabled([this]() { return pictureOn(); })
         .help("Weather fax / SSTV: half blocks (best colour), quadrants, braille, ASCII, dots");
+    a.add("mode.data", "DATA (digital modes)", [this]() { setData(!radio.settings().dataMode); })
+        .key('0')
+        .group("Modes")
+        .checked([this]() { return radio.settings().dataMode; })
+        .help("DATA, as a transceiver's USB-D: the clean-up filters and audio high-pass bypassed, SSB at least 3 kHz, an ICOM put in its data mode; every digital decoder turns it on when it starts");
     a.add("mode.next", "Next mode", [this]() { setMode(kModes[(modeIndex(radio.settings().mode) + 1) % kModeCount]); })
         .key('m')
         .group("Tuning");
@@ -2781,13 +2904,16 @@ void Ui::Impl::registerActions() {
     static const char* nr[] = {"off", "low", "medium", "high"};
     static const char* vc[] = {"off", "light", "medium", "strong", "full"};
     a.add("filter.blanker", "Noise blanker (clicks, ignition)", [this]() { setFilter(0); })
+        .enabled([this]() { return !radio.settings().dataMode; })
         .group("Filters")
         .checked([this]() { return radio.settings().noiseBlanker; });
     a.add("filter.nr", "Noise reduction", [this]() { setFilter(1); })
+        .enabled([this]() { return !radio.settings().dataMode; })
         .group("Filters")
         .label([this]() { return std::string("Noise reduction: ") + nr[std::max(0, std::min(3, radio.settings().noiseReduction))]; })
         .checked([this]() { return radio.settings().noiseReduction > 0; });
     a.add("filter.hum", "Hum filter", [this]() { setFilter(2); })
+        .enabled([this]() { return !radio.settings().dataMode; })
         .group("Filters")
         .label([this]() {
             const int hz = radio.settings().humFilterHz;
@@ -2795,13 +2921,16 @@ void Ui::Impl::registerActions() {
         })
         .checked([this]() { return radio.settings().humFilterHz > 0; });
     a.add("filter.notch", "Auto notch (whistles)", [this]() { setFilter(3); })
+        .enabled([this]() { return !radio.settings().dataMode; })
         .group("Filters")
         .checked([this]() { return radio.settings().autoNotch; });
     a.add("filter.voice", "AI voice cleaner", [this]() { setFilter(4); })
+        .enabled([this]() { return !radio.settings().dataMode; })
         .group("Filters")
         .label([this]() { return std::string("AI voice cleaner: ") + vc[std::max(0, std::min(4, radio.settings().voiceCleaner))]; })
         .checked([this]() { return radio.settings().voiceCleaner > 0; });
-    a.add("filter.limiter", "Limiter", [this]() { setFilter(5); }).group("Filters").checked([this]() { return radio.settings().limiter; });
+    a.add("filter.limiter", "Limiter", [this]() { setFilter(5); })
+        .enabled([this]() { return !radio.settings().dataMode; }).group("Filters").checked([this]() { return radio.settings().limiter; });
     a.add("filter.off", "All off", [this]() { setFilter(6); }).group("Filters");
     a.add("filter.menu", "Filters", [this]() { toolbar.activate(5); }).key('F').group("Filters").help("the clean-up filters menu");
     // ---- decoders
@@ -2826,6 +2955,8 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Isdbt: name = "ISDB-T TV (one-seg: Brazil, Japan, Latin America)"; break;
             case dec::Kind::Dvbt2: name = "DVB-T2 TV (Europe: Netherlands, Germany, UK ...)"; break;
             case dec::Kind::Mtx: name = "MTX (multi-tone data modem)"; break;
+            case dec::Kind::Js8: name = "JS8 (JS8Call messages)"; break;
+            case dec::Kind::FreeDv: name = "FreeDV (digital voice: 1600, 700D, 700E)"; break;
             default: break;
         }
         dec::Kind k = kinds[i];
@@ -2845,6 +2976,17 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return adsbFull; })
         .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Adsb; })
         .help("ADS-B: the flight map, aircraft table and events, the spectrum and waterfall a strip above (p again: the radio's view)");
+    a.add("js8.view", "JS8 messages", [this]() {
+         js8Full = !js8Full;
+         store.set("js8_screen", js8Full ? "1" : "0");
+         js8At = -1e9;
+         app.relayout();
+     })
+        .key('p')
+        .group("Decoders")
+        .checked([this]() { return js8Full; })
+        .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Js8; })
+        .help("JS8: band activity, call activity and the messages, the spectrum and waterfall a strip above (p again: the radio's view)");
     a.add("tv.view", "TV picture", [this]() {
          tvFull = !tvFull;
          store.set("tv_screen", tvFull ? "1" : "0");
@@ -2892,6 +3034,7 @@ void Ui::Impl::registerActions() {
         .help("FT8 / FT4: the stations heard, most heard first, filtered by distance, mode, band and time, the spectrum and waterfall a strip above (p again: the spectrum)");
     decoderIds.push_back("-");
     decoderIds.push_back("adsb.view");
+    decoderIds.push_back("js8.view");
     decoderIds.push_back("tv.view");
     decoderIds.push_back("tv.pixels");
     decoderIds.push_back("tv.record");
@@ -3062,7 +3205,7 @@ void Ui::Impl::registerActions() {
         .menu("Decoder", decoderIds)
         .action("auto")
         .menu("Tune", {"tune.up", "tune.down", "tune.up10", "tune.down10", "tune.mhzUp", "tune.mhzDown", "-", "tune.stepUp", "tune.stepDown",
-                       "-", "tune.type", "mode.next", "station.next", "station.prev"})
+                       "-", "tune.type", "mode.next", "mode.data", "station.next", "station.prev"})
         .menu("Radio", {"radio.mute", "radio.volUp", "radio.volDown", "-", "radio.sqlUp", "radio.sqlDown", "radio.wider", "radio.narrower", "-",
                         "radio.gainUp", "radio.gainDown", "radio.autoGain"})
         .menu("Filters", {"filter.blanker", "filter.nr", "filter.hum", "filter.notch", "filter.voice", "filter.limiter", "-", "filter.off"})
@@ -4802,6 +4945,149 @@ void Ui::Impl::updateAdsb(const Theme& t) {
     }
     adsbTable.rows = rows;
     adsbTable.selected = selectedRow;
+    updateAdsbDashboard(*v, now);
+}
+
+// One aircraft picked (the table, the map, coming up): marked everywhere,
+// its card shown; centre: the map moves to it.
+void Ui::Impl::selectAdsb(std::uint32_t icao, bool centre) {
+    adsbSelected = icao;
+    for (size_t i = 0; i < adsbMarkerIcao.size() && i < adsbMap.markers.size(); ++i)
+        if (adsbMarkerIcao[i] == icao) {
+            adsbMap.selected = static_cast<int>(i);
+            if (centre) adsbMap.setCenter(adsbMap.markers[i].lat, adsbMap.markers[i].lon);
+        }
+    const std::string text = dec::adsbIcaoText(icao);
+    for (size_t r = 0; r < adsbTable.rows.size(); ++r)
+        if (adsbTable.rows[r].size() > 1 && adsbTable.rows[r][1] == text) adsbTable.selected = static_cast<int>(r);
+    adsbShownTable.reset();  // (the card follows at the next update)
+}
+
+namespace {
+// 12345 -> "12,345".
+std::string thousands(double v) {
+    const long long n = static_cast<long long>(std::floor(std::fabs(v) + 0.5));
+    std::string d = std::to_string(n), o;
+    for (size_t i = 0; i < d.size(); ++i) {
+        if (i && (d.size() - i) % 3 == 0) o += ',';
+        o += d[i];
+    }
+    return (v < 0 && n ? "-" : "") + o;
+}
+// 0-360 degrees -> "N", "NE" ...
+const char* compass(double deg) {
+    static const char* const k[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    const int i = static_cast<int>(std::floor(std::fmod(deg + 360 + 22.5, 360) / 45)) % 8;
+    return k[i];
+}
+}  // namespace
+
+void Ui::Impl::updateAdsbDashboard(const std::vector<dec::AdsbAircraft>& v, double now) {
+    // ---- the airspace in numbers
+    int placed = 0, air = 0, ground = 0, climb = 0, descend = 0, level = 0, military = 0, emergency = 0, heli = 0;
+    const dec::AdsbAircraft* nearest = 0;
+    const dec::AdsbAircraft* picked = 0;
+    for (size_t i = 0; i < v.size(); ++i) {
+        const dec::AdsbAircraft& a = v[i];
+        if (dec::adsbHas(a.lat)) ++placed;
+        const dec::AdsbPhase ph = dec::adsbPhase(a);
+        if (ph == dec::AdsbPhase::Ground) ++ground;
+        else if (ph != dec::AdsbPhase::Unknown) ++air;
+        climb += ph == dec::AdsbPhase::Climbing;
+        descend += ph == dec::AdsbPhase::Descending;
+        level += ph == dec::AdsbPhase::Level;
+        military += dec::adsbMilitary(a.icao, a.callsign);
+        emergency += dec::adsbEmergency(a);
+        heli += dec::adsbHelicopter(a);
+        if (a.icao == adsbSelected) picked = &a;
+        if (dec::adsbHas(a.distanceKm) && (!nearest || a.distanceKm < nearest->distanceKm)) nearest = &a;
+    }
+    adsbCounts.clear();
+    adsbCounts.add("Aircraft", std::to_string(v.size()))
+        .add("  on the map", std::to_string(placed))
+        .add("  airborne", std::to_string(air))
+        .add("  on the ground", std::to_string(ground))
+        .add("Climbing", std::to_string(climb))
+        .add("Descending", std::to_string(descend))
+        .add("Level", std::to_string(level))
+        .add("Military", std::to_string(military), military ? Tone::Warn : Tone::Normal)
+        .add("Emergency", std::to_string(emergency), emergency ? Tone::Bad : Tone::Normal)
+        .add("Helicopters", std::to_string(heli))
+        .add("Messages / s", fmt("%.0f", radio.adsbMessageRate()));
+
+    // ---- one aircraft: the one picked, else the nearest, else the latest
+    const dec::AdsbAircraft* a = picked ? picked : nearest ? nearest : v.empty() ? 0 : &v[0];
+    adsbCardPanel.title = picked ? "selected" : nearest ? "nearest to you" : "latest heard";
+    adsbCard.clear();
+    if (!a) {
+        adsbCallsign.setText("----");
+        adsbCard.add("", "no aircraft yet");
+    } else {
+        adsbCallsign.setText(printable(a->name(), false, 8));
+        const std::string desig = dec::adsbDesignator(a->callsign);
+        const std::string airline = dec::adsbAirline(a->callsign);
+        const bool mil = dec::adsbMilitary(a->icao, a->callsign);
+        adsbCard.add("Operator", !airline.empty() ? airline + " (" + desig + ")" : mil ? std::string("military") : desig.empty() ? std::string("-") : desig,
+                     mil ? Tone::Warn : Tone::Normal);
+        const std::string country = dec::icaoCountry(a->icao);
+        adsbCard.add("Registered", (country.empty() ? std::string("-") : country) + " \xC2\xB7 " + dec::adsbIcaoText(a->icao));
+        const std::string cat = dec::adsbCategoryName(a->category);
+        adsbCard.add("Category", cat.empty() ? std::string("-") : cat);
+        if (a->squawk >= 0) {
+            const std::string m = dec::adsbSquawkMeaning(static_cast<int>(a->squawk));
+            adsbCard.add("Squawk", fmt("%04.0f", a->squawk) + (m.empty() ? std::string() : " " + m), dec::adsbEmergency(*a) ? Tone::Bad : Tone::Normal);
+        }
+        if (a->emergency > 0) adsbCard.add("EMERGENCY", dec::adsbEmergencyName(a->emergency), Tone::Bad);
+        if (a->onGround) adsbCard.add("Altitude", "on the ground");
+        else if (dec::adsbHas(a->altitudeFt))
+            adsbCard.add("Altitude", thousands(a->altitudeFt) + " ft \xC2\xB7 " + thousands(a->altitudeFt * 0.3048) + " m");
+        const double kt = dec::adsbHas(a->groundSpeedKt) ? a->groundSpeedKt : a->airspeedKt;
+        if (dec::adsbHas(kt)) adsbCard.add("Speed", fmt("%.0f kt", kt) + " \xC2\xB7 " + fmt("%.0f km/h", kt * 1.852));
+        if (dec::adsbHas(a->verticalRateFpm))
+            adsbCard.add("Vertical", fmt("%+.0f ft/min", a->verticalRateFpm) + " \xC2\xB7 " + fmt("%+.1f m/s", a->verticalRateFpm * 0.00508));
+        if (dec::adsbHas(a->direction())) adsbCard.add("Track", fmt("%.0f\xC2\xB0 ", a->direction()) + compass(a->direction()));
+        const std::string phase = dec::adsbPhaseName(dec::adsbPhase(*a));
+        if (!phase.empty()) adsbCard.add("Phase", phase);
+        if (dec::adsbHas(a->distanceKm) && dec::adsbHas(a->bearingDeg))
+            adsbCard.add("From you", fmt("%.1f km ", a->distanceKm) + compass(a->bearingDeg) + fmt(" (%.0f\xC2\xB0)", a->bearingDeg));
+        double minutes = 0, closest = 0;
+        if (dec::adsbClosestApproach(*a, minutes, closest))
+            adsbCard.add("Passes", fmt("%.1f km away", closest) + fmt(" in %.0f min", std::max(0.0, minutes)), closest < 5 ? Tone::Good : Tone::Normal);
+        adsbCard.add("Heard", fmt("%.0f dB \xC2\xB7 ", a->signalDb) + std::to_string(a->messages) + " msgs \xC2\xB7 " +
+                                  fmt("%.0f s ago", std::max(0.0, now - a->lastSeen)));
+    }
+
+    // ---- coming up: what passes within 25 km of the receiver, soonest first
+    struct Pass {
+        double minutes, closest;
+        const dec::AdsbAircraft* a;
+        bool operator<(const Pass& o) const { return minutes < o.minutes; }
+    };
+    std::vector<Pass> passes;
+    for (size_t i = 0; i < v.size(); ++i) {
+        Pass p;
+        p.a = &v[i];
+        if (dec::adsbClosestApproach(v[i], p.minutes, p.closest) && p.closest < 25 && p.minutes < 60) passes.push_back(p);
+    }
+    std::sort(passes.begin(), passes.end());
+    if (passes.size() > 30) passes.resize(30);
+    adsbComing.rows.clear();
+    adsbComingIcao.clear();
+    adsbComing.selected = -1;
+    for (size_t i = 0; i < passes.size(); ++i) {
+        const dec::AdsbAircraft& c = *passes[i].a;
+        std::vector<std::string> row;
+        row.push_back(printable(c.name(), false, 8));
+        row.push_back(dec::adsbHas(c.altitudeFt) ? thousands(c.altitudeFt) : std::string());
+        row.push_back(fmt("%.0f", c.distanceKm));
+        row.push_back(fmt("%.1f", passes[i].closest));
+        row.push_back(passes[i].minutes < 1 ? std::string("now") : fmt("%.0f", passes[i].minutes));
+        if (c.icao == adsbSelected) adsbComing.selected = static_cast<int>(adsbComing.rows.size());
+        adsbComing.rows.push_back(row);
+        adsbComingIcao.push_back(c.icao);
+    }
+    adsbComingPanel.title = passes.empty() ? std::string("coming up \xC2\xB7 nothing heading your way")
+                                           : "coming up \xC2\xB7 " + std::to_string(passes.size()) + " passing within 25 km";
 }
 
 // The dashboard's filters (saved) and table.
@@ -4908,6 +5194,96 @@ std::string utcTime(double t) {
 }  // namespace
 
 // The dashboard remade once a second (or at once after a filter changed).
+namespace {
+std::string js8Age(double s) {
+    if (!(s >= 0)) s = 0;
+    if (s < 60) return fmt("%.0fs", s);
+    if (s < 3600) return fmt("%.0fm", std::floor(s / 60));
+    return fmt("%.0fh", std::floor(s / 3600));
+}
+}  // namespace
+
+void Ui::Impl::updateJs8() {
+    const double pc = pcNow();
+    if (pc - js8At < 1) return;
+    js8At = pc;
+    std::shared_ptr<const dec::Js8View> v = radio.js8View();
+    const double now = v && v->now > 0 ? v->now : pc - clock.offsetAt(pc);
+    const char* const speeds[] = {"Normal", "Fast", "Turbo", "Slow"};
+    std::string modes;
+    const dec::Status& st = snap.decoder;
+    {
+        // the next decode: the soonest period end of the speeds listened to
+        double next = 1e9;
+        const double periods[] = {15, 10, 6, 30};
+        for (int i = 0; i < 4; ++i)
+            if (st.info.find(speeds[i]) != std::string::npos) {
+                const double left = periods[i] - std::fmod(now - 0.4, periods[i]);
+                next = std::min(next, left);
+                if (!modes.empty()) modes += "+";
+                modes += speeds[i];
+            }
+        js8Panel.title = std::string("JS8 \xC2\xB7 ") + fmt("%.3f MHz", radio.settings().frequency / 1e6) + " \xC2\xB7 " +
+                         (modes.empty() ? std::string("no speed chosen") : modes) +
+                         (next < 1e8 ? fmt(" \xC2\xB7 next decode in %.0f s", std::ceil(next)) : std::string()) +
+                         (v ? fmt(" \xC2\xB7 %.0f stations", static_cast<double>(v->stations.size())) : std::string());
+    }
+    // band activity: the newest at each offset, by offset
+    js8Activity.rows.clear();
+    if (v)
+        for (size_t i = 0; i < v->activity.size(); ++i) {
+            const dec::Js8Activity& a = v->activity[i];
+            std::vector<std::string> r;
+            r.push_back(fmt("%.0f", a.offset));
+            r.push_back(std::string(1, dec::js8::submodeInfo(a.submode).letter));
+            r.push_back(js8Age(now - a.lastHeard));
+            r.push_back(fmt("%+d", a.snr));
+            r.push_back(a.text);
+            js8Activity.rows.push_back(r);
+        }
+    // call activity: the newest first
+    js8Calls.rows.clear();
+    js8Calls.selected = -1;
+    if (v)
+        for (size_t i = 0; i < v->stations.size(); ++i) {
+            const dec::Js8Station& s = v->stations[i];
+            std::vector<std::string> r;
+            r.push_back(s.call);
+            r.push_back(js8Age(now - s.lastHeard));
+            r.push_back(fmt("%+d", s.snr));
+            r.push_back(s.grid);
+            r.push_back(s.distanceKm >= 0 ? thousands(s.distanceKm) : std::string());
+            r.push_back(fmt("%.0f", s.offset));
+            if (s.call == js8Call) js8Calls.selected = static_cast<int>(js8Calls.rows.size());
+            js8Calls.rows.push_back(r);
+        }
+    // the messages (only when there are new ones, or the station picked changed: the view keeps its scroll)
+    const unsigned total = v ? v->messagesTotal : 0;
+    if (total == js8ShownTotal && js8Call == js8ShownCall) return;
+    js8ShownTotal = total;
+    js8ShownCall = js8Call;
+    js8Messages.title = js8Call.empty() ? std::string("messages") : "messages \xC2\xB7 " + js8Call + " (Enter: all)";
+    std::string text;
+    if (v)
+        for (size_t i = 0; i < v->messages.size(); ++i) {
+            const dec::Js8Message& m = v->messages[i];
+            if (!js8Call.empty() && m.from != js8Call && m.to != js8Call) continue;
+            const std::time_t tt = static_cast<std::time_t>(m.time);
+            std::tm g;
+            gmtime_r(&tt, &g);
+            char head[48];
+            std::snprintf(head, sizeof head, "[dim]%02d:%02d:%02d %c %+d[/] ", g.tm_hour, g.tm_min, g.tm_sec, dec::js8::submodeInfo(m.submode).letter, m.snr);
+            text += head;
+            text += "[b]" + escapeRich(m.from.empty() ? std::string("?") : m.from) + "[/b]";
+            if (!m.to.empty()) text += " \xE2\x86\x92 " + std::string(m.toMe ? "[warn][b]" : "[accent]") + escapeRich(m.to) + (m.toMe ? "[/b][/warn]" : "[/accent]");
+            text += ": " + escapeRich(m.text);
+            if (!m.complete) text += " [dim]\xE2\x80\xA6[/]";
+            text += "\n";
+        }
+    js8Messages.setText(text);
+    js8Messages.follow();
+}
+
 void Ui::Impl::updateFtxDash() {
     const double pc = pcNow();
     if (pc - ftxDashAt < 1) return;
@@ -5302,6 +5678,13 @@ void Ui::Impl::update() {
     infoLabel.useColor = true;
     infoLabel.color = t.dim;
     modes.selected = modeIndex(s.mode);
+    dataButton.active = s.dataMode;
+    // DATA bypasses these: grayed out in Settings until it is off
+    {
+        static const char* const kBypassed[] = {"Noise reduction", "High pass"};
+        for (size_t i = 0; i < 2; ++i)
+            if (Widget* w = settings.widget(kBypassed[i])) w->enabled = !s.dataMode;
+    }
     ledStereo.on = s.mode == dsp::Mode::WFM && snap.stereoPilot;
     ledRds.on = s.mode == dsp::Mode::WFM && snap.rds.groups > 0;
     ledSquelch.on = s.squelchDb > -200 && !snap.squelchOpen;
@@ -5544,6 +5927,7 @@ void Ui::Impl::update() {
         if (tvScreen() || tvMiniOn()) updateTv(t);
         if (ft8MapOn()) updateFt8Map(t);
         if (ftxDashScreen()) updateFtxDash();
+        if (js8Screen()) updateJs8();
         if (decoderPage == PageVara) updateVara(t);
         {
             std::lock_guard<std::mutex> lock(varaFileMutex);

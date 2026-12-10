@@ -47,6 +47,8 @@
 #include "Rtty.h"
 #include "SpeedX.h"
 #include "Mtx.h"
+#include "Js8.h"
+#include "FreeDv.h"
 #include "Sstv.h"
 #include "Time.h"
 #include "Vdl2.h"
@@ -100,6 +102,10 @@ const std::size_t kWideBlock = 16384, kMidBlock = 8192, kNarrowBlock = 2048;
 
 }  // namespace
 
+bool hasOwnSound(Kind kind) {
+    return kind == Kind::Dab || kind == Kind::Drm || kind == Kind::Isdbt || kind == Kind::Dvbt2 || kind == Kind::FreeDv;
+}
+
 InputSpec inputFor(Kind kind, double hz) {
     InputSpec s;  // audio, USB 3 kHz, no shift, 48000 S/s, blocks of 1024
     switch (kind) {
@@ -119,6 +125,8 @@ InputSpec inputFor(Kind kind, double hz) {
         case Kind::Acars: return audioInput(dsp::Mode::AM, 0, 0);
         case Kind::Ft8:
         case Kind::Ft4:
+        case Kind::Js8:
+        case Kind::FreeDv:
         case Kind::Wspr:
         case Kind::Vara: return audioInput(dsp::Mode::USB, 3000, 0);
         case Kind::SpeedX:  // (an SDR profile asks for IQ: SpeedxDecoder::input)
@@ -203,8 +211,8 @@ double Decoder::clockErrorPpm() const { return std::numeric_limits<double>::quie
 
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
-                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2", "MTX"};
-const int kCount = 27;
+                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2", "MTX", "JS8", "FREEDV"};
+const int kCount = 29;
 }  // namespace
 
 const char* kindName(Kind kind) {
@@ -214,7 +222,7 @@ const char* kindName(Kind kind) {
 
 const char* kindTitle(Kind kind) {
     static const char* const kTitles[] = {"CW",  "RTTY", "PSK", "NAVTEX", "DSC",  "Hell", "Fax",    "SSTV",   "Time",       "AX.25",  "ACARS",  "VDL2",  "AIS",
-                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2", "MTX"};
+                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2", "MTX", "JS8", "FreeDV"};
     const int i = static_cast<int>(kind);
     return i >= 0 && i < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[i] : "?";
 }
@@ -232,6 +240,8 @@ bool parseKind(const std::string& name, Kind& kind) {
     if (up == "ADS-B" || up == "MODES" || up == "MODE-S" || up == "MODE S" || up == "1090") up = "ADSB";
     if (up == "SPEED-X" || up == "SPEED X") up = "SPEEDX";
     if (up == "MULTITONE" || up == "MULTI-TONE" || up == "UNLIMITED-HS" || up == "UNLIMITEDHS") up = "MTX";
+    if (up == "JS8CALL") up = "JS8";
+    if (up == "FDV" || up == "FREE-DV" || up == "FREEDV1600" || up == "FREEDV700D" || up == "FREEDV700E") up = "FREEDV";
     if (up == "ISDB-T" || up == "ISDB-TB" || up == "ISDBTB" || up == "ONESEG" || up == "ONE-SEG" || up == "1SEG" || up == "TV") up = "ISDBT";
     if (up == "DVB-T2" || up == "T2") up = "DVBT2";
     if (up == "MESH" || up == "MESHTASTIC" || up == "LONGFAST") up = "MESHTASTIC";
@@ -406,6 +416,8 @@ std::unique_ptr<Decoder> makeDecoder(Kind kind) {
         case Kind::Adsb: return std::unique_ptr<Decoder>(new AdsbDecoder());
         case Kind::SpeedX: return std::unique_ptr<Decoder>(new SpeedxDecoder());
         case Kind::Mtx: return std::unique_ptr<Decoder>(new MtxDecoder());
+        case Kind::Js8: return std::unique_ptr<Decoder>(new Js8Decoder());
+        case Kind::FreeDv: return std::unique_ptr<Decoder>(new FreeDvDecoder());
         case Kind::Lora: return std::unique_ptr<Decoder>(new LoraDecoder(Kind::Lora));
         case Kind::Meshtastic: {
             LoraDecoder* m = new LoraDecoder(Kind::Meshtastic);
