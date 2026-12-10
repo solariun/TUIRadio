@@ -3257,7 +3257,6 @@ void Ui::Impl::registerActions() {
 
 namespace {
 
-// Sample rates the Settings panel offers, by receiver.
 // "HH:MM" of a broadcast time (ISDB-T sends local time: shown as it is).
 std::string hhmmLocal(long long t) {
     const std::time_t tt = static_cast<std::time_t>(t);
@@ -3268,27 +3267,6 @@ std::string hhmmLocal(long long t) {
     return b;
 }
 
-std::vector<double> ratesFor(const std::string& id, double current) {
-    std::vector<double> r;
-    if (id.compare(0, 4, "rtl:") == 0) {
-        const double k[] = {250000, 1024000, 1536000, 1792000, 1920000, 2031746, 2048000, 2160000, 2400000, 2560000, 2880000, 3200000};
-        r.assign(k, k + sizeof k / sizeof k[0]);
-    } else if (id.compare(0, 7, "hackrf:") == 0) {
-        const double k[] = {2000000, 2031746, 2048000, 4000000, 8000000, 10000000, 12500000, 16000000, 20000000};
-        r.assign(k, k + sizeof k / sizeof k[0]);
-    } else if (id.compare(0, 4, "msi:") == 0) {
-        // (14-bit samples up to 6 MS/s, 8-bit above)
-        const double k[] = {1536000, 2000000, 2048000, 2400000, 3000000, 4000000, 5000000, 6000000, 8000000, 10000000};
-        r.assign(k, k + sizeof k / sizeof k[0]);
-    }
-    bool listed = false;
-    for (size_t i = 0; i < r.size() && !listed; ++i) listed = std::fabs(r[i] - current) < 1;
-    if (!listed && current > 0) {
-        r.push_back(current);
-        std::sort(r.begin(), r.end());
-    }
-    return r;
-}
 
 // SDR++'s band plan colours (its default bandColors), by family.
 Rgb bandColour(const std::string& kind) {
@@ -3358,7 +3336,7 @@ void Ui::Impl::buildSettings() {
     std::vector<std::string> devices;
     for (size_t i = 0; i < settingsDevices.size(); ++i) devices.push_back(settingsDevices[i].label);
     const double rate = snap.sampleRate > 0 ? snap.sampleRate : options.sampleRate;
-    rateChoices = ratesFor(radio.sourceId(), rate);
+    rateChoices = sampleRateChoices(radio.sourceId(), rate, radio.sampleRateRanges());
     std::vector<std::string> rates;
     for (size_t i = 0; i < rateChoices.size(); ++i) rates.push_back(fmt("%.3f MS/s", rateChoices[i] / 1e6));
     if (rates.empty()) rates.push_back("(fixed by the source)");

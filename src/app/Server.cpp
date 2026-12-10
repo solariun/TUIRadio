@@ -207,7 +207,19 @@ struct IqServer::Client {
     std::thread reader, writer;
 };
 
-IqServer::IqServer() : fd_(-1), port_(0), maxClients_(4), running_(false), sent_(0), dropped_(0), count_(0) {}
+std::string dropStatus(std::uint64_t dropped, std::uint64_t offered, std::uint64_t total) {
+    char b[128];
+    if (offered == 0) {
+        std::snprintf(b, sizeof b, "dropped %llu of 0 (-), %llu total", static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(total));
+    } else {
+        std::snprintf(b, sizeof b, "dropped %llu of %llu (%.1f %%), %llu total", static_cast<unsigned long long>(dropped),
+                      static_cast<unsigned long long>(offered), 100.0 * static_cast<double>(dropped) / static_cast<double>(offered),
+                      static_cast<unsigned long long>(total));
+    }
+    return b;
+}
+
+IqServer::IqServer() : fd_(-1), port_(0), maxClients_(4), running_(false), sent_(0), offered_(0), dropped_(0), count_(0) {}
 IqServer::~IqServer() { stop(); }
 
 bool IqServer::start(int port, int maxClients, const ServerControl& control, std::string& error, const std::string& bindAddress) {
@@ -299,6 +311,7 @@ void IqServer::feed(const std::uint8_t* data, std::size_t n) {
         Client& c = *clients_[i];
         if (!c.alive) continue;
         std::lock_guard<std::mutex> cl(c.mutex);
+        ++offered_;
         if (c.queue.size() >= kQueueBlocks) {  // reading too slowly: the oldest go
             c.spare.push_back(std::vector<std::uint8_t>());
             c.spare.back().swap(c.queue.front());

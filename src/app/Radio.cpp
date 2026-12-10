@@ -768,6 +768,7 @@ double Radio::scopeSpan() const { return source_->scopeSpan(); }
 bool Radio::setScopeSpan(double hz) { return source_->setScopeSpan(hz); }
 
 double Radio::maxFrequency() const { return source_->maxFrequency(); }
+std::vector<Source::RateRange> Radio::sampleRateRanges() const { return source_->sampleRateRanges(); }
 bool Radio::tunable() const { return source_->tunable(); }
 bool Radio::transceiver() const { return source_->audioSource(); }
 

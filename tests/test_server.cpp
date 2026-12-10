@@ -18,6 +18,7 @@
 //      name, device; forgotten when it stops;
 //    - a Radio on the demo band shared (SharedRadio): a client receives it.
 // ============================================================================
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -26,6 +27,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "app/Radio.h"
 #include "app/Server.h"
@@ -123,6 +129,13 @@ int main() {
                       devs.back().id == id && devs.back().label.find("Network: 127.0.0.1:") == 0,
                   "client: the Device list shows the network receiver (not the demo band)", id + " / " + (devs.empty() ? "" : devs.back().label));
         }
+        // The sample rate chosen on the client reaches the server's receiver.
+        client->setSampleRate(10e6);
+        sleepMs(200);
+        check(std::fabs(rate - 10e6) < 1 && client->sampleRate() == 10e6, "a rate chosen on the client (10 MS/s) reaches the receiver", std::to_string(rate.load()));
+        client->setSampleRate(2.4e6);
+        sleepMs(200);
+        check(std::fabs(rate - 2.4e6) < 1, "and back to 2.4 MS/s", std::to_string(rate.load()));
         client->setGain(20.7);
         sleepMs(200);
         check(std::fabs(gain - 20.7) < 0.05, "gain in tenths of a dB reaches the receiver");
@@ -157,6 +170,68 @@ int main() {
         check(server.clients() == 0, "a client that leaves is gone");
         server.stop();
         check(!server.running(), "server stopped");
+    }
+
+    // ---- Settings > Sample rate on a network receiver: the server's receiver's list
+    {
+        const std::string id = "tcp:192.168.1.10:1234";
+        std::unique_ptr<Source> hack = makeTcpSource("192.168.1.10:1234", 6e9);
+        std::unique_ptr<Source> msi = makeTcpSource("192.168.1.10:1234", 2e9);
+        std::unique_ptr<Source> rtl = makeTcpSource("192.168.1.10:1234");
+        const std::vector<double> h = sampleRateChoices(id, 2.048e6, hack->sampleRateRanges());
+        const std::vector<double> m = sampleRateChoices(id, 2.048e6, msi->sampleRateRanges());
+        const std::vector<double> r = sampleRateChoices(id, 2.048e6, rtl->sampleRateRanges());
+        check(h.size() == 9 && h.front() == 2e6 && h.back() == 20e6, "network HackRF server: 2 ... 20 MS/s offered", std::to_string(h.size()) + " rates");
+        check(m.size() == 10 && m.front() == 1.536e6 && m.back() == 10e6, "network MSi server: 1.536 ... 10 MS/s offered", std::to_string(m.size()) + " rates");
+        check(r.size() == 12 && r.front() == 250000 && r.back() == 3.2e6, "plain rtl_tcp server: the RTL list", std::to_string(r.size()) + " rates");
+        const std::vector<double> odd = sampleRateChoices(id, 9142857, hack->sampleRateRanges());
+        check(odd.size() == 10 && std::find(odd.begin(), odd.end(), 9142857.0) != odd.end(), "a rate the list lacks (DVB-T2's) is added");
+        check(sampleRateChoices("hackrf:0", 2e6, rtl->sampleRateRanges()).size() == 9, "a local receiver keeps its own list");
+    }
+
+    // ---- the status line's drop text, and the counters behind it
+    {
+        check(dropStatus(0, 0, 0) == "dropped 0 of 0 (-), 0 total", "drop text: a round with nothing to send has no percentage", dropStatus(0, 0, 0));
+        check(dropStatus(0, 410, 3588) == "dropped 0 of 410 (0.0 %), 3588 total", "drop text: nothing dropped", dropStatus(0, 410, 3588));
+        check(dropStatus(892, 1250, 2216) == "dropped 892 of 1250 (71.4 %), 2216 total", "drop text: 892 of 1250 is 71.4 %", dropStatus(892, 1250, 2216));
+        check(dropStatus(1250, 1250, 5000000000ULL) == "dropped 1250 of 1250 (100.0 %), 5000000000 total", "drop text: all dropped, a total past 32 bits",
+              dropStatus(1250, 1250, 5000000000ULL));
+
+        // A client that connects and never reads: the kernel's buffers fill,
+        // then the queue, then every block fed is dropped.
+        ServerControl c;
+        c.info = []() { return ServerInfo(); };
+        IqServer server;
+        std::string error;
+        const int port = 41393;
+        check(server.start(port, 1, c, error), "drops: server listening", error);
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        int small = 4096;
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+        sockaddr_in a;
+        std::memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_port = htons(static_cast<std::uint16_t>(port));
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const bool connected = connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+        for (int k = 0; k < 50 && server.clients() == 0; ++k) sleepMs(10);
+        check(connected && server.clients() == 1, "drops: a client that never reads");
+        const std::uint64_t offered0 = server.blocksOffered(), dropped0 = server.blocksDropped();
+        const int kBlocks = 600;
+        std::vector<std::uint8_t> block(32768, 0x80);
+        for (int b = 0; b < kBlocks; ++b) {
+            server.feed(&block[0], block.size());
+            if (b % 50 == 0) sleepMs(5);  // (the writer fills the kernel's buffers)
+        }
+        const std::uint64_t offered = server.blocksOffered() - offered0, dropped = server.blocksDropped() - dropped0;
+        check(offered == static_cast<std::uint64_t>(kBlocks) && dropped >= 300 && dropped <= offered,
+              "drops: 600 blocks offered to the one client, most of them dropped", std::to_string(offered) + " offered, " + std::to_string(dropped) + " dropped");
+        char pct[32];
+        std::snprintf(pct, sizeof pct, "(%.1f %%)", 100.0 * static_cast<double>(dropped) / static_cast<double>(offered));
+        const std::string text = dropStatus(dropped, offered, server.blocksDropped());
+        check(text.find(pct) != std::string::npos && text.find("of 600 ") != std::string::npos, "drops: the round's text from the counters", text);
+        ::close(fd);
+        server.stop();
     }
 
     // ---- discovery on a test port

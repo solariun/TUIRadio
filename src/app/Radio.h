@@ -370,6 +370,7 @@ public:
     // The flattening itself (dB per bin, DC in the middle), for tests.
     static void flattenCentre(std::vector<float>& db, double binHz, double maxHz = 12000);
     double maxFrequency() const;   // the receiver's top (Hz)
+    std::vector<Source::RateRange> sampleRateRanges() const;  // the rates the receiver can run
     std::string audioName() const;
     std::vector<double> gains() const;
     bool tunable() const;

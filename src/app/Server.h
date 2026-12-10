@@ -94,6 +94,10 @@ struct ServerControl {
     std::function<ServerInfo()> info;           // device, frequency, rate, range
 };
 
+// The status line's drop text for one round: "dropped 892 of 1250 (71.4 %),
+// 2216 total"; a round with nothing offered: "dropped 0 of 0 (-), 2216 total".
+std::string dropStatus(std::uint64_t dropped, std::uint64_t offered, std::uint64_t total);
+
 class IqServer {
 public:
     IqServer();
@@ -109,7 +113,10 @@ public:
     int clients() const;
     std::vector<std::string> clientAddresses() const;
     std::uint64_t bytesSent() const { return sent_; }
-    unsigned blocksDropped() const { return dropped_; }
+    // Blocks fed, counted once per client they were for, and of those the
+    // ones dropped (a client reading too slowly), since start.
+    std::uint64_t blocksOffered() const { return offered_; }
+    std::uint64_t blocksDropped() const { return dropped_; }
     // The info for the beacon (control.info() with the port and clients filled in).
     ServerInfo beaconInfo() const;
 
@@ -124,7 +131,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::shared_ptr<Client> > clients_;
     std::atomic<std::uint64_t> sent_;
-    std::atomic<unsigned> dropped_;
+    std::atomic<std::uint64_t> offered_, dropped_;
     std::atomic<int> count_;
     std::string id_;
     IqServer(const IqServer&);

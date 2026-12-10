@@ -1400,6 +1400,31 @@ private:
 std::unique_ptr<Source> makeRtlSource(int index) { return std::unique_ptr<Source>(new RtlSource(index)); }
 std::unique_ptr<Source> makeHackRfSource(int index) { return std::unique_ptr<Source>(new HackRfSource(index)); }
 std::unique_ptr<Source> makeMsiSource(int index) { return std::unique_ptr<Source>(new MsiSource(index)); }
+std::vector<double> sampleRateChoices(const std::string& id, double current, const std::vector<Source::RateRange>& ranges) {
+    static const double kRtl[] = {250000, 1024000, 1536000, 1792000, 1920000, 2031746, 2048000, 2160000, 2400000, 2560000, 2880000, 3200000};
+    static const double kHackRf[] = {2000000, 2031746, 2048000, 4000000, 8000000, 10000000, 12500000, 16000000, 20000000};
+    // (14-bit samples up to 6 MS/s, 8-bit above)
+    static const double kMsi[] = {1536000, 2000000, 2048000, 2400000, 3000000, 4000000, 5000000, 6000000, 8000000, 10000000};
+    std::string kind = id.substr(0, id.find(':') + 1);
+    if (kind == "tcp:") {  // the server's receiver, by the range its beacon told (TcpSource::sampleRateRanges)
+        const bool one = ranges.size() == 1;
+        if (one && ranges[0].low == hackrf::HackRf::kMinSampleRate && ranges[0].high == hackrf::HackRf::kMaxSampleRate) kind = "hackrf:";
+        else if (one && ranges[0].low == msisdr::MsiSdr::kMinSampleRate && ranges[0].high == msisdr::MsiSdr::kMaxSampleRate) kind = "msi:";
+        else kind = "rtl:";
+    }
+    std::vector<double> r;
+    if (kind == "rtl:") r.assign(kRtl, kRtl + sizeof kRtl / sizeof kRtl[0]);
+    else if (kind == "hackrf:") r.assign(kHackRf, kHackRf + sizeof kHackRf / sizeof kHackRf[0]);
+    else if (kind == "msi:") r.assign(kMsi, kMsi + sizeof kMsi / sizeof kMsi[0]);
+    bool listed = false;
+    for (size_t i = 0; i < r.size() && !listed; ++i) listed = std::fabs(r[i] - current) < 1;
+    if (!listed && current > 0) {
+        r.push_back(current);
+        std::sort(r.begin(), r.end());
+    }
+    return r;
+}
+
 std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz, double rate, double center) {
     return std::unique_ptr<Source>(new TcpSource(hostPort, maxHz, rate, center));
 }

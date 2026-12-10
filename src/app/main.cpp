@@ -264,6 +264,7 @@ int serve(app::Radio& radio, const app::Options& o) {
     std::fflush(stdout);
     std::vector<std::string> before;
     double lastLine = 0, lastBytes = 0;
+    std::uint64_t lastOffered = 0, lastDropped = 0;
     const double t0 = app::serverClock();
     while (!gStop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -279,12 +280,16 @@ int serve(app::Radio& radio, const app::Options& o) {
             app::Snapshot s;
             radio.snapshot(s);
             const double bytes = static_cast<double>(share.bytesSent());
-            std::printf("t=%.0fs  %s  %.6f MHz  %.3f MS/s  %d client%s  %.1f MB/s out  %u blocks dropped%s\n", now - t0,
+            const std::uint64_t offered = share.blocksOffered(), dropped = share.blocksDropped();
+            std::printf("t=%.0fs  %s  %.6f MHz  %.3f MS/s  %d client%s  %.1f MB/s out  %s%s\n", now - t0,
                         app::printable(radio.sourceName()).c_str(), s.centerHz / 1e6, s.sampleRate / 1e6, share.clients(),
                         share.clients() == 1 ? "" : "s", lastLine > 0 ? (bytes - lastBytes) / (now - lastLine) / 1e6 : 0.0,
-                        share.blocksDropped(), s.sourceDown ? ("  RECEIVER LOST: " + app::printable(s.sourceStatus)).c_str() : "");
+                        app::dropStatus(dropped - lastDropped, offered - lastOffered, dropped).c_str(),
+                        s.sourceDown ? ("  RECEIVER LOST: " + app::printable(s.sourceStatus)).c_str() : "");
             lastLine = now;
             lastBytes = bytes;
+            lastOffered = offered;
+            lastDropped = dropped;
         }
         std::fflush(stdout);
     }

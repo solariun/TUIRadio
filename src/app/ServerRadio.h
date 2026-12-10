@@ -39,7 +39,8 @@ public:
     int clients() const { return server_.clients(); }
     std::vector<std::string> clientAddresses() const { return server_.clientAddresses(); }
     std::uint64_t bytesSent() const { return server_.bytesSent(); }
-    unsigned blocksDropped() const { return server_.blocksDropped(); }
+    std::uint64_t blocksOffered() const { return server_.blocksOffered(); }
+    std::uint64_t blocksDropped() const { return server_.blocksDropped(); }
     std::string id() const { return server_.beaconInfo().id; }  // (its own beacon, to tell it apart)
 
 private:
