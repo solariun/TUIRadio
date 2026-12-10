@@ -37,7 +37,7 @@ again, offscreen, with no hardware).
 
 | | |
 |---|---|
-| **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, and the Elonics E4000 of the Nooelec NESDR SMArt XTR) the **HackRF One** (1 MHz–6 GHz) and **MSi2500 boards** (the MSI.SDR clones and the first SDRplay RSP1: 100 kHz–2 GHz, 14-bit samples up to 6 MS/s, 8-bit up to 10), each through our own driver; the **Device ▾** menu (first in the toolbar, or I) lists what is plugged in and switches while running; a receiver (RTL-SDR, HackRF, MSi2500, SDRconnect, rtl_tcp) that fails, is unplugged or is not there yet is **reopened every 5 seconds** (the program keeps running, the status bar says so, and the radio carries on where it was); `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
+| **Sources** | RTL-SDR sticks (R820T, R820T2, R828D, RTL-SDR Blog V4, the Elonics E4000 of the Nooelec NESDR SMArt XTR, and the Fitipower FC0013 of "Generic RTL2832U" sticks, 22 MHz–1.1 GHz, with gain down to −29.2 dB and an automatic gain that never clips) the **HackRF One** (1 MHz–6 GHz) and **MSi2500 boards** (the MSI.SDR clones and the first SDRplay RSP1: 100 kHz–2 GHz, 14-bit samples up to 6 MS/s, 8-bit up to 10), each through our own driver; the **Device ▾** menu (first in the toolbar, or I) lists what is plugged in and switches while running; a receiver (RTL-SDR, HackRF, MSi2500, SDRconnect, rtl_tcp) that fails, is unplugged or is not there yet is **reopened every 5 seconds** (the program keeps running, the status bar says so, and the radio carries on where it was); `rtl_tcp` servers; **SDRplay RSPs through SDRconnect** (`--sdrconnect host[:port]`); raw IQ recordings (`.cu8`, rtl_sdr's output); a demo band with simulated stations; an HF upconverter in front of the stick (`--upconverter 125M`) |
 | **Network server** | any receiver shared on the network (*Device > Share this receiver*, or `--server` with no interface, to leave running): rtl_tcp protocol, so TUIRadio **and** SDR++, GQRX, SDR#, OpenWebRX connect to it; announced every 2 s, and *Device > Network servers* lists what it hears (name, receiver, frequency, rate, clients) to pick and connect |
 | **Modes** | WFM with stereo and **RDS** (station name, programme type, radio text, clock), NFM, AM, SAM (synchronous AM), USB, LSB, CW |
 | **Display** | big frequency, mode buttons, status lights (stereo, RDS, squelch, overload, recording, mute), S-meter with peak hold and level history, spectrum (braille plot with the passband shaded), waterfall (half blocks, 9 colormaps), band list (it follows the dial: the band you are in is highlighted), controls, RDS line, status line |
@@ -375,7 +375,9 @@ board used last (saved by serial as `device`, with its sample rate) when it is
 plugged in; else the first RTL-SDR stick, else the first HackRF, else the first MSi2500
 board. A sample rate
 a stick cannot run (a HackRF's 20 MS/s on an RTL-SDR) is refused and the stick
-stays at its own. On a HackRF, `-g DB` is split over LNA, VGA and amplifier, and `-g auto`
+stays at its own. `-g DB` takes -50 to 120 dB (a gain may be negative: an FC0013 stick
+goes down to -29.2 dB; its `-g auto` is TUIRadio's own control, which never clips the
+ADC). On a HackRF, `-g DB` is split over LNA, VGA and amplifier, and `-g auto`
 turns on the driver's software gain control. An MSi2500 board's gain is three stages too
 (LNA 24 dB, mixer 19 dB, IF 0–59 dB); the board has no gain control of its own, so TUIRadio's
 *Auto gain* looks at the level four times a second and moves the total (6 dB down at once
@@ -574,7 +576,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | Library | What it is |
 |---|---|
 | [`libtuiradio-usb`](src/rtlsdr/README.md) | USB without libusb (Linux usbfs, macOS IOKit; bulk and isochronous), for the three drivers |
-| [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver: R820T/R820T2/R828D and E4000 tuners behind one tuner interface |
+| [`libtuiradio-rtlsdr`](src/rtlsdr/README.md) | the RTL-SDR driver: R820T/R820T2/R828D, E4000 and FC0013 tuners behind one tuner interface |
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-msisdr`](src/msisdr/README.md) | the MSi2500 / MSi001 driver: MSI.SDR, SDRplay RSP1 (no libmirisdr) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |

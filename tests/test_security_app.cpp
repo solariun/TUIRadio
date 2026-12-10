@@ -397,7 +397,7 @@ std::string parseArgs(const std::vector<std::string>& a, app::Options& o) {
 
 void testOptions() {
     const char* const bad[][2] = {{"--rate", "0"}, {"--rate", "inf"}, {"--rate", "999G"}, {"--volume", "abc"},
-                                  {"--volume", "1e999"}, {"--ppm", "nan"}, {"--gain", "-5"}, {"--direct", "7"},
+                                  {"--volume", "1e999"}, {"--ppm", "nan"}, {"--gain", "-51"}, {"--direct", "7"},
                                   {"--device", "-1"}, {"--headless", "0"}, {"--fft", "3"}, {"--squelch", "x"}};
     bool all = true;
     std::string which;

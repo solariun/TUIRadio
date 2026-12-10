@@ -306,7 +306,9 @@ void applyStore(const app::Store& st, app::Options& o) {
     o.radio.bandwidth = st.getNumber("bandwidth", o.radio.bandwidth);
     o.radio.volume = st.getNumber("volume", o.radio.volume);
     o.radio.squelchDb = st.getNumber("squelch", o.radio.squelchDb);
-    o.radio.gainDb = st.getNumber("gain", o.radio.gainDb);
+    // "auto", or a number; an old file's -1 meant automatic (before D52).
+    if (st.get("gain") == "auto" || st.getNumber("gain", 0) == -1) o.radio.gainDb = app::kAutoGain;
+    else o.radio.gainDb = st.getNumber("gain", o.radio.gainDb);
     o.radio.ppm = st.getNumber("ppm", o.radio.ppm);
     o.radio.stereo = st.get("stereo", o.radio.stereo ? "1" : "0") == "1";
     o.radio.deemphasisUs = st.getNumber("deemphasis", o.radio.deemphasisUs);

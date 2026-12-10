@@ -1,8 +1,9 @@
 # libtuiradio-rtlsdr — an RTL-SDR driver in C++11, without libusb
 
 Drives RTL2832U sticks with R820T, R820T2 and R828D tuners (RTL-SDR Blog V3/V4,
-Nooelec NESDR SMArt and the like) or the Elonics E4000 (Nooelec NESDR SMArt XTR,
-52 MHz to 2.2 GHz) straight through the operating system:
+Nooelec NESDR SMArt and the like), the Elonics E4000 (Nooelec NESDR SMArt XTR,
+52 MHz to 2.2 GHz) or the Fitipower FC0013 ("Generic RTL2832U" sticks, 22 MHz to
+1.1 GHz) straight through the operating system:
 
 - **Linux:** the kernel's usbfs (`/dev/bus/usb`), so it works in a fully static
   binary; detaches the `dvb_usb_rtl28xxu` TV driver and gives it back on close.
@@ -10,7 +11,8 @@ Nooelec NESDR SMArt and the like) or the Elonics E4000 (Nooelec NESDR SMArt XTR,
 
 Ported from [webrtlsdr](https://github.com/jtarrio/webrtlsdr) (Apache-2.0), the
 driver of OFFgrid-SDR's browser version, which follows librtlsdr; the E4000 from
-librtlsdr's `tuner_e4k.c` (GPL-2.0+).
+librtlsdr's `tuner_e4k.c` and the FC0013 from its `tuner_fc0013.c` (GPL-2.0+),
+value for value (nothing of librtlsdr is built or linked).
 
 ## Files
 
@@ -55,6 +57,12 @@ failure; it never throws.
 | R820T / R820T2 | RTL-SDR Blog V3, NESDR SMArt v4/v5, most clones | 24 MHz - 1.766 GHz | 3.57 MHz | 0 - 52.5 dB |
 | R828D | RTL-SDR Blog V4 (HF input and upconverter built in) | 0 - 1.766 GHz | 3.57 MHz | 0 - 52.5 dB |
 | E4000 | NESDR SMArt XTR, first-generation sticks | 52 MHz - 2.2 GHz (gap near 1.1-1.25 GHz) | zero IF | -1 - 42 dB |
+| FC0013 | "Generic RTL2832U" sticks (0bda:2832) | 22 MHz - 1.1 GHz | zero IF | -29.2 - 19.7 dB |
+
+The FC0013 adds to librtlsdr: five steps below its lowest (-29.2 ... -14.0 dB,
+made with the IF gain), and automatic gain by the driver's own control (it
+measures the samples and keeps -26 ... -12 dBFS) instead of the chip's AGC,
+which clips the RTL2832U's ADC on a strong antenna.
 
 `gains()` lists the steps of the tuner in the stick. With direct sampling chosen,
 anything below the tuner's range goes to the RTL2832U's own ADC instead.

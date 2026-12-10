@@ -23,6 +23,7 @@
 //  to 127.0.0.1, so a client on the same computer sees it too.
 // ============================================================================
 #include "Server.h"
+#include "Source.h"
 
 #include <algorithm>
 #include <chrono>
@@ -436,8 +437,12 @@ void IqServer::acceptLoop() {
                 switch (cmd[0]) {
                     case 0x01: if (control_.setCenter && v > 0) control_.setCenter(static_cast<double>(v)); break;
                     case 0x02: if (control_.setSampleRate && v >= 225001 && v <= 20000000) control_.setSampleRate(static_cast<double>(v)); break;
-                    case 0x03: if (control_.setGain && v == 0) control_.setGain(-1); break;  // automatic gain
-                    case 0x04: if (control_.setGain && v <= 1000) control_.setGain(v / 10.0); break;  // tenths of a dB
+                    case 0x03: if (control_.setGain && v == 0) control_.setGain(kAutoGain); break;  // automatic gain
+                    case 0x04: {  // tenths of a dB, rtl_tcp's int (negative: an FC0013's lowest steps, D52)
+                        const std::int32_t t = static_cast<std::int32_t>(v);
+                        if (control_.setGain && t >= kMinGainDb * 10 && t <= 1000) control_.setGain(t / 10.0);
+                        break;
+                    }
                     case 0x05: {
                         const std::int32_t p = static_cast<std::int32_t>(v);
                         if (control_.setPpm && p >= -1000 && p <= 1000) control_.setPpm(p);

@@ -126,9 +126,9 @@ int main() {
         client->setGain(20.7);
         sleepMs(200);
         check(std::fabs(gain - 20.7) < 0.05, "gain in tenths of a dB reaches the receiver");
-        client->setGain(-1);
+        client->setGain(app::kAutoGain);
         sleepMs(200);
-        check(gain == -1, "automatic gain");
+        check(app::isAutoGain(gain), "automatic gain");
         // the IQ: a counting pattern, in order
         std::vector<std::uint8_t> block(16384);
         for (int b = 0; b < 40; ++b) {

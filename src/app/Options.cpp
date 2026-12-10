@@ -78,7 +78,7 @@ void sanitize(Options& o) {
     r.bandwidth = clampTo(r.bandwidth, 0, 10e6, 0);
     r.volume = clampTo(r.volume, 0, 2, d.volume);
     r.squelchDb = clampTo(r.squelchDb, -200, 0, d.squelchDb);
-    r.gainDb = clampTo(r.gainDb, -1, 120, d.gainDb);  // (a HackRF reaches 116 dB)
+    if (!isAutoGain(r.gainDb)) r.gainDb = clampTo(r.gainDb, kMinGainDb, 120, d.gainDb);  // (a HackRF reaches 116 dB; an FC0013 goes to -29.2)
     r.ppm = clampTo(r.ppm, -1000, 1000, 0);
     r.stageLna = clampTo(r.stageLna, 0, 40);
     r.stageVga = clampTo(r.stageVga, 0, 62);
@@ -158,8 +158,8 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if ((a == "-g" || a == "--gain") && hasValue) {
             o.gainGiven = true;
-            if (v == "auto") o.radio.gainDb = -1;
-            else if (!number(v, o.radio.gainDb) || o.radio.gainDb < 0 || o.radio.gainDb > 120) return "--gain: dB from 0 to 120, or auto: " + v;
+            if (v == "auto") o.radio.gainDb = kAutoGain;
+            else if (!number(v, o.radio.gainDb) || o.radio.gainDb < kMinGainDb || o.radio.gainDb > 120) return "--gain: dB from -50 to 120, or auto: " + v;
             ++i;
         } else if (a == "--ppm" && hasValue) {
             if (!number(v, o.radio.ppm) || std::fabs(o.radio.ppm) > 1000) return "--ppm: from -1000 to 1000: " + v;
@@ -308,8 +308,9 @@ std::string usage() {
            "  -f, --freq FREQ         dial frequency: 100.3, 7074k, 145.8M, 1090MHz (default 100 MHz)\n"
            "  -m, --mode MODE         wfm, nfm, am, sam, usb, lsb, cw, dsb, raw (default wfm)\n"
            "  -r, --rate RATE         sample rate, e.g. 2.048 or 2400000 (default 2.048 MS/s)\n"
-           "  -g, --gain DB|auto      tuner gain (default auto; a HackRF: LNA 16 + VGA 24 dB,\n"
-           "                          DB split over its stages, auto = its software control)\n"
+           "  -g, --gain DB|auto      tuner gain, -50 to 120 dB (default auto; an FC0013 stick\n"
+           "                          goes down to -29.2; a HackRF: LNA 16 + VGA 24 dB, DB split\n"
+           "                          over its stages, auto = its software control)\n"
            "  --ppm N                 frequency correction in ppm\n"
            "  --bias-tee              power an active antenna through the coax\n"
            "  --direct 0|1|2          direct sampling for HF below 28.8 MHz (2 = Q branch)\n"

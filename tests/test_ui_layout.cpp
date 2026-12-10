@@ -412,10 +412,10 @@ int main() {
             check(clickArrow(screen, "Freq", false) && std::abs(radio.settings().frequency - f1) < 1, "control bar: Freq \xE2\x97\x80 tunes back");
             for (int i = 0; i < 80 && radio.settings().gainDb >= 0; ++i) clickArrow(screen, "Gain", false);
             clickArrow(screen, "Gain", true);
-            check(radio.gains().empty() ? radio.settings().gainDb < 0 : radio.settings().gainDb >= 0,
+            check(radio.gains().empty() ? app::isAutoGain(radio.settings().gainDb) : !app::isAutoGain(radio.settings().gainDb),
                   "control bar: Gain \xE2\x96\xB6 from auto sets a manual gain (the demo band has no steps: stays auto)");
             for (int i = 0; i < 80 && radio.settings().gainDb >= 0; ++i) clickArrow(screen, "Gain", false);
-            check(radio.settings().gainDb < 0 && screen.contains("Gain: \xE2\x97\x80 auto"), "control bar: Gain \xE2\x97\x80 down to automatic");
+            check(app::isAutoGain(radio.settings().gainDb) && screen.contains("Gain: \xE2\x97\x80 auto"), "control bar: Gain \xE2\x97\x80 down to automatic");
             const double sq0 = radio.settings().squelchDb;
             clickArrow(screen, "Squelch", true);
             check(radio.settings().squelchDb > sq0, "control bar: Squelch \xE2\x96\xB6 opens the squelch level");
@@ -483,8 +483,8 @@ int main() {
             radio.setGain(30);
             check(radio.gainStages().total() == 30 && radio.settings().gainDb == rtlGain,
                   "HackRF: the control bar's gain splits over the stages and leaves the RTL-SDR's gain alone");
-            radio.setGain(-1);
-            check(radio.currentGainDb() < 0 && radio.settings().stageAutoGain, "HackRF: Gain down to auto = the software control");
+            radio.setGain(app::kAutoGain);
+            check(app::isAutoGain(radio.currentGainDb()) && radio.settings().stageAutoGain, "HackRF: Gain down to auto = the software control");
             radio.setStageAutoGain(false);
             check(radio.currentGainDb() == 30 && !radio.settings().stageAutoGain, "HackRF: auto off keeps the gain where it was");
             check(radio.switchSource(app::makeDemoSource(o.sampleRate, o.radio.frequency), e), "back to the demo band", e);

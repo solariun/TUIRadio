@@ -42,12 +42,16 @@
 // ============================================================================
 #include "RtlSdr.h"
 
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #include "E4000.h"
+#include "FC0013.h"
 #include "R82xx.h"
 #include "Rtl2832u.h"
 
@@ -131,6 +135,20 @@ struct RtlSdr::Impl {
     bool biasTee;
     bool rtlAgc;                   // the RTL2832U's digital AGC (off by default)
     bool streaming;
+    // RtlSdr's own gain control (D52), for a tuner that asks for it
+    // (Tuner::softwareAutoGain).  It decides on the USB thread (agcBlock)
+    // and writes the tuner on a thread of its own (agcLoop), so the stream
+    // never waits for a USB request.
+    std::vector<double> agcSteps;  // the tuner's gain steps (dB, ascending), copied at open
+    std::atomic<bool> agc;
+    std::atomic<bool> agcReset;
+    std::atomic<int> agcStep;      // the step last decided
+    double agcEnergy;              // USB thread only
+    std::uint64_t agcCount, agcClipped, agcBytes;
+    std::mutex agcWake;            // guards agcPending / agcQuit for agcCv
+    std::condition_variable agcCv;
+    bool agcPending, agcQuit;
+    std::thread agcThread;
 
     Impl()
         : requestedRate(0),
@@ -143,7 +161,103 @@ struct RtlSdr::Impl {
           directSampling(0),
           biasTee(false),
           rtlAgc(false),
-          streaming(false) {}
+          streaming(false),
+          agc(false),
+          agcReset(false),
+          agcStep(0),
+          agcEnergy(0),
+          agcCount(0),
+          agcClipped(0),
+          agcBytes(0),
+          agcPending(false),
+          agcQuit(false) {}
+
+    // The control: every 8th byte measured; every 0.2 s of samples, a
+    // decision.  Target: the RMS between -26 and -12 dBFS with almost
+    // nothing at the rails; clipping or a loud signal backs off 6 dB at
+    // once, a quiet one rises 4 dB (as the HackRF's, D35).
+    static const int kAgcEvery = 8;            // bytes between two measured ones
+    static constexpr double kAgcHigh = -12;    // dBFS
+    static constexpr double kAgcLow = -26;
+    static constexpr double kAgcClip = 0.002;  // share of measured bytes at the rails
+    static constexpr double kAgcDown = 6, kAgcUp = 4;  // dB
+    static constexpr double kAgcStart = -9.9;  // the step it starts on (the lowest LNA step: never clipping at once)
+
+    void agcBlock(const std::uint8_t* b, std::size_t n) {
+        if (!agc.load() || agcSteps.empty()) return;
+        if (agcReset.exchange(false)) {
+            agcEnergy = 0;
+            agcCount = agcClipped = agcBytes = 0;
+        }
+        for (std::size_t i = 0; i < n; i += kAgcEvery) {
+            const double v = (b[i] - 127.5) / 127.5;
+            agcEnergy += v * v;
+            if (b[i] <= 1 || b[i] >= 254) ++agcClipped;
+            ++agcCount;
+        }
+        agcBytes += n;
+        if (realRate == 0 || agcBytes < static_cast<std::uint64_t>(realRate) * 2 / 5 || agcCount == 0) return;
+        const double rms = 10 * std::log10(agcEnergy / agcCount + 1e-12);
+        const double clipped = static_cast<double>(agcClipped) / agcCount;
+        agcEnergy = 0;
+        agcCount = agcClipped = agcBytes = 0;
+        const int now = agcStep.load();
+        int next = now;
+        if (clipped > kAgcClip || rms > kAgcHigh) {
+            const double want = agcSteps[static_cast<std::size_t>(now)] - kAgcDown;
+            while (next > 0 && agcSteps[static_cast<std::size_t>(next)] > want) --next;
+        } else if (rms < kAgcLow) {
+            const double want = agcSteps[static_cast<std::size_t>(now)] + kAgcUp;
+            while (next + 1 < static_cast<int>(agcSteps.size()) && agcSteps[static_cast<std::size_t>(next)] < want) ++next;
+        }
+        if (next == now) return;
+        agcStep = next;
+        {
+            std::lock_guard<std::mutex> wake(agcWake);  // (two stores: never waits on USB)
+            agcPending = true;
+        }
+        agcCv.notify_one();
+    }
+    void agcLoop() {
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> wake(agcWake);
+                agcCv.wait(wake, [this]() { return agcPending || agcQuit; });
+                if (agcQuit) return;
+                agcPending = false;
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!agc.load() || !tuner || directSampling != 0) continue;
+            try {
+                rtl->openI2C();
+                tuner->setManualGain(agcSteps[static_cast<std::size_t>(agcStep.load())]);
+                rtl->closeI2C();
+            } catch (const std::exception&) {
+                // (unplugged: the stream ends and the Radio reopens the stick)
+            }
+        }
+    }
+    void startAgcThread() {
+        stopAgcThread();
+        agcQuit = false;
+        agcPending = false;
+        agcThread = std::thread(&Impl::agcLoop, this);
+    }
+    void stopAgcThread() {
+        if (!agcThread.joinable()) return;
+        {
+            std::lock_guard<std::mutex> wake(agcWake);
+            agcQuit = true;
+        }
+        agcCv.notify_one();
+        agcThread.join();
+    }
+    int nearestStep(double dB) const {
+        int best = 0;
+        for (std::size_t i = 1; i < agcSteps.size(); ++i)
+            if (std::fabs(agcSteps[i] - dB) < std::fabs(agcSteps[static_cast<std::size_t>(best)] - dB)) best = static_cast<int>(i);
+        return best;
+    }
 
     // setGain() in rtl2832u.ts.
     void applyGain() {
@@ -151,7 +265,17 @@ struct RtlSdr::Impl {
             rtl->enableRtlAgc(autoGain || rtlAgc);
         } else {
             rtl->openI2C();
-            if (autoGain) {
+            const bool own = autoGain && tuner->softwareAutoGain() && !agcSteps.empty();
+            agc = false;  // (the USB thread stops deciding while this changes)
+            if (own) {
+                // RtlSdr's control (D52): it starts low and moves the steps.
+                // agcSteps is set once in open(), before any stream: the USB
+                // thread reads it without the lock.
+                agcStep = nearestStep(kAgcStart);
+                agcReset = true;
+                tuner->setManualGain(agcSteps[static_cast<std::size_t>(agcStep.load())]);
+                agc = true;
+            } else if (autoGain) {
                 tuner->setAutoGain();
             } else {
                 tuner->setManualGain(gain);
@@ -268,7 +392,8 @@ bool RtlSdr::open(std::unique_ptr<usb::Device> device, const usb::DeviceInfo& in
         impl_->rtl.reset(new detail::Rtl2832u(*impl_->device));
         impl_->rtl->init();
         // Find the tuner: R820T/R820T2 answer at 0x34, R828D at 0x74, the
-        // E4000 at 0xc8.  (A new tuner: one more probe here, see Tuner.h.)
+        // E4000 at 0xc8, the FC0013 at 0xc6.  (A new tuner: one more probe
+        // here, see Tuner.h.)
         if (detail::R82xx::probe(*impl_->rtl, detail::R82xx::kR820TAddress)) {
             impl_->tuner.reset(new detail::R82xx(*impl_->rtl, detail::R82xx::R820T, false));
         } else if (detail::R82xx::probe(*impl_->rtl, detail::R82xx::kR828DAddress)) {
@@ -277,12 +402,15 @@ bool RtlSdr::open(std::unique_ptr<usb::Device> device, const usb::DeviceInfo& in
             impl_->tuner.reset(new detail::R82xx(*impl_->rtl, detail::R82xx::R828D, blogV4));
         } else if (detail::E4000::probe(*impl_->rtl)) {
             impl_->tuner.reset(new detail::E4000(*impl_->rtl));
+        } else if (detail::FC0013::probe(*impl_->rtl)) {
+            impl_->tuner.reset(new detail::FC0013(*impl_->rtl));  // ("Generic RTL2832U" sticks, D52)
         } else {
             throw detail::IoError(
-                "Sorry, this USB dongle has an unsupported tuner chip (R820T, R820T2, R828D and E4000 are "
+                "Sorry, this USB dongle has an unsupported tuner chip (R820T, R820T2, R828D, E4000 and FC0013 are "
                 "supported).");
         }
         impl_->tuner->open();
+        impl_->agcSteps = impl_->tuner->softwareAutoGain() ? impl_->tuner->gainSteps() : std::vector<double>();
         // Defaults, as RTL2832U.open(): automatic gain, 0 ppm.
         impl_->autoGain = true;
         impl_->applyGain();
@@ -302,6 +430,7 @@ bool RtlSdr::open(std::unique_ptr<usb::Device> device, const usb::DeviceInfo& in
 void RtlSdr::close() {
     if (!impl_->device) return;
     stop();
+    impl_->agc = false;  // (stop() ended the stream and the control's thread)
     std::lock_guard<std::mutex> lock(impl_->mutex);
     try {
         if (impl_->tuner && impl_->directSampling == 0) impl_->tuner->close();
@@ -553,8 +682,14 @@ bool RtlSdr::start(SampleCallback callback, std::size_t bufferBytes, int transfe
         error_ = e.what();
         return false;
     }
+    Impl* m = impl_.get();
+    impl_->startAgcThread();  // (sleeps unless RtlSdr's own gain control is on)
     if (!impl_->device->startStream(detail::Rtl2832u::kSampleEndpoint, bufferBytes, transfers,
-                                    usb::BulkCallback(callback))) {
+                                    usb::BulkCallback([m, callback](const std::uint8_t* d, std::size_t n) {
+                                        m->agcBlock(d, n);
+                                        callback(d, n);
+                                    }))) {
+        impl_->stopAgcThread();
         error_ = impl_->device->lastError();
         return false;
     }
@@ -568,6 +703,7 @@ void RtlSdr::stop() {
     // while joining would block concurrent control calls needlessly.
     impl_->device->stopStream();
     impl_->streaming = false;
+    impl_->stopAgcThread();
 }
 
 }  // namespace rtlsdr

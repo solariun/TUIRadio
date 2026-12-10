@@ -11,7 +11,11 @@
 //      values worked out by hand from librtlsdr's tuner_e4k.c;
 //    * the whole RtlSdr class on a simulated stick (FakeStick: a
 //      usb::Device that answers the RTL2832U's vendor requests and keeps an
-//      I2C register file for an E4000), checking the registers it leaves.
+//      I2C register file for an E4000), checking the registers it leaves;
+//    * the FC0013 (D52): its PLL registers against librtlsdr's own C code
+//      (golden values from a write-for-write comparison, spec E83), its
+//      gain steps, and RtlSdr's own gain control fed clipping and quiet
+//      samples through the stream (FakeFc0013).
 //
 //  Contributing
 //  ------------
@@ -19,13 +23,18 @@
 //  address, index = block | 0x10 for writes).  To test another tuner, give
 //  it a register file at that tuner's I2C address.
 // ============================================================================
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "rtlsdr/E4000.h"
+#include "rtlsdr/FC0013.h"
 #include "rtlsdr/RtlSdr.h"
 
 using rtlsdr::detail::E4000;
@@ -252,9 +261,130 @@ void testStick() {
 
 }  // namespace
 
+// ------------------------------------------------------------- FC0013 --
+
+// A simulated RTL2832U with an FC0013 at 0xc6 (id 0xa3 at register 0); the
+// stream's callback is kept so a test can push samples through it.
+class FakeFc0013 : public usb::Device {
+public:
+    FakeFc0013() : i2cReg(0) { tuner[0x00] = rtlsdr::detail::FC0013::kChipId; }
+    std::map<int, std::uint8_t> tuner;
+    std::uint8_t i2cReg;
+    std::mutex m;
+    usb::BulkCallback stream;
+    int control(std::uint8_t requestType, std::uint8_t, std::uint16_t value, std::uint16_t index, std::uint8_t* data,
+                std::uint16_t length, unsigned) {
+        const bool write = (requestType & 0x80) == 0;
+        if ((index & 0xff00u) == 0x0600) {
+            if (value != rtlsdr::detail::FC0013::kAddress) return -1;
+            std::lock_guard<std::mutex> l(m);
+            if (write) {
+                if (length < 1) return -1;
+                i2cReg = data[0];
+                for (std::uint16_t i = 1; i < length; ++i) tuner[static_cast<std::uint8_t>(data[0] + i - 1)] = data[i];
+                return length;
+            }
+            for (std::uint16_t i = 0; i < length; ++i) {
+                const int r = static_cast<std::uint8_t>(i2cReg + i);
+                data[i] = tuner.count(r) ? tuner[r] : 0;
+            }
+            return length;
+        }
+        if (!write)
+            for (std::uint16_t i = 0; i < length; ++i) data[i] = 0;
+        return length;
+    }
+    int bulkRead(std::uint8_t, std::uint8_t*, std::size_t, unsigned) { return 0; }
+    bool startStream(std::uint8_t, std::size_t, int, usb::BulkCallback cb) {
+        stream = cb;
+        return true;
+    }
+    void stopStream() {}
+    std::string lastError() const { return "NAK"; }
+    std::uint8_t reg(int r) {
+        std::lock_guard<std::mutex> l(m);
+        return tuner.count(r) ? tuner[r] : 0;
+    }
+};
+
+void testFc0013() {
+    using rtlsdr::detail::FC0013;
+    std::printf("\n== FC0013 (D52)\n");
+    // Registers 1-6 as librtlsdr's fc0013_set_params() writes them (28.8 MHz
+    // crystal, 6 MHz), from the write-for-write comparison with its C code.
+    struct Golden {
+        std::uint32_t hz;
+        std::uint8_t r[6];
+    } golden[] = {{100000000, {0x06, 0x1b, 0x1c, 0x71, 0x87, 0xaa}},
+                  {145800000, {0x03, 0x1e, 0x00, 0x00, 0x27, 0xa8}},
+                  {433920000, {0x09, 0x1d, 0x08, 0x88, 0x27, 0xaa}},
+                  {1090000000, {0x07, 0x12, 0x31, 0xc7, 0x0f, 0xa2}}};
+    int same = 0;
+    for (std::size_t g = 0; g < sizeof golden / sizeof golden[0]; ++g) {
+        const FC0013::Pll p = FC0013::computePll(28800000, golden[g].hz, FC0013::kBandwidth);
+        bool ok = p.ok;
+        for (int i = 0; i < 6; ++i) ok = ok && p.reg[i + 1] == golden[g].r[i];
+        if (ok) ++same;
+        else std::printf("      %u Hz: r1..6 %02x %02x %02x %02x %02x %02x\n", golden[g].hz, p.reg[1], p.reg[2], p.reg[3], p.reg[4], p.reg[5], p.reg[6]);
+    }
+    check(same == 4, "FC0013: PLL registers as librtlsdr's at 100, 145.8, 433.92 and 1090 MHz");
+    check(!FC0013::computePll(28800000, 949628951u, FC0013::kBandwidth).ok,
+          "FC0013: 949.63 MHz has no valid PLL setting (librtlsdr refuses it too)");
+    check(FC0013::vhfTrackBits(150000000) == 0x1c && FC0013::vhfTrackBits(200000000) == 0x0c && FC0013::vhfTrackBits(250000000) == 0x04 &&
+              FC0013::vhfTrackBits(433920000) == 0x1c,
+          "FC0013: the VHF tracking filter by frequency (7 below 177.5 MHz, 3 to 205.5, 1 to 300, UHF)");
+    check(FC0013::lnaCode(-99) == 0x02 && FC0013::lnaCode(58) == 0x0f && FC0013::lnaCode(197) == 0x10 && FC0013::lnaCode(500) == 0x10,
+          "FC0013: LNA codes from librtlsdr's table (the first at or above, else the last)");
+
+    FakeFc0013* fake = new FakeFc0013;
+    rtlsdr::RtlSdr sdr;
+    usb::DeviceInfo info;
+    check(sdr.open(std::unique_ptr<usb::Device>(fake), info) && sdr.tunerName() == "FC0013", "RtlSdr: an FC0013 found at 0xc6 and opened");
+    check(fake->reg(0x07) == 0x2a && fake->reg(0x0c) == 0xfe && (fake->reg(0x14) & 0xe0) == 0x40 && fake->reg(0x08) == 0xff,
+          "FC0013: initialised as librtlsdr (0x07 = 0x0a | 0x20, 0x0c = 0xfc | 0x02, 0x14 high bits 0x40, 0x08 = 0xff)");
+    const std::vector<double> g = sdr.gains();
+    bool ascending = true;
+    for (std::size_t i = 1; i < g.size(); ++i) ascending = ascending && g[i] > g[i - 1];
+    check(g.size() == 28 && ascending && g.front() == -29.2 && g[5] == -9.9 && g.back() == 19.7,
+          "FC0013: 28 gain steps, -29.2 ... 19.7 dB (5 IF-gain steps below librtlsdr's 23)");
+    check(sdr.setGain(-21.2) && fake->reg(0x13) == 0x04 && (fake->reg(0x14) & 0x1f) == 0x02 && (fake->reg(0x0d) & 0x08) != 0,
+          "FC0013: -21.2 dB = the lowest LNA code with IF gain 0x04, manual mode");
+    check(sdr.setGain(18.4) && fake->reg(0x13) == 0x0a && (fake->reg(0x14) & 0x1f) == 0x14, "FC0013: 18.4 dB = LNA 0x14, IF gain librtlsdr's 0x0a");
+
+    // RtlSdr's own gain control: clipping samples move it down at once, quiet ones up.
+    sdr.setSampleRate(2048000);
+    check(sdr.setAutoGain() && sdr.start([](const std::uint8_t*, std::size_t) {}), "automatic gain on, streaming");
+    const std::size_t piece = 16384, decision = 2048000 * 2 / 5;  // (exactly 0.2 s of bytes: 50 pieces)
+    std::vector<std::uint8_t> clip(piece), quiet(piece);
+    for (std::size_t i = 0; i < piece; ++i) {
+        clip[i] = i % 2 ? 255 : 0;
+        quiet[i] = static_cast<std::uint8_t>(128 + (i % 3) - 1);
+    }
+    auto push = [&](const std::vector<std::uint8_t>& b, std::size_t bytes) {
+        for (std::size_t n = 0; n < bytes; n += piece) fake->stream(&b[0], piece);
+    };
+    auto waitIf = [&](std::uint8_t want) {
+        for (int i = 0; i < 100; ++i) {
+            if (fake->reg(0x13) == want) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    // It starts on -9.9 dB (LNA 0x02, IF 0x0a); clipping: 6 dB down -> -18.0 dB (IF 0x06).
+    push(clip, decision);
+    check(waitIf(0x06), "clipping samples: down 6 dB at once (-9.9 -> -18.0 dB, IF gain 0x06)");
+    push(quiet, decision);
+    check(waitIf(0x08), "quiet samples: up 4 dB (-18.0 -> -14.0 dB, IF gain 0x08)");
+    push(quiet, decision);
+    check(waitIf(0x0a) && (fake->reg(0x14) & 0x1f) == 0x02, "and again (-14.0 -> -9.9 dB: librtlsdr's lowest step, IF 0x0a)");
+    sdr.stop();
+    sdr.close();
+}
+
 int main() {
     testArithmetic();
     testStick();
+    testFc0013();
     std::printf("%d checks, %d failed\n", g_pass + g_fail, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -837,8 +837,8 @@ void Ui::Impl::syncControls() {
     volume.value = s.volume * 100;
     squelch.value = s.squelchDb < -120 ? -120 : s.squelchDb;
     const double gainNow = radio.currentGainDb();
-    autoGain.checked = gainNow < 0;
-    if (gainNow >= 0 && !gainSteps.empty()) {
+    autoGain.checked = isAutoGain(gainNow);
+    if (!isAutoGain(gainNow) && !gainSteps.empty()) {
         size_t best = 0;
         for (size_t i = 0; i < gainSteps.size(); ++i)
             if (std::fabs(gainSteps[i] - gainNow) < std::fabs(gainSteps[best] - gainNow)) best = i;
@@ -1964,7 +1964,8 @@ void Ui::Impl::saveState() {
     store.setNumber("bandwidth", s.bandwidth);
     store.setNumber("volume", s.volume);
     store.setNumber("squelch", s.squelchDb);
-    store.setNumber("gain", s.gainDb);
+    if (isAutoGain(s.gainDb)) store.set("gain", "auto");
+    else store.setNumber("gain", s.gainDb);
     store.setNumber("ppm", s.ppm);
     store.set("stereo", s.stereo ? "1" : "0");
     store.setNumber("deemphasis", s.deemphasisUs);
@@ -2395,7 +2396,7 @@ void Ui::Impl::build() {
     gain.step = 1;
     gain.value = gain.max * 0.7;
     gain.format = [this](double v) {
-        if (radio.currentGainDb() < 0) return std::string("auto");
+        if (isAutoGain(radio.currentGainDb())) return std::string("auto");
         size_t i = static_cast<size_t>(v + 0.5);
         return gainSteps.empty() ? std::string("-") : fmt("%.1f dB", gainSteps[std::min(i, gainSteps.size() - 1)]);
     };
@@ -2407,7 +2408,7 @@ void Ui::Impl::build() {
     };
     autoGain.onChange = [this](bool on) {
         if (radio.hasGainStages()) radio.setStageAutoGain(on);
-        else if (on) radio.setGain(-1);
+        else if (on) radio.setGain(kAutoGain);
         else if (!gainSteps.empty()) radio.setGain(gainSteps[std::min(static_cast<size_t>(gain.value + 0.5), gainSteps.size() - 1)]);
     };
     bandwidth.format = [](double v) { return formatShort(v); };
@@ -2909,11 +2910,11 @@ void Ui::Impl::registerActions() {
     a.add("radio.gainDown", "RF gain down", [this]() { gain.set(gain.value - 1); }).key('g').group("Radio");
     a.add("radio.autoGain", "Automatic gain", [this]() {
          autoGain.checked = true;
-         radio.setGain(-1);
+         radio.setGain(kAutoGain);
      })
         .key('a')
         .group("Radio")
-        .checked([this]() { return radio.currentGainDb() < 0; });
+        .checked([this]() { return isAutoGain(radio.currentGainDb()); });
     a.add("radio.record", "Record", [this]() { toggleRecording(); })
         .key('R')
         .group("Radio")
@@ -4025,7 +4026,7 @@ void Ui::Impl::syncControlBar() {
     if (!volSpin.editing()) volSpin.setValue(volume.value);
     if (!sqlSpin.editing()) sqlSpin.setValue(squelch.value);
     gainSpin.setRange(-1, gainSteps.empty() ? -1 : static_cast<double>(gainSteps.size() - 1));
-    if (!gainSpin.editing()) gainSpin.setValue(radio.currentGainDb() < 0 ? -1 : gain.value);
+    if (!gainSpin.editing()) gainSpin.setValue(isAutoGain(radio.currentGainDb()) ? -1 : gain.value);
     muteToggle.checked = s.muted;
 }
 

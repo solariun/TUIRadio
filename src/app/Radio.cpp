@@ -68,7 +68,7 @@ RadioSettings::RadioSettings()
       bandwidth(0),
       volume(0.8),
       squelchDb(-200),
-      gainDb(-1),
+      gainDb(kAutoGain),
       ppm(0),
       stereo(true),
       deemphasisUs(50),
@@ -272,7 +272,7 @@ void Radio::applySourceSettings() {
 void Radio::applyStages() {
     if (!source_->hasGainStages()) return;
     if (settings_.stageAutoGain) {
-        source_->setGain(-1);
+        source_->setGain(kAutoGain);
     } else {
         const GainStages g = {settings_.stageLna, settings_.stageVga, settings_.stageAmp, 0};
         source_->setGainStages(g);
@@ -562,9 +562,9 @@ void Radio::setGain(double dB) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (source_->hasGainStages()) {
         // One figure (the control bar, G / g) split over the stages.
-        settings_.stageAutoGain = dB < 0;
+        settings_.stageAutoGain = isAutoGain(dB);
         source_->setGain(dB);
-        if (dB >= 0) {
+        if (!isAutoGain(dB)) {
             const GainStages g = source_->gainStages();
             settings_.stageLna = g.lna;
             settings_.stageVga = g.vga;
@@ -604,7 +604,7 @@ void Radio::setStageAutoGain(bool on) {
     std::lock_guard<std::mutex> lock(mutex_);
     settings_.stageAutoGain = on;
     if (on) {
-        source_->setGain(-1);
+        source_->setGain(kAutoGain);
     } else {
         // Back to manual where the control left the board (no jump).
         const GainStages g = source_->gainStages();
@@ -629,7 +629,7 @@ std::vector<double> Radio::basebandFilters() const {
 double Radio::currentGainDb() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!source_->hasGainStages()) return settings_.gainDb;
-    return settings_.stageAutoGain ? -1 : source_->gainStages().total();
+    return settings_.stageAutoGain ? kAutoGain : source_->gainStages().total();
 }
 
 void Radio::setPpm(double ppm) {

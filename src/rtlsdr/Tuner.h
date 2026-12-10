@@ -20,6 +20,8 @@
 //             Nooelec NESDR SMArt sticks): low IF of 3.57 MHz.
 //    E4000    Elonics E4000 (Nooelec NESDR SMArt XTR, early "ezcap"
 //             sticks): zero IF, 52 MHz to 2.2 GHz with a gap near 1.1 GHz.
+//    FC0013   Fitipower FC0013 ("Generic RTL2832U" sticks): zero IF,
+//             22 MHz to 1.1 GHz.
 //
 //  How it fits in
 //  --------------
@@ -101,6 +103,10 @@ public:
     virtual bool pllLocked() const = 0;
     // The gain steps setManualGain() distinguishes, in dB, ascending.
     virtual std::vector<double> gainSteps() const = 0;
+    // Automatic gain by RtlSdr's own control (it measures the samples and
+    // moves gainSteps(), spec D52) instead of the chip's AGC: for a tuner
+    // whose AGC drives the RTL2832U's ADC into clipping (the FC0013).
+    virtual bool softwareAutoGain() const { return false; }
 };
 
 }  // namespace detail

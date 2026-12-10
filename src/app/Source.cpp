@@ -233,15 +233,10 @@ public:
         queue_.clear();  // samples from the old frequency are useless now
         return ok;
     }
-    bool setGain(double dB) { return dB < 0 ? rtl_.setAutoGain() : rtl_.setGain(dB); }
-    std::vector<double> gains() const {
-        // Below 0 dB means automatic in TUIRadio (the E4000's -1 dB step
-        // is left out).
-        std::vector<double> all = rtl_.gains(), steps;
-        for (size_t i = 0; i < all.size(); ++i)
-            if (all[i] >= 0) steps.push_back(all[i]);
-        return steps;
-    }
+    bool setGain(double dB) { return isAutoGain(dB) ? rtl_.setAutoGain() : rtl_.setGain(dB); }
+    // Every step, negative ones too (automatic is kAutoGain, D52): the
+    // FC0013's -29.2 ... -5.4 dB, the E4000's -1 dB.
+    std::vector<double> gains() const { return rtl_.gains(); }
     std::string deviceId() const { return rtl_.isOpen() ? kRtlIdPrefix + info_.serial : std::string(); }
     std::vector<RateRange> sampleRateRanges() const { return rtlRanges(); }
     double maxFrequency() const {
@@ -425,8 +420,10 @@ public:
         return fd_ < 0 || command(0x01, toU32(hz + 0.5));
     }
     bool setGain(double dB) {
-        if (dB < 0) return command(0x03, 0);
-        return command(0x03, 1) && command(0x04, toU32(std::min(dB, 100.0) * 10 + 0.5));
+        if (isAutoGain(dB)) return command(0x03, 0);
+        // (tenths of a dB as rtl_tcp's int, two's complement for a negative gain)
+        const double tenths = std::floor(std::max(kMinGainDb, std::min(dB, 100.0)) * 10 + 0.5);
+        return command(0x03, 1) && command(0x04, static_cast<std::uint32_t>(static_cast<std::int32_t>(tenths)));
     }
     std::vector<double> gains() const {
         // The steps of the tuner the header names (rtl_tcp does not send
@@ -561,7 +558,7 @@ public:
         queue_.clear();
         return client_.setFrequency(hz);
     }
-    bool setGain(double dB) { return dB < 0 ? client_.setGainAuto() : client_.setGainFraction(dB / 49.6); }
+    bool setGain(double dB) { return isAutoGain(dB) ? client_.setGainAuto() : client_.setGainFraction(std::max(0.0, dB) / 49.6); }
     std::vector<double> gains() const {
         std::vector<double> g;
         for (int i = 0; i <= 31; ++i) g.push_back(i * 49.6 / 31);
@@ -1184,7 +1181,7 @@ public:
         queue_.clear();
         return ok;
     }
-    bool setGain(double dB) { return dB < 0 ? rf_.setAutoGain() : rf_.setGain(dB); }
+    bool setGain(double dB) { return isAutoGain(dB) ? rf_.setAutoGain() : rf_.setGain(std::max(0.0, dB)); }
     std::vector<double> gains() const { return rf_.gains(); }
     bool hasGainStages() const { return true; }
     bool setGainStages(const GainStages& g) { return rf_.setAmp(g.amp) && rf_.setLnaGain(g.lna) && rf_.setVgaGain(g.vga); }
@@ -1305,9 +1302,9 @@ public:
         return ok;
     }
     bool setGain(double dB) {
-        auto_.store(dB < 0);
-        if (dB < 0) return true;  // (the thread takes it from here)
-        return rf_.setGain(dB);
+        auto_.store(isAutoGain(dB));
+        if (isAutoGain(dB)) return true;  // (the thread takes it from here)
+        return rf_.setGain(std::max(0.0, dB));
     }
     std::vector<double> gains() const { return rf_.gains(); }
     bool hasGainStages() const { return true; }

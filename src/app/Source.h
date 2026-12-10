@@ -82,6 +82,14 @@ struct GainStageLimits {
     std::string vgaName, ampName;
 };
 
+// Automatic gain, as a gain value (spec D52): far below any real gain, so
+// that real negative gains (an FC0013's -29.2 ... -5.4 dB) are gains.
+// Every source, the network server, the command line and the settings use
+// these (before: any value below 0 meant automatic).
+const double kAutoGain = -1000;
+const double kMinGainDb = -50;  // the lowest real gain anyone may ask for
+inline bool isAutoGain(double dB) { return !(dB > kAutoGain / 2); }  // (NaN: automatic)
+
 class Source {
 public:
     virtual ~Source() {}
@@ -94,7 +102,8 @@ public:
     virtual bool setSampleRate(double hz) = 0;
     virtual double centerFrequency() const = 0;
     virtual bool setCenterFrequency(double hz) = 0;
-    // Gain: dB >= 0, or < 0 for automatic.  gains(): the steps (may be empty).
+    // Gain in dB (may be negative), or kAutoGain for automatic.  gains(): the
+    // steps (may be empty).
     virtual bool setGain(double dB) = 0;
     virtual std::vector<double> gains() const = 0;
     virtual bool setPpm(double) { return false; }
