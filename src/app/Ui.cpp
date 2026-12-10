@@ -384,6 +384,11 @@ struct Ui::Impl {
     gfx::ui::Label rdsLabel;
     // side
     Panel listPanel, controlsPanel;
+    // Mouse-dragged bars (Graphicx Splitter): the side bar's lists over
+    // Settings (on the lists' bottom border), JS8's band activity over its
+    // messages.  Their places are kept in the store.
+    Splitter sideSplit, js8Split;
+    void restoreSplit(Splitter& s, const char* key, double fallback);
     // The Settings panel (as SDR++'s side bar): Source, Radio, Display and
     // Recorder sections of one Graphicx Form.  The sliders and toggles of
     // the old Controls panel live in it; new options are bound variables
@@ -2216,6 +2221,13 @@ void Ui::Impl::build() {
     tvIq.setRange(1.5).setAxes(true);
     // JS8: band activity, call activity, messages
     js8Panel.title = "JS8";
+    restoreSplit(js8Split, "split_js8", 0.6);
+    js8Split.onBorder = true;   // (on band activity's bottom border)
+    js8Split.minFirst = js8Split.minSecond = 4;
+    restoreSplit(sideSplit, "split_side", 1.0 / 3);
+    sideSplit.onBorder = true;
+    sideSplit.minFirst = 8;
+    sideSplit.minSecond = 10;
     js8Panel.onTitleClick = [this]() { openDecoderMenu(); };
     js8Activity.title = "band activity";
     js8Activity.addColumn("Offset", 6, Align::Right);
@@ -2473,6 +2485,14 @@ void Ui::Impl::build() {
 // Where everything goes, said once; Graphicx recomputes it every frame
 // (window size, hidden panels, a toolbar that wraps).  Narrow windows
 // (< 90 columns) have no side panel: its actions are in the menus.
+// A splitter's place from the store (key), else `fallback`; saved there after each drag.
+void Ui::Impl::restoreSplit(Splitter& s, const char* key, double fallback) {
+    const double f = store.getNumber(key, fallback);
+    s.fraction = f >= 0.05 && f <= 0.95 ? f : fallback;
+    const std::string k = key;
+    s.onChange = [this, k](double v) { store.setNumber(k, v); };
+}
+
 void Ui::Impl::buildLayout() {
     Layout leds = row().gap(1);
     Led* all[] = {&ledStereo, &ledRds, &ledSquelch, &ledOverload, &ledRecord, &ledMute, &ledScan, &ledDecoder};
@@ -2681,13 +2701,14 @@ void Ui::Impl::buildLayout() {
                                                             percent(30).atLeast(36).atMost(48)))
                                         .otherwise(column().add(tvPictureArea(), flex()).add(tvNow, fixed(4))));
     // JS8 (p): band activity and the messages, call activity beside them
-    // (all three stacked in narrow windows).
+    // (all three stacked in narrow windows).  Band activity's bottom border
+    // is a bar the mouse drags (js8Split).
     Layout js8Area = framed(js8Panel, responsive()
                                           .when(120, row()
-                                                         .add(column().add(js8Activity, flex(3)).add(js8Messages, flex(2)), flex())
+                                                         .add(split(js8Split, js8Activity, js8Messages), flex())
                                                          .add(spacer(), fixed(1))
                                                          .add(js8Calls, percent(32).atLeast(42).atMost(52)))
-                                          .otherwise(column().add(js8Activity, flex(3)).add(js8Calls, flex(2)).add(js8Messages, flex(2))));
+                                          .otherwise(split(js8Split, js8Activity, column().add(js8Calls, flex()).add(js8Messages, flex()))));
     Layout mainArea = stack()
                           .add(radioArea)
                           .add(column().add(strip(), fixed(kStripRows)).add(adsbArea, flex()))
@@ -2704,9 +2725,7 @@ void Ui::Impl::buildLayout() {
                      .add(row().add(spacer(), flex()).add(settingsCollapse, fixed(3)).add(settingsExpand, fixed(3)).add(spacer(), fixed(2)), fixed(1))
                      .add(spacer(), flex()));
     };
-    Layout side = column()
-                      .add(framed(listPanel, column().add(listTabs, fixed(1)).add(list, flex())), flex().atLeast(8))
-                      .add(settingsArea(), flex(2).atLeast(10));
+    Layout side = split(sideSplit, framed(listPanel, column().add(listTabs, fixed(1)).add(list, flex())), settingsArea());
     // Narrow windows: no side bar; Settings (",", View) takes the main area's place.
     Layout narrow = stack().add(mainArea).add(settingsArea())
                         .page([this]() { return settingsShown ? 1 : 0; });

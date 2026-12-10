@@ -21,6 +21,9 @@ Click a station (or move to it) to see only its conversation. **Enter** on it sh
 message again. The panel title gives the dial, the speeds listened to, the time to the
 next decode and the number of stations.
 
+**Drag band activity's bottom border** (the `═══` grip in its middle) up or down to share the
+height between it and the panels under it. The place is kept for the next start.
+
 The decoder panel under the screen prints a line per frame (`02:14:30 A -12 +0.3 1510  K1ABC: W2XYZ SNR?`)
 and, under a message's last frame, the whole message (`⇒ K1ABC → W2XYZ: …`).
 

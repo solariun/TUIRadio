@@ -1085,6 +1085,59 @@ int main() {
             screen.key('p');
             run(ui, screen, 0.5);
             check(screen.contains("call activity"), "JS8, p again: the JS8 screen");
+            // band activity's bottom border is a bar: dragged up, the panes under it taller (kept in the store)
+            // (160 columns: JS8's narrow layout, call activity under band activity)
+            {
+                int mx = 0, my = 0;
+                const bool found = screen.find("call activity", mx, my);
+                screen.drag(mx, my - 1, mx, my - 6);
+                run(ui, screen, 0.2);
+                int nx = 0, ny = 0;
+                screen.find("call activity", nx, ny);
+                check(found && ny == my - 5, "JS8: band activity's bottom border dragged up 5 rows: the panes under it 5 rows taller",
+                      std::to_string(my) + " -> " + std::to_string(ny));
+                check(store.has("split_js8") && store.getNumber("split_js8", 0) > 0 && store.getNumber("split_js8", 0) < 0.6,
+                      "JS8: the bar's place saved (split_js8)", store.get("split_js8"));
+                // wide (200 columns): band activity over the messages, the same bar
+                screen.resize(200, 50);
+                run(ui, screen, 0.2);
+                int wx = 0, wy = 0;
+                const bool wide = screen.find("messages", wx, wy) && screen.find("call activity", nx, ny) && ny < wy;
+                screen.drag(wx, wy - 1, wx, wy + 3);
+                run(ui, screen, 0.2);
+                int vx = 0, vy = 0;
+                screen.find("messages", vx, vy);
+                check(wide && vy == wy + 4, "JS8 wide: band activity over the messages, its border dragged down 4 rows",
+                      std::to_string(wy) + " -> " + std::to_string(vy));
+                screen.resize(160, 50);
+                run(ui, screen, 0.2);
+            }
+            // the side bar: the lists' bottom border dragged down, Settings lower (kept in the store)
+            {
+                auto findRight = [&screen](const std::string& t, int& x, int& y) {
+                    for (int r = 0; r < screen.rows(); ++r) {
+                        const std::string row = screen.row(r);
+                        const std::size_t at = row.find(t);
+                        if (at != std::string::npos && at > row.size() / 2) {
+                            int px = 0, py = 0;
+                            if (screen.find(t, px, py) && py == r) { x = px; y = r; return true; }
+                            x = 130; y = r;   // (the column in cells is only needed roughly: the side bar)
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                int sx = 0, sy = 0;
+                const bool found = findRight(" Settings ", sx, sy);
+                screen.drag(140, sy - 1, 140, sy + 4);
+                run(ui, screen, 0.2);
+                int tx = 0, ty = 0;
+                findRight(" Settings ", tx, ty);
+                check(found && ty == sy + 5, "side bar: the lists' bottom border dragged down 5 rows: Settings 5 rows lower",
+                      std::to_string(sy) + " -> " + std::to_string(ty));
+                check(store.has("split_side") && store.getNumber("split_side", 0) > 1.0 / 3, "side bar: the border's place saved (split_side)",
+                      store.get("split_side"));
+            }
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!radio.settings().dataMode, "JS8 off: DATA back off (it was off before)");
