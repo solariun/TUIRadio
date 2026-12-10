@@ -33,6 +33,7 @@
 // ============================================================================
 #include "Source.h"
 
+#include "IqDecimator.h"
 #include "SafeText.h"
 
 #include <cerrno>
@@ -260,14 +261,15 @@ private:
 
 class TcpSource : public Source {
 public:
-    explicit TcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0)
+    explicit TcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0, double minRate = 0, double maxRate = 0)
         : hostPort_(hostPort), fd_(-1), running_(false), rate_(rate > 0 ? rate : 2048000), center_(center > 0 ? center : 100e6), gains_(0),
-          maxHz_(maxHz) {}
+          maxHz_(maxHz), minRate_(minRate), maxRate_(maxRate) {}
     // A TUIRadio server's beacon says how far its receiver tunes (a HackRF: 6 GHz).
     double maxFrequency() const { return maxHz_ > 0 ? maxHz_ : 1.766e9; }
     // rtl_tcp: an RTL-SDR's rates; a TUIRadio server tells its receiver by
     // how far it tunes (a HackRF 6 GHz, an MSi 2 GHz).
     std::vector<RateRange> sampleRateRanges() const {
+        if (maxRate_ > 0) return oneRange(minRate_ > 0 ? minRate_ : kMinNetworkRate, maxRate_);  // its beacon told (D53)
         if (maxHz_ >= static_cast<double>(hackrf::HackRf::kMaxFrequency) - 1)
             return oneRange(hackrf::HackRf::kMinSampleRate, hackrf::HackRf::kMaxSampleRate);
         if (std::fabs(maxHz_ - static_cast<double>(msisdr::MsiSdr::kMaxFrequency)) < 1)
@@ -498,7 +500,7 @@ private:
     double rate_, center_;
     unsigned tuner_ = 0;
     unsigned gains_;
-    double maxHz_;
+    double maxHz_, minRate_, maxRate_;
 };
 
 // ---------------------------------------------------------- SdrConnectSource --
@@ -1405,7 +1407,11 @@ std::vector<double> sampleRateChoices(const std::string& id, double current, con
     static const double kHackRf[] = {2000000, 2031746, 2048000, 4000000, 8000000, 10000000, 12500000, 16000000, 20000000};
     // (14-bit samples up to 6 MS/s, 8-bit above)
     static const double kMsi[] = {1536000, 2000000, 2048000, 2400000, 3000000, 4000000, 5000000, 6000000, 8000000, 10000000};
+    // A network receiver whose server told its range (D53): the ladder inside it.
+    static const double kLadder[] = {500000,  1000000, 1024000, 1536000, 2000000,  2048000,  2400000,  2560000,  2880000,
+                                     3200000, 4000000, 5000000, 6000000, 8000000, 10000000, 12500000, 16000000, 20000000};
     std::string kind = id.substr(0, id.find(':') + 1);
+    if (kind == "tcp:" && ranges.size() == 1 && ranges[0].low == kMinNetworkRate) kind = "ladder";
     if (kind == "tcp:") {  // the server's receiver, by the range its beacon told (TcpSource::sampleRateRanges)
         const bool one = ranges.size() == 1;
         if (one && ranges[0].low == hackrf::HackRf::kMinSampleRate && ranges[0].high == hackrf::HackRf::kMaxSampleRate) kind = "hackrf:";
@@ -1416,6 +1422,9 @@ std::vector<double> sampleRateChoices(const std::string& id, double current, con
     if (kind == "rtl:") r.assign(kRtl, kRtl + sizeof kRtl / sizeof kRtl[0]);
     else if (kind == "hackrf:") r.assign(kHackRf, kHackRf + sizeof kHackRf / sizeof kHackRf[0]);
     else if (kind == "msi:") r.assign(kMsi, kMsi + sizeof kMsi / sizeof kMsi[0]);
+    else if (kind == "ladder")
+        for (std::size_t i = 0; i < sizeof kLadder / sizeof kLadder[0]; ++i)
+            if (kLadder[i] >= ranges[0].low && kLadder[i] <= ranges[0].high) r.push_back(kLadder[i]);
     bool listed = false;
     for (size_t i = 0; i < r.size() && !listed; ++i) listed = std::fabs(r[i] - current) < 1;
     if (!listed && current > 0) {
@@ -1425,8 +1434,8 @@ std::vector<double> sampleRateChoices(const std::string& id, double current, con
     return r;
 }
 
-std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz, double rate, double center) {
-    return std::unique_ptr<Source>(new TcpSource(hostPort, maxHz, rate, center));
+std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz, double rate, double center, double minRate, double maxRate) {
+    return std::unique_ptr<Source>(new TcpSource(hostPort, maxHz, rate, center, minRate, maxRate));
 }
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort) {
     return std::unique_ptr<Source>(new SdrConnectSource(hostPort));

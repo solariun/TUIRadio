@@ -181,7 +181,8 @@ public:
     void tuneCenter(double hz);
     // The stick's bytes as they arrive (u8 I, Q ...), for the network server; empty = none.
     // Called on the DSP thread.
-    void setIqTap(std::function<void(const std::uint8_t*, std::size_t)> tap);
+    // Every block's bytes as they came, with the rate they came at.
+    void setIqTap(std::function<void(const std::uint8_t*, std::size_t, double)> tap);
     // false: the samples are only handed to the tap (the headless server): no spectrum,
     // demodulation, sound or decoders, so a small computer serves a fast stick.
     void setDspEnabled(bool on) { dspEnabled_ = on; }
@@ -392,7 +393,7 @@ private:
     bool receiverDirty_, fftDirty_, flushAudio_;
     double center_;  // guarded by mutex_ (the DSP thread copies it per block)
     std::mutex tapMutex_;
-    std::function<void(const std::uint8_t*, std::size_t)> tap_;  // guarded by tapMutex_
+    std::function<void(const std::uint8_t*, std::size_t, double)> tap_;  // guarded by tapMutex_
     std::atomic<bool> dspEnabled_{true};
 
     std::atomic<bool> running_;

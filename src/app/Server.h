@@ -68,12 +68,13 @@ const double kForgetSeconds = 7;
 
 // What a server says about itself.
 struct ServerInfo {
-    ServerInfo() : port(kServerPort), centerHz(0), sampleRate(0), minHz(0), maxHz(0), clients(0), maxClients(0) {}
+    ServerInfo() : port(kServerPort), centerHz(0), sampleRate(0), minHz(0), maxHz(0), minRate(0), maxRate(0), clients(0), maxClients(0) {}
     std::string id;      // random per run (two servers on one host stay apart)
     std::string name;    // the host's name, or --server-name
     int port;
     std::string device;  // "HackRF One", "RTL-SDR (R820T)" ...
     double centerHz, sampleRate, minHz, maxHz;
+    double minRate, maxRate;  // the rates a client may ask for (D53; 0 = not told: an older server)
     int clients, maxClients;
     std::string version;
 };

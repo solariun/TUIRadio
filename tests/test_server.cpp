@@ -37,6 +37,7 @@
 #include "app/Server.h"
 #include "app/ServerRadio.h"
 #include "app/Source.h"
+#include "app/IqDecimator.h"
 #include "audio/AudioOutput.h"
 
 namespace {
@@ -64,13 +65,15 @@ int main() {
         i.sampleRate = 2.4e6;
         i.minHz = 1e6;
         i.maxHz = 6e9;
+        i.minRate = 500000;
+        i.maxRate = 20e6;
         i.clients = 1;
         i.maxClients = 4;
         i.version = "0.6.0";
         const std::string t = beaconText(i);
         ServerInfo r;
         check(parseBeacon(t.data(), t.size(), r) && r.id == i.id && r.name == i.name && r.port == 1240 && r.device == i.device &&
-                  r.centerHz == 145.8e6 && r.sampleRate == 2.4e6 && r.maxHz == 6e9 && r.clients == 1 && r.maxClients == 4,
+                  r.centerHz == 145.8e6 && r.sampleRate == 2.4e6 && r.maxHz == 6e9 && r.minRate == 500000 && r.maxRate == 20e6 && r.clients == 1 && r.maxClients == 4,
               "beacon: every field back", t);
         check(!parseBeacon("hello", 5, r) && !parseBeacon(t.data(), 0, r), "beacon: not one refused");
         const std::string noPort = "TUIRADIO-IQ 1\nname=x\n";
@@ -172,21 +175,81 @@ int main() {
         check(!server.running(), "server stopped");
     }
 
-    // ---- Settings > Sample rate on a network receiver: the server's receiver's list
+    // ---- Settings > Sample rate on a network receiver (D53, §6j)
     {
         const std::string id = "tcp:192.168.1.10:1234";
-        std::unique_ptr<Source> hack = makeTcpSource("192.168.1.10:1234", 6e9);
-        std::unique_ptr<Source> msi = makeTcpSource("192.168.1.10:1234", 2e9);
-        std::unique_ptr<Source> rtl = makeTcpSource("192.168.1.10:1234");
+        // A server that tells its range: 0.5 MS/s up to its device's top.
+        std::unique_ptr<Source> hack = makeTcpSource("192.168.1.10:1234", 6e9, 0, 0, 500000, 20e6);
+        std::unique_ptr<Source> rtl = makeTcpSource("192.168.1.10:1234", 1.766e9, 0, 0, 500000, 3.2e6);
         const std::vector<double> h = sampleRateChoices(id, 2.048e6, hack->sampleRateRanges());
-        const std::vector<double> m = sampleRateChoices(id, 2.048e6, msi->sampleRateRanges());
         const std::vector<double> r = sampleRateChoices(id, 2.048e6, rtl->sampleRateRanges());
-        check(h.size() == 9 && h.front() == 2e6 && h.back() == 20e6, "network HackRF server: 2 ... 20 MS/s offered", std::to_string(h.size()) + " rates");
-        check(m.size() == 10 && m.front() == 1.536e6 && m.back() == 10e6, "network MSi server: 1.536 ... 10 MS/s offered", std::to_string(m.size()) + " rates");
-        check(r.size() == 12 && r.front() == 250000 && r.back() == 3.2e6, "plain rtl_tcp server: the RTL list", std::to_string(r.size()) + " rates");
+        check(h.size() == 18 && h.front() == 500000 && h.back() == 20e6, "network HackRF server: 0.5 ... 20 MS/s offered", std::to_string(h.size()) + " rates");
+        check(r.size() == 10 && r.front() == 500000 && r.back() == 3.2e6, "network RTL-SDR server: 0.5 ... 3.2 MS/s offered", std::to_string(r.size()) + " rates");
         const std::vector<double> odd = sampleRateChoices(id, 9142857, hack->sampleRateRanges());
-        check(odd.size() == 10 && std::find(odd.begin(), odd.end(), 9142857.0) != odd.end(), "a rate the list lacks (DVB-T2's) is added");
-        check(sampleRateChoices("hackrf:0", 2e6, rtl->sampleRateRanges()).size() == 9, "a local receiver keeps its own list");
+        check(odd.size() == 19 && std::find(odd.begin(), odd.end(), 9142857.0) != odd.end(), "a rate the list lacks (DVB-T2's) is added");
+        // An older server (no range in its beacon): its device guessed by its top frequency, as before.
+        std::unique_ptr<Source> oldHack = makeTcpSource("192.168.1.10:1234", 6e9);
+        std::unique_ptr<Source> plain = makeTcpSource("192.168.1.10:1234");
+        check(sampleRateChoices(id, 2e6, oldHack->sampleRateRanges()).size() == 9, "an older HackRF server: the HackRF list");
+        check(sampleRateChoices(id, 2.048e6, plain->sampleRateRanges()).size() == 12, "a plain rtl_tcp server: the RTL list");
+        check(sampleRateChoices("hackrf:0", 2e6, plain->sampleRateRanges()).size() == 9, "a local receiver keeps its own list");
+    }
+
+    // ---- the server's plan: the device's rate and the decimation (D53)
+    {
+        std::vector<Source::RateRange> hackrf(1), rtl(2);
+        hackrf[0].low = 2e6, hackrf[0].high = 20e6;
+        rtl[0].low = 225001, rtl[0].high = 300000, rtl[1].low = 900001, rtl[1].high = 3.2e6;
+        ServerRatePlan p = planServerRate(500000, hackrf);
+        check(p.deviceRate == 2e6 && p.decimation == 4, "plan: HackRF 0.5 MS/s = 2 MS/s / 4", std::to_string(p.deviceRate) + " / " + std::to_string(p.decimation));
+        p = planServerRate(1.024e6, hackrf);
+        check(p.deviceRate == 2.048e6 && p.decimation == 2, "plan: HackRF 1.024 MS/s = 2.048 / 2");
+        p = planServerRate(10e6, hackrf);
+        check(p.deviceRate == 10e6 && p.decimation == 1, "plan: HackRF 10 MS/s as it is");
+        p = planServerRate(25e6, hackrf);
+        check(p.decimation == 0, "plan: above the device's top refused");
+        p = planServerRate(500000, rtl);
+        check(p.deviceRate == 1e6 && p.decimation == 2, "plan: RTL-SDR 0.5 MS/s (in its gap) = 1 MS/s / 2");
+        p = planServerRate(250000, rtl);
+        check(p.deviceRate == 250000 && p.decimation == 1, "plan: RTL-SDR 0.25 MS/s as it is");
+    }
+
+    // ---- the server's decimator: the band kept, what would fold in removed
+    {
+        const double in = 2e6;
+        const int n = 4;
+        IqDecimator d;
+        d.setup(n, in);
+        // A tone 50 kHz above the centre (inside 0.5 MS/s) and one at 600 kHz
+        // (outside: kept one in 4, it would fold onto 100 kHz).
+        const auto power = [&](double hz) {
+            std::vector<std::uint8_t> iq(2 * 65536);
+            for (std::size_t k = 0; k < iq.size() / 2; ++k) {
+                const double ph = 2 * 3.14159265358979 * hz * static_cast<double>(k) / in;
+                iq[2 * k] = static_cast<std::uint8_t>(std::lround(127.5 + 100 * std::cos(ph)));
+                iq[2 * k + 1] = static_cast<std::uint8_t>(std::lround(127.5 + 100 * std::sin(ph)));
+            }
+            d.reset();
+            std::vector<std::uint8_t> out;
+            d.process(&iq[0], iq.size(), out);
+            double e = 0;
+            const std::size_t skip = 200;  // (the filter filling)
+            for (std::size_t k = 2 * skip; k + 1 < out.size(); k += 2) {
+                const double a = out[k] - 127.5, b = out[k + 1] - 127.5;
+                e += a * a + b * b;
+            }
+            return std::make_pair(out.size(), e / static_cast<double>(out.size() / 2 - skip));
+        };
+        const std::pair<std::size_t, double> inBand = power(50e3), outBand = power(600e3);
+        check(inBand.first == 2 * 65536 / n, "decimator: a quarter of the samples out", std::to_string(inBand.first));
+        check(std::fabs(10 * std::log10(inBand.second / 10000.0)) < 0.5, "decimator: a tone inside the band keeps its level", std::to_string(10 * std::log10(inBand.second / 10000.0)) + " dB");
+        check(10 * std::log10(outBand.second / inBand.second) < -40, "decimator: a tone outside it is down more than 40 dB",
+              std::to_string(10 * std::log10(outBand.second / inBand.second)) + " dB");
+        IqDecimator pass;
+        pass.setup(1, in);
+        std::vector<std::uint8_t> raw(1000, 77), out;
+        pass.process(&raw[0], raw.size(), out);
+        check(out == raw, "decimator: N = 1 passes the bytes as they are");
     }
 
     // ---- the status line's drop text, and the counters behind it

@@ -1301,7 +1301,7 @@ void Ui::Impl::openServers() {
         if (i < serversListed.size()) {
             const FoundServer f = serversListed[i];
             if (share && share->running() && f.info.id == share->id()) return;  // (this one)
-            useSource(makeTcpSource(f.address(), f.info.maxHz, f.info.sampleRate, f.info.centerHz),
+            useSource(makeTcpSource(f.address(), f.info.maxHz, f.info.sampleRate, f.info.centerHz, f.info.minRate, f.info.maxRate),
                       printable(f.info.name) + " (" + f.address() + ")");
         } else if (i == serversMenu.items.size() - 1) {
             ask("rtl_tcp server", "Host:port", "localhost:1234", [this](const std::string& text) {

@@ -517,7 +517,7 @@ void Radio::tuneCenter(double hz) {
     decoderReset_ = true;
 }
 
-void Radio::setIqTap(std::function<void(const std::uint8_t*, std::size_t)> tap) {
+void Radio::setIqTap(std::function<void(const std::uint8_t*, std::size_t, double)> tap) {
     std::lock_guard<std::mutex> lock(tapMutex_);
     tap_ = tap;
 }
@@ -1937,7 +1937,7 @@ void Radio::loopOnce() {
         lastBlockAt_ = steadySeconds();
         {
             std::lock_guard<std::mutex> lock(tapMutex_);
-            if (tap_ && !transceiver) tap_(&block[0], block.size());  // (the network server copies it into its clients' queues)
+            if (tap_ && !transceiver) tap_(&block[0], block.size(), source_->sampleRate());  // (the network server copies it into its clients' queues)
         }
         if (!dspEnabled_) continue;
         Clock::time_point begin = Clock::now();

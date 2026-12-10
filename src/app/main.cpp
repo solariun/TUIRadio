@@ -281,8 +281,12 @@ int serve(app::Radio& radio, const app::Options& o) {
             radio.snapshot(s);
             const double bytes = static_cast<double>(share.bytesSent());
             const std::uint64_t offered = share.blocksOffered(), dropped = share.blocksDropped();
-            std::printf("t=%.0fs  %s  %.6f MHz  %.3f MS/s  %d client%s  %.1f MB/s out  %s%s\n", now - t0,
-                        app::printable(radio.sourceName()).c_str(), s.centerHz / 1e6, s.sampleRate / 1e6, share.clients(),
+            const int n = share.decimation();
+            char rate[80];
+            if (n > 1) std::snprintf(rate, sizeof rate, "%.3f MS/s (device %.3f MS/s / %d)", s.sampleRate / n / 1e6, s.sampleRate / 1e6, n);
+            else std::snprintf(rate, sizeof rate, "%.3f MS/s", s.sampleRate / 1e6);
+            std::printf("t=%.0fs  %s  %.6f MHz  %s  %d client%s  %.1f MB/s out  %s%s\n", now - t0,
+                        app::printable(radio.sourceName()).c_str(), s.centerHz / 1e6, rate, share.clients(),
                         share.clients() == 1 ? "" : "s", lastLine > 0 ? (bytes - lastBytes) / (now - lastLine) / 1e6 : 0.0,
                         app::dropStatus(dropped - lastDropped, offered - lastOffered, dropped).c_str(),
                         s.sourceDown ? ("  RECEIVER LOST: " + app::printable(s.sourceStatus)).c_str() : "");

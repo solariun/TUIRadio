@@ -193,7 +193,9 @@ std::unique_ptr<Source> makeRtlSource(int index);  // index into RtlSdr::find()
 std::unique_ptr<Source> makeHackRfSource(int index);
 std::unique_ptr<Source> makeMsiSource(int index);  // index into HackRf::find()
 // rtl_tcp (or a TUIRadio server): maxHz / rate / center from its beacon (0 = the defaults).
-std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0);
+// minRate / maxRate: the rates its server's beacon offers (D53); 0 = not told.
+std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz = 0, double rate = 0, double center = 0, double minRate = 0,
+                                      double maxRate = 0);
 
 // The rates Settings > Sample rate offers for receiver `id` ("rtl:", "hackrf:",
 // "msi:"; a network receiver, "tcp:", gets its server's receiver's list, told

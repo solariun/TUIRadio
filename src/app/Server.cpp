@@ -152,6 +152,8 @@ std::string beaconText(const ServerInfo& i) {
     s += "rate=" + num(i.sampleRate) + "\n";
     s += "min=" + num(i.minHz) + "\n";
     s += "max=" + num(i.maxHz) + "\n";
+    s += "rate_min=" + num(i.minRate) + "\n";
+    s += "rate_max=" + num(i.maxRate) + "\n";
     s += "clients=" + std::to_string(i.clients) + "\n";
     s += "max_clients=" + std::to_string(i.maxClients) + "\n";
     s += "version=" + clean(i.version) + "\n";
@@ -184,6 +186,8 @@ bool parseBeacon(const char* data, std::size_t n, ServerInfo& out) {
         else if (k == "rate" && toNumber(v, 0, 1e9, d)) r.sampleRate = d;
         else if (k == "min" && toNumber(v, 0, 1e11, d)) r.minHz = d;
         else if (k == "max" && toNumber(v, 0, 1e11, d)) r.maxHz = d;
+        else if (k == "rate_min" && toNumber(v, 0, 1e9, d)) r.minRate = d;
+        else if (k == "rate_max" && toNumber(v, 0, 1e9, d)) r.maxRate = d;
         else if (k == "clients" && toNumber(v, 0, 1000, d)) r.clients = static_cast<int>(d);
         else if (k == "max_clients" && toNumber(v, 0, 1000, d)) r.maxClients = static_cast<int>(d);
     }
