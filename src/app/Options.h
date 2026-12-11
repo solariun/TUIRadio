@@ -53,7 +53,7 @@ struct Options {
     std::string decoder;     // --decoder cw|rtty|psk|navtex|dsc|hell
     bool fresh;              // --fresh: ignore the saved settings
     std::string locator;     // --locator GRID (e.g. JO21): distances and bearings
-    double upconverter;      // --upconverter HZ (e.g. 125M): HF converter's LO (0 = none)
+    double upconverter;      // the converter offset, signed (D56): --upconverter HZ (> 0), --lnb HZ (< 0: -LO); 0 = none
     std::string backup;      // --backup FILE: copy the settings there and exit
     std::string restore;     // --restore FILE: settings from FILE, then start
     // The VARA HF decoder (--vara-...); see decoders/vara/VaraOptions.h.

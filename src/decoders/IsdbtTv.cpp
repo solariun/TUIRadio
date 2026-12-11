@@ -605,6 +605,7 @@ std::vector<Service> IsdbtDecoder::services() const {
         v.label = s.name.empty() ? "Service " + std::to_string(s.id) : s.name;
         v.detail = s.present.valid ? s.present.name : std::string(s.videoPid() ? "TV" : "radio");
         v.audio = s.audioPid() != 0;
+        v.video = s.videoPid() != 0;
         v.selected = s.id == m.shown;
         out.push_back(v);
     }

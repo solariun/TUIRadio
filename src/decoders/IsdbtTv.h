@@ -72,7 +72,18 @@ struct TvInfo {
     std::vector<std::complex<float> > constellation;  // the last symbol's data carriers
 };
 
-class IsdbtDecoder : public Decoder {
+// What every digital TV decoder (ISDB-T, DVB-T2, DATV) gives the program:
+// what it receives, and its transport stream for a recording.
+class TvDecoder : public Decoder {
+public:
+    virtual TvInfo tv() const = 0;
+    // Every transport-stream packet recovered (188 bytes each), for a
+    // recording; off by default.
+    virtual void setKeepTs(bool on) = 0;
+    virtual void takeTs(std::vector<unsigned char>& bytes) = 0;
+};
+
+class IsdbtDecoder : public TvDecoder {
 public:
     IsdbtDecoder();
     ~IsdbtDecoder();
@@ -100,8 +111,6 @@ public:
     TvInfo tv() const;
     // The last OFDM symbol's equalised data carriers (a constellation plot).
     std::vector<std::complex<float> > constellation() const;
-    // Every transport-stream packet recovered (188 bytes each), for a
-    // recording; off by default.
     void setKeepTs(bool on);
     void takeTs(std::vector<unsigned char>& bytes);
 

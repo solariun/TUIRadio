@@ -55,6 +55,7 @@
 #include <graphicx/actions.h>
 #include <graphicx/testing.h>
 
+#include "app/TvBadge.h"
 #include "app/Bands.h"
 #include "app/Bookmarks.h"
 #include "decoders/Decoder.h"
@@ -1248,6 +1249,33 @@ int main() {
             check(screen.contains("TV 14") && screen.contains("TUIRadio Demo") && screen.contains("16QAM 2/3") && screen.contains("MER"),
                   "ISDB-T: the channel and network in the title, the modulation and MER in the signal table");
             check(screen.contains("constellation") && screen.contains("Station clock"), "ISDB-T: the constellation, the station's clock");
+            {  // The channel badge (D54, §6k): big letters over the picture's top-left corner for 5 s; Space is not Mute here
+                auto badgeCells = [&]() {
+                    const gfx::Theme& th = ui.app().theme();
+                    int n = 0;
+                    for (int y = 0; y < screen.rows(); ++y)
+                        for (int x = 0; x < screen.columns(); ++x) {
+                            const gfx::ui::Cell& c = screen.at(x, y);
+                            const bool block = c.ch == 0x2580 || c.ch == 0x2584 || c.ch == 0x2588 || (c.ch >= 0x2596 && c.ch <= 0x259F);
+                            const bool ink = c.fg == th.accent || c.fg == th.text, inkBg = c.bg == th.accent || c.bg == th.text;
+                            if (block && ((ink && c.bg == th.panel) || (c.fg == th.panel && inkBg))) ++n;
+                        }
+                    return n;
+                };
+                screen.key('p');  // (the radio's view, then the big panel again: the badge comes back)
+                run(ui, screen, 0.5);
+                screen.key('p');
+                run(ui, screen, 0.5);
+                const int on = badgeCells();
+                check(on > 40, "D54: entering the big panel shows the channel badge in big letters (number and name)", std::to_string(on) + " badge cells");
+                run(ui, screen, app::kTvBadgeSeconds + 1);
+                const int off = badgeCells();
+                check(off == 0, "D54: the badge goes after 5 s", std::to_string(off) + " badge cells");
+                const bool mutedBefore = radio.settings().muted;
+                screen.key(' ');
+                run(ui, screen, 0.5);
+                check(radio.settings().muted == mutedBefore, "D54: Space in the big panel steps the programme, it does not mute");
+            }
             {  // Record TS: the multiplex into a .ts file (here into the test's folder; the menu's goes to the Recorder's)
                 std::string e, path;
                 const bool started = radio.startTsRecording(std::string(dir) + "/mux", e, true, &path);

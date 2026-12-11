@@ -245,6 +245,14 @@ bin/test_server: build/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+bin/test_tvbadge: build/tests/test_tvbadge.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+bin/test_datvtv: build/tests/test_datvtv.o $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_AUDIO)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 # A DVB-T2 multiplex with sound as a raw IQ file (no antenna needed; docs/DVB-T2.md).
 bin/dvbt2-testfile: build/tools/dvbt2-testfile.o $(LIB_DTV) $(LIB_DSP)
 	@mkdir -p bin

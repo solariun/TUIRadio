@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "app/Options.h"
 #include "app/Radio.h"
 #include "app/Server.h"
 #include "app/ServerRadio.h"
@@ -351,6 +352,87 @@ int main() {
         radio.stop();
     }
 
+    // ---- D56 (§6m): the converter offset is signed: > 0 an HF upconverter, < 0 an LNB
+    {
+        std::unique_ptr<Source> src = makeDemoSource(2.048e6, 100e6, false);
+        Source* stick = src.get();
+        Radio radio(std::move(src), audio::AudioOutput::createNull());
+        RadioSettings rs;
+        rs.frequency = 100e6;
+        std::string e;
+        const bool started = radio.start(rs, e);
+        const double top = radio.maxFrequency();
+        radio.setCenterOnDial(true);
+        radio.setUpconverter(-9750e6);
+        check(started && std::fabs(radio.maxFrequency() - (top + 9750e6)) < 1, "D56: an LNB raises the dial's top by its oscillator",
+              std::to_string(top) + " -> " + std::to_string(radio.maxFrequency()));
+        radio.tune(10491.5e6);
+        check(std::fabs(radio.settings().frequency - 10491.5e6) < 1 && std::fabs(stick->centerFrequency() - 741.5e6) < 1,
+              "D56: QO-100's 10491.5 MHz on the dial tunes the receiver to 741.5 MHz", std::to_string(stick->centerFrequency()));
+        radio.tune(145e6);
+        check(std::fabs(stick->centerFrequency() - 145e6) < 1, "D56: below the LNB's oscillator the receiver is tuned directly",
+              std::to_string(stick->centerFrequency()));
+        radio.setUpconverter(125e6);
+        radio.tune(7.1e6);
+        check(std::fabs(stick->centerFrequency() - 132.1e6) < 1 && std::fabs(radio.maxFrequency() - top) < 1,
+              "D56: an upconverter as before: 7.1 MHz at 132.1 MHz, the top unchanged", std::to_string(stick->centerFrequency()));
+        radio.tune(145e6);
+        check(std::fabs(stick->centerFrequency() - 145e6) < 1, "D56: an upconverter leaves 65 MHz and up alone");
+        radio.setUpconverter(-1e12);
+        radio.tune(100e6);
+        check(std::fabs(radio.maxFrequency() - top) < 1 && std::fabs(stick->centerFrequency() - 100e6) < 1,
+              "D56: an offset out of range is none");
+        radio.setUpconverter(std::nan(""));
+        check(std::fabs(radio.maxFrequency() - top) < 1, "D56: a NaN offset is none");
+        // The receiver's rate changed with an LNB: still tuned through it.
+        radio.setUpconverter(-9750e6);
+        radio.tune(10491.5e6);
+        radio.setSampleRate(2.4e6);
+        check(std::fabs(stick->centerFrequency() - 741.5e6) < 1 && std::fabs(radio.settings().frequency - 10491.5e6) < 1,
+              "D56: a new sample rate with an LNB tunes through it", std::to_string(stick->centerFrequency()));
+        Options o;
+        const char* argv1[] = {"tuiradio", "--lnb", "9750M"};
+        const std::string err1 = app::parse(3, const_cast<char**>(argv1), o);
+        check(err1.empty() && std::fabs(o.upconverter + 9750e6) < 1, "D56: --lnb 9750M is an offset of -9750 MHz", err1);
+        Options o2;
+        const char* argv2[] = {"tuiradio", "--lnb", "-5M"};
+        check(!app::parse(3, const_cast<char**>(argv2), o2).empty(), "D56: --lnb refuses a negative oscillator");
+    }
+    // D56: the converter set before start() (as main does with the saved
+    // one): a saved QO-100 dial is kept, the receiver below the LNB.
+    {
+        std::unique_ptr<Source> src = makeDemoSource(2.048e6, 100e6, false);
+        Source* stick = src.get();
+        Radio radio(std::move(src), audio::AudioOutput::createNull());
+        radio.setUpconverter(-9750e6);
+        RadioSettings rs;
+        rs.frequency = 10491.5e6;
+        std::string e;
+        const bool started = radio.start(rs, e);
+        check(started && std::fabs(radio.settings().frequency - 10491.5e6) < 1 &&
+                  std::fabs(stick->centerFrequency() - (741.5e6 - 2.048e6 / 4)) < 1,
+              "D56: an LNB set before start keeps the saved dial; the receiver tuned through it",
+              std::to_string(radio.settings().frequency) + " / " + std::to_string(stick->centerFrequency()));
+    }
+    // D56: a recording keeps its own centre when the converter changes.
+    {
+        char tmpl[] = "/tmp/tuiradio-d56-XXXXXX";
+        const int fd = ::mkstemp(tmpl);
+        const std::vector<unsigned char> zeros(2 * 48000, 127);
+        const bool written = fd >= 0 && ::write(fd, &zeros[0], zeros.size()) == static_cast<ssize_t>(zeros.size());
+        if (fd >= 0) ::close(fd);
+        Radio radio(makeFileSource(tmpl, 48000, 100e6), audio::AudioOutput::createNull());
+        RadioSettings rs;
+        rs.frequency = 100e6;
+        std::string e;
+        const bool started = written && radio.start(rs, e);
+        radio.setUpconverter(125e6);
+        radio.setUpconverter(-9750e6);
+        check(started && std::fabs(radio.settings().frequency - 100e6) < 48000,
+              "D56: a recording's dial stays in its span when the converter changes", std::to_string(radio.settings().frequency));
+        radio.stop();
+        ::unlink(tmpl);
+    }
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

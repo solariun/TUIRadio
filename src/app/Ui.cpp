@@ -87,6 +87,7 @@
 #include "../decoders/Js8.h"
 #include "../decoders/IsdbtTv.h"
 #include "../decoders/Dvbt2Tv.h"
+#include "TvBadge.h"
 #include "../decoders/Rtty.h"
 #include "../dsp/Propagation.h"
 #include "../dsp/SpectrumTools.h"
@@ -124,6 +125,20 @@ const int kModeCount = 9;
 // The spectrum and waterfall strip over a full view (p): its rows, the
 // spectrum's share.
 const int kStripRows = 9, kStripSpectrumRows = 4;
+
+// Converters (Offset mode, D56): none, custom (signed: < 0 an LNB), the
+// usual HF upconverters, and the Ku LNB QO-100 receivers use.
+const char* const kOffsetModes[] = {"None", "Custom", "SpyVerter (120 MHz)", "Ham It Up (125 MHz)", "LNB 9750 MHz (QO-100, Ku)"};
+const double kOffsetMhz[] = {0, 0, 120, 125, -9750};
+const int kOffsetModeCount = sizeof(kOffsetMhz) / sizeof(kOffsetMhz[0]);
+const double kOffsetLowestMhz = -app::kMaxLnbHz / 1e6, kOffsetHighestMhz = app::kMaxUpconverterHz / 1e6;
+const double kOffsetSameMhz = 1e-6;  // a saved offset is a preset's within this
+int offsetModeFor(double mhz) {
+    if (mhz == 0) return 0;
+    for (int i = 2; i < kOffsetModeCount; ++i)
+        if (std::fabs(mhz - kOffsetMhz[i]) < kOffsetSameMhz) return i;
+    return 1;
+}
 
 std::string clientsText(int n) { return std::to_string(n) + (n == 1 ? " client" : " clients"); }
 
@@ -294,16 +309,34 @@ struct Ui::Impl {
     Table tvSignal;
     Scatter tvIq;
     bool tvFull = true;                   // the TV screen shown (else the usual one)
+    // The big panel's channel badge (D54, §6k): shown until tvBadgeUntil
+    // (pcNow), from entering the big panel or a change of its text.
+    TvBadge tvBadge;
+    double tvBadgeUntil = 0;
+    unsigned tvChosenId = 0;  // Space's last choice, and when
+    double tvChosenAt = -1e9;
+    static constexpr double kTvChoiceFreshSeconds = 2;
+    bool tvWasScreen = false;
+    bool tvBadgeOn() const { return tvScreen() && pcNow() < tvBadgeUntil && tvBadge.shown(); }
+    void nextTvService();  // Space in the big panel
     std::shared_ptr<const dec::Decoder::VideoFrame> tvShownFrame;
-    // A TV decoder (ISDB-T, DVB-T2) on, and its channels.
+    // A TV decoder (ISDB-T, DVB-T2, DATV) on, and its channels.
     bool tvOn() const { return snap.decoderOn && isTvKind(snap.decoderKind); }
-    static bool isTvKind(dec::Kind k) { return k == dec::Kind::Isdbt || k == dec::Kind::Dvbt2; }
+    static bool isTvKind(dec::Kind k) { return dec::isTvKind(k); }
+    // ISDB-T and DVB-T2 have a channel plan (the arrows step channels, n
+    // scans them); DATV has none: the arrows tune and n scans as usual.
+    bool tvChannels() const { return tvOn() && snap.decoderKind != dec::Kind::Datv; }
     const std::vector<dec::TvChannel>& tvChannelList() const {
-        return snap.decoderKind == dec::Kind::Dvbt2 ? dec::dvbtChannels() : dec::isdbtChannels();
+        static const std::vector<dec::TvChannel> none;
+        return snap.decoderKind == dec::Kind::Dvbt2 ? dec::dvbtChannels() : snap.decoderKind == dec::Kind::Isdbt ? dec::isdbtChannels() : none;
     }
     bool tvNear(double hz, dec::TvChannel& ch, double within = 150e3) const {
-        return snap.decoderKind == dec::Kind::Dvbt2 ? dec::dvbtChannelNear(hz, ch, within) : dec::isdbtChannelNear(hz, ch, within);
+        return snap.decoderKind == dec::Kind::Dvbt2   ? dec::dvbtChannelNear(hz, ch, within)
+               : snap.decoderKind == dec::Kind::Isdbt ? dec::isdbtChannelNear(hz, ch, within)
+                                                      : false;
     }
+    // The panel's names: "DVB-T2", "ISDB-T", "DATV".
+    std::string tvStandard() const { return dec::kindTitle(snap.decoderKind); }
     bool tvScreen() const { return decoderShown && tvOn() && tvFull; }
     bool tvMiniOn() const { return decoderShown && tvOn() && !tvFull; }
     void updateTv(const Theme& t);
@@ -322,7 +355,9 @@ struct Ui::Impl {
     // one it opened on stays silent, and offers a receiver fast enough
     // (DVB-T2 on an RTL-SDR: the HackRF, if one is plugged in).
     std::string tvSavedHz;       // as in the store (written when it changes)
-    static const char* tvChannelKey(dec::Kind k) { return k == dec::Kind::Dvbt2 ? "tv_channel_dvbt2" : "tv_channel_isdbt"; }
+    static const char* tvChannelKey(dec::Kind k) {
+        return k == dec::Kind::Dvbt2 ? "tv_channel_dvbt2" : k == dec::Kind::Datv ? "tv_channel_datv" : "tv_channel_isdbt";
+    }
     void decoderRefused(dec::Kind kind, const std::string& reason);
     unsigned refusalsSeen = 0;  // snap.decoderRefusals already shown
     void tvTick();
@@ -1013,6 +1048,13 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
             ch = dec::dvbtChannels()[8];  // (outside the TV bands: channel 21, 474 MHz)
         if (std::fabs(ch.hz - radio.settings().frequency) > 1e3) tune(ch.hz, false);
     }
+    if (kind == dec::Kind::Datv) {  // (no channel plan: it stays where it is tuned)
+        tvFull = store.get("tv_screen", "1") == "1";
+        tvShownFrame.reset();
+        tvPicture.image = Image();
+        tvMini.image = Image();
+        tvIq.points.clear();
+    }
     if (isTvKind(kind)) {
         tvSavedHz = store.get(tvChannelKey(kind), "");
     }
@@ -1593,6 +1635,24 @@ void Ui::Impl::stepService(int dir) {
         if (sv[i].selected) cur = static_cast<int>(i);
     int next = (cur + dir + static_cast<int>(sv.size())) % static_cast<int>(sv.size());
     unsigned id = sv[static_cast<size_t>(next)].id;
+    radio.decoderCommand([id](dec::Decoder& d) { d.selectService(id); });
+}
+
+void Ui::Impl::nextTvService() {
+    services = radio.decoderServices();
+    // The decoder's list may not show the last choice yet (Radio refreshes
+    // it every few blocks): a press soon after the last one goes on from it.
+    if (pcNow() - tvChosenAt < kTvChoiceFreshSeconds)
+        for (size_t k = 0; k < services.size(); ++k) services[k].selected = services[k].id == tvChosenId;
+    const int i = app::nextTvService(services);
+    if (i < 0) {
+        say("No programmes found in this channel yet");
+        return;
+    }
+    for (size_t k = 0; k < services.size(); ++k) services[k].selected = static_cast<int>(k) == i;  // (a second Space goes one further)
+    const unsigned id = services[static_cast<size_t>(i)].id;
+    tvChosenId = id;
+    tvChosenAt = pcNow();
     radio.decoderCommand([id](dec::Decoder& d) { d.selectService(id); });
 }
 
@@ -2418,7 +2478,7 @@ void Ui::Impl::build() {
     recTemplate = store.get("rec_template", recTemplate);
     setRecType = store.get("rec_type", "0") == "1" ? 1 : 0;
     setOffsetMhz = store.getNumber("upconverter", 0) / 1e6;
-    setOffsetMode = setOffsetMhz <= 0 ? 0 : std::fabs(setOffsetMhz - 120) < 1e-6 ? 2 : std::fabs(setOffsetMhz - 125) < 1e-6 ? 3 : 1;
+    setOffsetMode = offsetModeFor(setOffsetMhz);
     {
         const std::string tr = store.get("trace", "shaded");
         setTrace = tr == "line" ? 0 : tr == "filled" ? 2 : tr == "ascii" ? 3 : tr == "ascii_line" ? 4 : tr == "dots" ? 5 : 1;
@@ -2686,11 +2746,18 @@ void Ui::Impl::buildLayout() {
                                                            .add(adsbTable, flex(2))
                                                            .add(adsbLog, fixed(4))));
     // The picture, or (none yet) why not, in the middle of its place.
+    // In the big panel, the channel badge over its top-left corner (D54).
     auto tvPictureArea = [this]() {
-        return stack()
-            .add(tvPicture)
-            .add(column().add(spacer(), flex()).add(tvNoPicture, fit()).add(spacer(), flex()))
-            .page([this]() { return tvPicture.image.empty() ? 1 : 0; });
+        return overlay()
+            .add(stack()
+                     .add(tvPicture)
+                     .add(column().add(spacer(), flex()).add(tvNoPicture, fit()).add(spacer(), flex()))
+                     .page([this]() { return tvPicture.image.empty() ? 1 : 0; }))
+            .add(column()
+                     .add(spacer(), fixed(1))
+                     .add(row().add(spacer(), fixed(1)).add(tvBadge.layout(), fit()).add(spacer(), flex()), fit())
+                     .add(spacer(), flex())
+                     .showIf([this]() { return tvBadgeOn(); }));
     };
     // ISDB-T / DVB-T2 TV (p): the picture, the programme and the signal beside it
     // (under it, the programme only, in narrow windows).
@@ -2763,7 +2830,7 @@ void Ui::Impl::registerActions() {
              tune(c[std::min(c.size() - 1, i + 1)].hz, false);
              return;
          }
-         if (tvOn()) {  // TV: the next channel
+         if (tvChannels()) {  // TV: the next channel
              const std::vector<dec::TvChannel>& c = tvChannelList();
              for (size_t i = 0; i < c.size(); ++i)
                  if (c[i].hz > radio.settings().frequency + 1e3) {
@@ -2777,7 +2844,7 @@ void Ui::Impl::registerActions() {
         .key(KeyRight)
         .group("Tuning")
         .label([this]() {
-            if (tvOn()) return std::string("Next TV channel");
+            if (tvChannels()) return std::string("Next TV channel");
             return snap.decoderOn && snap.decoderKind == dec::Kind::Dab ? std::string("Next DAB channel")
                                                                          : "Up one step (" + formatShort(step()) + ")";
         })
@@ -2795,7 +2862,7 @@ void Ui::Impl::registerActions() {
              tune(c[i > 0 ? i - 1 : 0].hz, false);
              return;
          }
-         if (tvOn()) {  // TV: the previous channel
+         if (tvChannels()) {  // TV: the previous channel
              const std::vector<dec::TvChannel>& c = tvChannelList();
              for (size_t i = c.size(); i-- > 0;)
                  if (c[i].hz < radio.settings().frequency - 1e3) {
@@ -2809,7 +2876,7 @@ void Ui::Impl::registerActions() {
         .key(KeyLeft)
         .group("Tuning")
         .label([this]() {
-            if (tvOn()) return std::string("Previous TV channel");
+            if (tvChannels()) return std::string("Previous TV channel");
             return snap.decoderOn && snap.decoderKind == dec::Kind::Dab ? std::string("Previous DAB channel") : std::string("Down one step");
         })
         .help("tune one step down (DAB: the previous channel)");
@@ -2884,6 +2951,11 @@ void Ui::Impl::registerActions() {
         .key('k')
         .group("Tuning")
         .enabled([this]() { return decoderPage == PageServices && !services.empty(); });
+    a.add("tv.nextService", "Next TV programme", [this]() { nextTvService(); })
+        .key(' ', "Space")
+        .group("Tuning")
+        .enabled([this]() { return tvScreen(); })
+        .help("TV big panel: the next programme with a picture in this channel (D54); elsewhere Space mutes");
     // ---- the radio
     a.add("radio.mute", "Mute", [this]() { radio.setMuted(!radio.settings().muted); })
         .key(' ', "Space")
@@ -2974,6 +3046,7 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Dstar: name = "D-STAR (header, messages, D-PRS)"; break;
             case dec::Kind::Isdbt: name = "ISDB-T TV (one-seg: Brazil, Japan, Latin America)"; break;
             case dec::Kind::Dvbt2: name = "DVB-T2 TV (Europe: Netherlands, Germany, UK ...)"; break;
+            case dec::Kind::Datv: name = "DATV (amateur TV: DVB-S / DVB-S2, QO-100)"; break;
             case dec::Kind::Mtx: name = "MTX (multi-tone data modem)"; break;
             case dec::Kind::Js8: name = "JS8 (JS8Call messages)"; break;
             case dec::Kind::FreeDv: name = "FreeDV (digital voice: 1600, 700D, 700E)"; break;
@@ -3056,6 +3129,7 @@ void Ui::Impl::registerActions() {
     decoderIds.push_back("adsb.view");
     decoderIds.push_back("js8.view");
     decoderIds.push_back("tv.view");
+    decoderIds.push_back("tv.nextService");
     decoderIds.push_back("tv.pixels");
     decoderIds.push_back("tv.record");
     decoderIds.push_back("ftx.dashboard");
@@ -3135,7 +3209,7 @@ void Ui::Impl::registerActions() {
         .label([this]() { return scanKind == ScanMemories ? std::string("Stop scanning the memories") : std::string("Scan the memories"); });
     a.add("scan.band", "Scan", [this]() {
          if (scanKind != ScanOff) stopScan();
-         else startScan(tvOn() ? ScanTv : ScanBand);
+         else startScan(tvChannels() ? ScanTv : ScanBand);
      }).key('n').group("Memories").help("scan this band (ISDB-T / DVB-T2 on: every TV channel; again: stop)");
     a.add("label", "Label", [this]() { labelHere(); }).key('l').group("Memories").help("label this frequency on the spectrum");
     a.add("log", "Log", [this]() { logHere(); }).key('L').group("Memories").help("log what you hear");
@@ -3306,9 +3380,6 @@ std::vector<std::string> traceNames() {
     return n;
 }
 
-// Upconverters (Offset mode): none, custom, then the usual HF ones.
-const char* const kOffsetModes[] = {"None", "Custom", "SpyVerter (120 MHz)", "Ham It Up (125 MHz)"};
-const double kOffsetMhz[] = {0, 0, 120, 125};
 
 }  // namespace
 
@@ -3395,7 +3466,7 @@ void Ui::Impl::buildSettings() {
     settings.check("IQ correction", &setIqCorr)
         .check("Invert IQ", &setInvert)
         .choice("Offset mode", offsets, &setOffsetMode)
-        .number("Offset (MHz)", &setOffsetMhz, 0, 10000, 0.1, 3)
+        .number("Offset (MHz)", &setOffsetMhz, kOffsetLowestMhz, kOffsetHighestMhz, 0.1, 3)
         .section("Radio", true)
         .choice("Mode", modeNames, &setModeIdx)
         .add("Bandwidth", bandwidth)
@@ -3867,12 +3938,12 @@ void Ui::Impl::applySetting(const std::string& label) {
     } else if (label == "Invert IQ") {
         radio.setInvertIq(setInvert);
     } else if (label == "Offset mode") {
-        const int i = std::max(0, std::min(3, setOffsetMode));
+        const int i = std::max(0, std::min(kOffsetModeCount - 1, setOffsetMode));
         if (i != 1) setOffsetMhz = kOffsetMhz[i];
         radio.setUpconverter(setOffsetMhz * 1e6);
         store.setNumber("upconverter", setOffsetMhz * 1e6);
     } else if (label == "Offset (MHz)") {
-        setOffsetMode = setOffsetMhz > 0 ? 1 : 0;
+        setOffsetMode = offsetModeFor(setOffsetMhz);
         radio.setUpconverter(setOffsetMhz * 1e6);
         store.setNumber("upconverter", setOffsetMhz * 1e6);
     } else if (label == "Mode") {
@@ -4784,9 +4855,10 @@ void Ui::Impl::updateTv(const Theme& t) {
         tvShownFrame = f;
     }
     std::shared_ptr<const dec::TvInfo> info = radio.tvInfo();
+    if (!decoderShown || decoderPage != PageServices) services = radio.decoderServices();  // (the badge's position, Space)
     const double hz = radio.settings().frequency;
     dec::TvChannel ch;
-    std::string title = snap.decoderKind == dec::Kind::Dvbt2 ? "DVB-T2 TV" : "TV";
+    std::string title = snap.decoderKind == dec::Kind::Dvbt2 ? "DVB-T2 TV" : snap.decoderKind == dec::Kind::Datv ? "DATV" : "TV";
     const double tvWithin = snap.decoderKind == dec::Kind::Dvbt2 ? 4e6 : 3e6;  // (in the channel: tuned by hand too)
     if (tvNear(hz, ch, tvWithin)) title += fmt(" %.0f", static_cast<double>(ch.number));
     title += " \xC2\xB7 " + formatShort(hz);
@@ -4795,11 +4867,34 @@ void Ui::Impl::updateTv(const Theme& t) {
                  printable(info->serviceName, false, 60) + (info->encrypted ? " (encrypted)" : "");
     if (info && !info->network.empty()) title += " \xC2\xB7 " + printable(info->network, false, 60);
     tvPanel.title = title;
+    // The channel badge (D54): its text, and 5 s more on a change or on
+    // entering the big panel.
+    {
+        std::string number, name;
+        if (info && info->serviceId) {
+            int position = 0;
+            for (size_t i = 0; i < services.size(); ++i)
+                if (services[i].id == info->serviceId) position = static_cast<int>(i) + 1;
+            number = tvBadgeNumber(info->lcn, position);
+            name = info->serviceName.empty() ? "Service " + std::to_string(info->serviceId) : info->serviceName;
+        }
+        const std::string before = tvBadge.text();
+        tvBadge.setChannel(number, name);
+        // (the picture's place, from the last layout: the badge's shares are of it)
+        const Rect area = tvPicture.bounds.width > 0 ? tvPicture.bounds : tvNoPicture.bounds;
+        tvBadge.setArea(area.width, area.height);
+        tvBadge.setColors(t.accent, t.text);
+        const bool screen = tvScreen();
+        if ((screen && !tvWasScreen) || tvBadge.text() != before) tvBadgeUntil = pcNow() + kTvBadgeSeconds;
+        tvWasScreen = screen;
+    }
     std::string now;
     if (!info || !snap.decoder.locked) {
-        now = snap.decoder.info.empty() ? "Searching for " + std::string(snap.decoderKind == dec::Kind::Dvbt2 ? "DVB-T2" : "ISDB-T")
+        now = snap.decoder.info.empty() ? "Searching for " + tvStandard()
                                         : snap.decoder.info;
-        if (tvPicture.image.empty()) {
+        if (tvPicture.image.empty() && !tvChannels()) {  // DATV
+            now += "\nTune to the carrier's centre; the symbol rate and the standard are found (Settings > Decoder sets them).";
+        } else if (tvPicture.image.empty()) {
             now += scanKind == ScanTv ? "\nScanning the TV channels (n stops)." : "\nn scans every channel; Left / Right change channel.";
             if (snap.decoder.info.compare(0, 3, "No ") == 0)
                 now += "\nA UHF TV antenna is needed (an FM or VHF antenna hears little here).";
@@ -4832,7 +4927,7 @@ void Ui::Impl::updateTv(const Theme& t) {
     tvNoPicture.text = why;
     tvMiniNote.text = why;
     {
-        std::string mini = snap.decoderKind == dec::Kind::Dvbt2 ? "DVB-T2" : "TV";
+        std::string mini = snap.decoderKind == dec::Kind::Isdbt ? "TV" : tvStandard();
         if (tvNear(hz, ch, tvWithin)) mini += fmt(" %.0f", static_cast<double>(ch.number));
         if (info && !info->serviceName.empty()) mini += " \xC2\xB7 " + printable(info->serviceName, false, 40);
         tvMiniPanel.title = mini + " \xC2\xB7 p: big";
@@ -5923,6 +6018,7 @@ void Ui::Impl::update() {
         }
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) updateAdsb(t);
         if (tvScreen() || tvMiniOn()) updateTv(t);
+        else tvWasScreen = false;  // (the badge shows again when the big panel comes back)
         if (ft8MapOn()) updateFt8Map(t);
         if (ftxDashScreen()) updateFtxDash();
         if (js8Screen()) updateJs8();

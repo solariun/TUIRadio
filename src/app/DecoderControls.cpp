@@ -14,12 +14,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 #include "../decoders/Adsb.h"
 #include "../decoders/Ais.h"
 #include "../decoders/Ax25.h"
 #include "../decoders/Cw.h"
+#include "../decoders/DatvTv.h"
 #include "../decoders/Fax.h"
 #include "../decoders/Ft8.h"
 #include "../decoders/Dstar.h"
@@ -175,6 +177,21 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
             c.push_back(text("ft_mycall", "My call"));
             c.push_back(onOff("ft_explain", "Explain messages"));
             break;
+        case dec::Kind::Datv: {  // (D55: Auto finds both; a value set skips the search)
+            std::vector<std::string> names(1, "Auto");
+            std::vector<double> rates(1, 0);
+            const std::vector<double>& ladder = dec::datvSymbolRates();
+            for (size_t i = 0; i < ladder.size(); ++i) {
+                char b[32];
+                if (ladder[i] >= 1e6) std::snprintf(b, sizeof b, "%g MS/s", ladder[i] / 1e6);
+                else std::snprintf(b, sizeof b, "%g kS/s", ladder[i] / 1e3);
+                names.push_back(b);
+                rates.push_back(ladder[i]);
+            }
+            c.push_back(choice("datv_sr", "Symbol rate", names, rates));
+            c.push_back(choice("datv_std", "Standard", {"Auto", "DVB-S", "DVB-S2"}, {0, 1, 2}));
+            break;
+        }
         case dec::Kind::FreeDv:
             c.push_back(choice("fdv_mode", "FreeDV mode", {"Auto", "1600", "700D", "700E"}, {0, 1, 2, 3}));
             c.push_back(onOff("fdv_squelch", "Squelch"));
@@ -326,6 +343,13 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
                 if (get(v, "ft_lo") > 0 && get(v, "ft_hi") > get(v, "ft_lo")) x->setBand(get(v, "ft_lo"), get(v, "ft_hi"));
                 std::map<std::string, std::string>::const_iterator call = v.texts.find("ft_mycall");
                 if (call != v.texts.end() && !call->second.empty()) x->setMyCall(call->second);
+            }
+            break;
+        case dec::Kind::Datv:
+            if (dec::DatvDecoder* x = dynamic_cast<dec::DatvDecoder*>(&d)) {
+                x->setSymbolRate(get(v, "datv_sr"));
+                const int st = static_cast<int>(get(v, "datv_std"));
+                x->setStandard(st == 1 ? dtv::datv::Standard::DvbS : st == 2 ? dtv::datv::Standard::DvbS2 : dtv::datv::Standard::Auto);
             }
             break;
         case dec::Kind::FreeDv:

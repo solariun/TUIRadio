@@ -207,7 +207,7 @@ double Radio::offset() const { return settings_.frequency - center_; }
 bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
     settings_ = s;
     if (!std::isfinite(settings_.frequency)) settings_.frequency = RadioSettings().frequency;
-    settings_.frequency = std::max(24e3, std::min(source_->maxFrequency(), settings_.frequency));
+    settings_.frequency = std::max(24e3, std::min(dialTop(), settings_.frequency));
     std::string audioError;
     if (!audio_->open(48000, audioError)) {
         // No sound is not fatal: keep the radio running silently.
@@ -226,7 +226,8 @@ bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
     const bool transceiver = source_->audioSource();
     center_ = source_->tunable() && !transceiver ? settings_.frequency - rate / 4 : source_->centerFrequency();
     if (source_->tunable() && !transceiver && center_ <= 0) center_ = settings_.frequency + rate / 4;
-    if (source_->tunable() && !transceiver) source_->setCenterFrequency(center_);
+    const double shift = source_->tunable() && !transceiver ? hardwareFrequency(center_) - center_ : 0;  // (D56)
+    if (source_->tunable() && !transceiver) setDialCenter(center_);
     sourceDown_ = false;
     sourceStatus_.clear();
     if (!source_->start(error)) {
@@ -240,7 +241,7 @@ bool Radio::start(const RadioSettings& s, std::string& error, bool keepTrying) {
         error.clear();
     } else {
         applySourceSettings();
-        center_ = source_->centerFrequency();
+        center_ = source_->centerFrequency() - shift;
         if (transceiver && center_ > 0) settings_.frequency = center_;
     }
     lastBlockAt_ = steadySeconds();
@@ -284,7 +285,7 @@ void Radio::applyStages() {
 bool Radio::reopenSource(std::string& error) {
     source_->stop();
     source_->queue().clear();
-    if (source_->tunable() && !source_->audioSource() && center_ > 0) source_->setCenterFrequency(center_);
+    if (source_->tunable() && !source_->audioSource() && center_ > 0) source_->setCenterFrequency(hardwareFrequency(center_));
     if (!source_->start(error)) {
         source_->stop();
         return false;
@@ -319,7 +320,10 @@ void Radio::watchLoop() {
             sourceStatus_.clear();
             ++reconnects_;
             lastBlockAt_ = steadySeconds();
-            center_ = source_->centerFrequency();
+            if (source_->tunable() && !source_->audioSource() && center_ > 0)
+                center_ = source_->centerFrequency() - (hardwareFrequency(center_) - center_);  // (through the converter, D56)
+            else
+                center_ = source_->centerFrequency();
             receiverDirty_ = true;
         } else {
             sourceStatus_ = printable(error.empty() ? std::string("the receiver does not answer") : error, false, 200);
@@ -474,7 +478,7 @@ void Radio::tune(double hz) {
 }
 
 void Radio::tuneLocked(double hz) {
-    hz = std::max(24e3, std::min(source_->maxFrequency(), hz));
+    hz = std::max(24e3, std::min(dialTop(), hz));
     if (!source_->tunable()) {
         // A recording: only inside its span.
         double half = source_->sampleRate() / 2 * 0.95;
@@ -496,8 +500,7 @@ void Radio::tuneLocked(double hz) {
     if (source_->tunable() && move) {
         center_ = centerOnDial_ ? hz : hz - rate / 4;
         if (center_ < 0) center_ = hz + rate / 4;
-        source_->setCenterFrequency(hardwareFrequency(center_));
-        center_ = source_->centerFrequency() - (hardwareFrequency(center_) - center_);
+        setDialCenter(center_);
         flushAudio_ = true;
     }
     receiverDirty_ = true;
@@ -506,12 +509,10 @@ void Radio::tuneLocked(double hz) {
 
 void Radio::tuneCenter(double hz) {
     std::lock_guard<std::mutex> lock(mutex_);
-    hz = std::max(24e3, std::min(source_->maxFrequency(), hz));
+    hz = std::max(24e3, std::min(dialTop(), hz));
     if (!source_->tunable()) return;  // (a recording: its centre is its own)
     settings_.frequency = hz;
-    center_ = hz;
-    source_->setCenterFrequency(hardwareFrequency(center_));
-    center_ = source_->centerFrequency() - (hardwareFrequency(center_) - center_);
+    setDialCenter(hz);
     flushAudio_ = true;
     receiverDirty_ = true;
     decoderReset_ = true;
@@ -652,8 +653,7 @@ bool Radio::setSampleRate(double hz) {
     if (source_->tunable()) {
         center_ = settings_.frequency - (centerOnDial_ ? 0 : source_->sampleRate() / 4);
         if (center_ <= 0) center_ = settings_.frequency + source_->sampleRate() / 4;
-        source_->setCenterFrequency(center_);
-        center_ = source_->centerFrequency();
+        setDialCenter(center_);
     }
     receiverDirty_ = true;
     return true;
@@ -767,7 +767,10 @@ std::vector<double> Radio::scopeSpans() const { return source_->scopeSpans(); }
 double Radio::scopeSpan() const { return source_->scopeSpan(); }
 bool Radio::setScopeSpan(double hz) { return source_->setScopeSpan(hz); }
 
-double Radio::maxFrequency() const { return source_->maxFrequency(); }
+double Radio::maxFrequency() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return dialTop();
+}
 std::vector<Source::RateRange> Radio::sampleRateRanges() const { return source_->sampleRateRanges(); }
 bool Radio::tunable() const { return source_->tunable(); }
 bool Radio::transceiver() const { return source_->audioSource(); }
@@ -882,8 +885,24 @@ std::string Radio::heardText(double now, double windowSeconds, bool details) con
     return printable(text, true);  // (callsigns and grids decoded from the air)
 }
 
+// The converter in front of the receiver (D56, §6m): an HF upconverter
+// (offset > 0) below kUpconverterTopHz; an LNB (offset < 0, -LO) above its LO.
 double Radio::hardwareFrequency(double dial) const {
-    return upconverter_ > 0 && dial < 65e6 ? dial + upconverter_ : dial;
+    if (upconverter_ > 0) return dial < kUpconverterTopHz ? dial + upconverter_ : dial;
+    if (upconverter_ < 0) return dial > -upconverter_ ? dial + upconverter_ : dial;
+    return dial;
+}
+
+// The receiver tuned so that the dial frequency `dialCenter` is the span's
+// centre (through the converter); center_ the dial frequency it reached.
+void Radio::setDialCenter(double dialCenter) {
+    const double shift = hardwareFrequency(dialCenter) - dialCenter;
+    source_->setCenterFrequency(dialCenter + shift);
+    center_ = source_->centerFrequency() - shift;
+}
+
+double Radio::dialTop() const {
+    return source_->maxFrequency() + (upconverter_ < 0 ? -upconverter_ : 0);
 }
 
 void Radio::setCenterOnDial(bool on) {
@@ -897,8 +916,9 @@ void Radio::setCenterOnDial(bool on) {
 void Radio::setUpconverter(double offsetHz) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        upconverter_ = offsetHz > 0 ? offsetHz : 0;
-        center_ = -1e12;  // force a retune
+        upconverter_ = std::isfinite(offsetHz) && offsetHz >= -kMaxLnbHz && offsetHz <= kMaxUpconverterHz ? offsetHz : 0;
+        if (!receiver_) return;  // before start(): start() tunes through it (a saved QO-100 dial kept)
+        if (source_->tunable()) center_ = kForceRetune;  // (a recording: its centre is its own)
     }
     tune(settings().frequency);
 }
@@ -915,13 +935,13 @@ std::shared_ptr<const dec::vara::VaraView> Radio::varaView() const {
 
 std::shared_ptr<const dec::Decoder::VideoFrame> Radio::videoFrame() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return decoderOn_ && (decoderKind_ == dec::Kind::Isdbt || decoderKind_ == dec::Kind::Dvbt2) ? video_
+    return decoderOn_ && dec::isTvKind(decoderKind_) ? video_
                                                                                                    : std::shared_ptr<const dec::Decoder::VideoFrame>();
 }
 
 std::shared_ptr<const dec::TvInfo> Radio::tvInfo() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return decoderOn_ && (decoderKind_ == dec::Kind::Isdbt || decoderKind_ == dec::Kind::Dvbt2) ? tv_ : std::shared_ptr<const dec::TvInfo>();
+    return decoderOn_ && dec::isTvKind(decoderKind_) ? tv_ : std::shared_ptr<const dec::TvInfo>();
 }
 
 bool Radio::varaConfirmed() const {
@@ -1421,7 +1441,7 @@ void Radio::applyDecoderInput() {
         savedCenterOnDial_ = true;
     }
     if (source_->tunable()) {
-        center_ = -1e12;  // placed again for the decoder's band (a recording: its centre is its own)
+        center_ = kForceRetune;  // placed again for the decoder's band (a recording: its centre is its own)
         tuneLocked(settings_.frequency);
     }
     receiverDirty_ = true;
@@ -1459,7 +1479,7 @@ void Radio::applyAudioDecoderInput(const dec::InputSpec& spec) {
         savedRate_ = source_->sampleRate();
         source_->setSampleRate(plan.rate);
         if (source_->tunable() && !source_->audioSource()) {
-            center_ = -1e12;
+            center_ = kForceRetune;
             tuneLocked(settings_.frequency);
         }
     }
@@ -1485,7 +1505,7 @@ void Radio::restoreDecoderInput() {
     savedCenterOnDial_ = false;
     inputBandwidth_ = 0;
     if (source_->tunable()) {
-        center_ = -1e12;
+        center_ = kForceRetune;
         tuneLocked(settings_.frequency);
     }
     feedStats_ = dsp::FeedStats();
@@ -1767,52 +1787,35 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             const double delay = decFifo_.size() / 2 / outRate + audio_->queuedSeconds();
             std::shared_ptr<dec::Decoder::VideoFrame> frame(new dec::Decoder::VideoFrame());
             const bool fresh = decoder_->takeVideoFrame(*frame, delay);
-            std::shared_ptr<const dec::TvInfo> info;
-            if (dec::IsdbtDecoder* tv = dynamic_cast<dec::IsdbtDecoder*>(decoder_.get())) {
-                const double now = steadySeconds();
-                if (now - tvCopiedAt_ >= 0.5 || now < tvCopiedAt_) {
-                    tvCopiedAt_ = now;
-                    info.reset(new dec::TvInfo(tv->tv()));
-                }
-            }
             std::lock_guard<std::mutex> lock(mutex_);
             if (fresh) video_ = frame;
-            if (info) tv_ = info;
         }
-        // DVB-T2: what it receives, twice a second (its picture: above).
-        if (dec::Dvbt2Decoder* t2 = dynamic_cast<dec::Dvbt2Decoder*>(decoder_.get())) {
+        // Digital TV (ISDB-T, DVB-T2, DATV): what it receives, twice a second,
+        // and the transport stream into the .ts recording.
+        if (dec::TvDecoder* tv = dynamic_cast<dec::TvDecoder*>(decoder_.get())) {
             const double now = steadySeconds();
             if (now - tvCopiedAt_ >= 0.5 || now < tvCopiedAt_) {
                 tvCopiedAt_ = now;
-                std::shared_ptr<const dec::TvInfo> info(new dec::TvInfo(t2->tv()));
+                std::shared_ptr<const dec::TvInfo> info(new dec::TvInfo(tv->tv()));
                 std::lock_guard<std::mutex> lock(mutex_);
                 tv_ = info;
             }
-        }
-        // Digital TV: the transport stream into the .ts recording.
-        {
-            dec::IsdbtDecoder* one = dynamic_cast<dec::IsdbtDecoder*>(decoder_.get());
-            dec::Dvbt2Decoder* t2 = dynamic_cast<dec::Dvbt2Decoder*>(decoder_.get());
-            if (one || t2) {
-                bool want;
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    want = tsRec_ != nullptr;
-                }
-                if (one) one->setKeepTs(want);
-                else t2->setKeepTs(want);
-                if (want) {
-                    tsBuf_.clear();
-                    if (one) one->takeTs(tsBuf_);
-                    else t2->takeTs(tsBuf_);
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    if (tsRec_ && !tsBuf_.empty()) {
-                        if (std::fwrite(&tsBuf_[0], 1, tsBuf_.size(), tsRec_) == tsBuf_.size()) {
-                            tsRecBytes_ += tsBuf_.size();
-                        } else {
-                            std::fclose(tsRec_);
-                            tsRec_ = nullptr;
-                        }
+            bool want;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                want = tsRec_ != nullptr;
+            }
+            tv->setKeepTs(want);
+            if (want) {
+                tsBuf_.clear();
+                tv->takeTs(tsBuf_);
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (tsRec_ && !tsBuf_.empty()) {
+                    if (std::fwrite(&tsBuf_[0], 1, tsBuf_.size(), tsRec_) == tsBuf_.size()) {
+                        tsRecBytes_ += tsBuf_.size();
+                    } else {
+                        std::fclose(tsRec_);
+                        tsRec_ = nullptr;
                     }
                 }
             }

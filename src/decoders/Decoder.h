@@ -91,7 +91,7 @@
 
 namespace dec {
 
-enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar, Isdbt, Dvbt2, Mtx, Js8, FreeDv };
+enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar, Isdbt, Dvbt2, Mtx, Js8, FreeDv, Datv };
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
 const char* kindTitle(Kind kind);  // as written for people: "DVB-T2", "ADS-B", "AX.25", "D-STAR" ...
@@ -170,6 +170,8 @@ InputSpec inputFor(Kind kind, double dialHz);
 // FreeDV): a program plays it in place of the receiver's.  The same as
 // makeDecoder(kind)->hasAudio(), without making one.
 bool hasOwnSound(Kind kind);
+// A digital TV decoder (ISDB-T, DVB-T2, DATV): the TV panel, TvDecoder.
+bool isTvKind(Kind kind);
 
 // What a decoder reports about the signal it is following.
 struct Status {
@@ -206,11 +208,12 @@ struct Status {
 // A station / programme a multi-service decoder offers (DAB services in an
 // ensemble, DRM's up to four services).
 struct Service {
-    Service() : id(0), audio(true), bitrateKbps(0), selected(false) {}
+    Service() : id(0), audio(true), video(false), bitrateKbps(0), selected(false) {}
     unsigned id;            // service id (DAB SId, DRM service index)
     std::string label;      // e.g. "NPO Radio 1"
     std::string detail;     // e.g. "DAB+ 96 kbit/s HE-AAC v2 stereo", "Pop music"
     bool audio;             // an audio service (else data)
+    bool video;             // it has a picture (TV): Space in the TV big panel steps between these
     int bitrateKbps;
     bool selected;
 };

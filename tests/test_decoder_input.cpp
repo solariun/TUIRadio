@@ -130,7 +130,7 @@ void testTable() {
             which += std::string(dec::kindName(all[i])) + " ";
         }
     }
-    check(all.size() == 29 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
+    check(all.size() == 30 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
     {
         std::string differ;
         for (std::size_t i = 0; i < all.size(); ++i) {
@@ -139,7 +139,7 @@ void testTable() {
         }
         check(differ.empty(), "hasOwnSound (the app plays it instead of the receiver) is each decoder's own hasAudio()", differ);
     }
-    check(iq == 10, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2; SpeedX by its profile)", iq));
+    check(iq == 11, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2 DATV; SpeedX by its profile)", iq));
     // The audio kinds keep what DecoderPlan had (mode, filter, shift).
     struct Want {
         dec::Kind k;

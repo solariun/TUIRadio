@@ -60,6 +60,11 @@ struct VaraView;
 
 namespace app {
 
+const double kUpconverterTopHz = 65e6;    // an HF upconverter converts below this
+const double kMaxUpconverterHz = 6e9;     // offsets allowed (D56)
+const double kMaxLnbHz = 30e9;
+const double kForceRetune = -1e12;  // center_ that no dial is near: the next tune moves the receiver
+
 struct RadioSettings {
     RadioSettings();
     double frequency;     // dial, Hz
@@ -270,8 +275,12 @@ public:
     // Centre the stick exactly on the dial (DAB: the 1.5 MHz ensemble must
     // fit in the span) instead of a quarter span away.
     void setCenterOnDial(bool on);
-    // An HF upconverter in front of the stick (Ham It Up etc.): frequencies
-    // below 65 MHz are tuned at frequency + offset Hz.  0 = none.
+    // A frequency converter in front of the receiver (D56, §6m), signed:
+    // > 0 an HF upconverter (Ham It Up etc.): frequencies below
+    // kUpconverterTopHz are tuned at frequency + offset; < 0 an LNB with its
+    // oscillator at -offset (QO-100: -9750 MHz): frequencies above it are
+    // tuned at frequency + offset, and maxFrequency() grows by it.  0 = none;
+    // out of [-kMaxLnbHz, kMaxUpconverterHz] or not finite = none.
     void setUpconverter(double offsetHz);
     // The Heard summary (every FT8 / FT4 / WSPR decode, band by band) over
     // the last windowSeconds, as text lines.
@@ -496,7 +505,9 @@ private:
     bool decPlaying_;
     bool centerOnDial_;
     double upconverter_;
-    double hardwareFrequency(double dial) const;  // with the upconverter
+    double hardwareFrequency(double dial) const;  // with the converter (D56)
+    void setDialCenter(double dialCenter);        // the receiver moved there through it; mutex_ held
+    double dialTop() const;                       // the receiver's top, plus an LNB's LO (mutex_ held)
     dec::HeardList heard_;                         // guarded by mutex_
     std::string ftxProto_;                         // pending slot timings (mutex_)
     std::vector<double> ftxDts_;

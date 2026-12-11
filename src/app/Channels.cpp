@@ -94,6 +94,9 @@ const Row kJs8[] = {{"160 m", 1842},   {"80 m", 3578},    {"40 m", 7078},    {"3
 // Reporter's usual activity)
 const Row kFreeDv[] = {{"80 m", 3625},   {"80 m (EU)", 3643}, {"60 m", 5403.5}, {"40 m", 7177},  {"20 m", 14236},
                        {"17 m", 18118},  {"15 m", 21313},     {"12 m", 24933},  {"10 m", 28330}};
+// DATV: QO-100's wide-band beacon (DVB-S2, 1.5 MS/s; on the dial with an
+// LNB offset of -9750 MHz, D56).  Others to be added as Gustavo confirms them.
+const Row kDatv[] = {{"QO-100 beacon", 10491500}};  // (kHz)
 // the Feld Hell Club's activity frequencies
 const Row kHell[] = {{"160 m", 1837.5},  {"80 m", 3577.5},   {"40 m", 7077.5},   {"30 m", 10137.5},
                      {"20 m", 14077.5},  {"17 m", 18102.5},  {"15 m", 21077.5},  {"12 m", 24927.5},
@@ -194,6 +197,7 @@ std::vector<Channel> make(dec::Kind k) {
             }
             return v;
         }
+        case dec::Kind::Datv: return ROWS(kDatv);
         default: return std::vector<Channel>();  // SpeedX, MTX: none yet
     }
 }
@@ -238,6 +242,7 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Dstar: return "DV simplex calling; repeaters on their outputs";
         case dec::Kind::Isdbt: return "Brazil ISDB-Tb channels (VHF 7-13, UHF 14-51)";
         case dec::Kind::Dvbt2: return "Europe TV channels (VHF 5-12, UHF 21-48)";
+        case dec::Kind::Datv: return "DATV (QO-100 with an LNB)";
     }
     return std::string();
 }

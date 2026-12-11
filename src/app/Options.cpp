@@ -92,7 +92,7 @@ void sanitize(Options& o) {
     if (r.fftSize < 256 || r.fftSize > 65536 || (r.fftSize & (r.fftSize - 1))) r.fftSize = d.fftSize;
     o.sampleRate = clampTo(o.sampleRate, kMinSampleRate, kMaxSampleRate, 2048000);
     o.fileCenter = clampTo(o.fileCenter, 0, 6e9, 100e6);
-    o.upconverter = clampTo(o.upconverter, 0, 6e9, 0);
+    o.upconverter = clampTo(o.upconverter, -kMaxLnbHz, kMaxUpconverterHz, 0);  // (signed, D56)
     o.headlessSeconds = clampTo(o.headlessSeconds, 0, 1e9, 0);
     if (o.device < 0) o.device = 0;
 }
@@ -222,7 +222,7 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;
-            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar, isdbt, dvbt2, mtx, js8, freedv";
+            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar, isdbt, dvbt2, mtx, js8, freedv, datv";
             o.decoder = v;
             ++i;
         } else if (a.compare(0, 7, "--vara-") == 0) {
@@ -260,6 +260,11 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if (a == "--upconverter" && hasValue) {
             if (!parseFrequency(v, o.upconverter)) return "--upconverter: a frequency, e.g. 125M";
+            ++i;
+        } else if (a == "--lnb" && hasValue) {
+            double lo = 0;
+            if (!parseFrequency(v, lo) || !(lo > 0)) return "--lnb: the LNB's oscillator, e.g. 9750M";
+            o.upconverter = -lo;  // (D56: a negative offset is an LNB)
             ++i;
         } else if (a == "--backup" && hasValue) {
             o.backup = v;
@@ -349,7 +354,7 @@ std::string usage() {
            "  --decoder NAME          start a decoder (d in the interface): cw, rtty, psk, navtex,\n"
            "                          dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4,\n"
            "                          wspr, dab, drm, vara, adsb, speedx, lora, meshtastic,\n"
-           "                          dstar, isdbt, dvbt2, mtx, js8, freedv; with --headless the text is printed\n"
+           "                          dstar, isdbt, dvbt2, mtx, js8, freedv, datv; with --headless the text is printed\n"
            "\n"
            "VARA HF decoder (--decoder vara; also the Settings panel's VARA section)\n"
            "  --vara-decode FILE      decode a recording (WAV or FLAC, any rate; USB audio with the\n"
@@ -373,6 +378,8 @@ std::string usage() {
            "  --fresh                 ignore the saved settings (~/.config/tuiradio/settings.ini)\n"
            "  --upconverter FREQ      an HF upconverter's oscillator (e.g. 125M): below 65 MHz the\n"
            "                          stick is tuned at frequency + FREQ (kept)\n"
+           "  --lnb FREQ              an LNB's oscillator (QO-100: 9750M): above FREQ the receiver\n"
+           "                          is tuned at frequency - FREQ; 10491.5M is heard at 741.5M (kept)\n"
            "  --backup FILE           copy the settings (memories, labels, clock...) to FILE and exit\n"
            "  --restore FILE          take the settings from FILE (made by --backup), then start\n"
            "  --locator GRID          your Maidenhead locator (e.g. JO21): distances and bearings for\n"

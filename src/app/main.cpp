@@ -475,15 +475,15 @@ int main(int argc, char** argv) {
     std::unique_ptr<audio::AudioOutput> out = o.audio && !o.server ? audio::AudioOutput::create(o.audioDevice) : audio::AudioOutput::createNull();
 
     app::Radio radio(std::move(source), std::move(out));
+    // (the converter first: the saved dial may be above the receiver's own
+    // top only through an LNB, D56)
+    if (o.upconverter != 0) radio.setUpconverter(o.upconverter);
     if (!radio.start(o.radio, error)) {
         std::fprintf(stderr, "tuiradio: %s\n", error.c_str());
         return 1;
     }
     if (o.gainGiven && radio.hasGainStages()) radio.setGain(o.radio.gainDb);  // (split over LNA, VGA, amplifier)
-    if (o.upconverter > 0) {
-        radio.setUpconverter(o.upconverter);
-        store.setNumber("upconverter", o.upconverter);
-    }
+    if (o.upconverter != 0) store.setNumber("upconverter", o.upconverter);  // (an upconverter > 0, an LNB < 0: D56)
     if (!o.locator.empty()) {
         radio.setLocator(o.locator);
         store.set("locator", o.locator);

@@ -4,7 +4,8 @@
 // The same codes serve DVB-S2 and DVB-C2 (their 64800-bit 2/3 differs).
 //
 //  * Bch: systematic encoder; decoder with syndromes, Berlekamp-Massey and a
-//    Chien search (t = 12), fast path when the remainder is zero.
+//    Chien search (t = 12, 10 or 8 by the rate), fast path when the
+//    remainder is zero.
 //  * LdpcCode: the parity-check structure built from the standard's tables
 //    of parity-bit addresses (Annex A / B, numbers in Dvbt2Tables.cpp);
 //    encoder (accumulate, then the staircase); decoder: layered,
@@ -59,6 +60,10 @@ private:
 class LdpcCode {
 public:
     LdpcCode(FecSize size, CodeRate rate);
+    // Any code of the family from its table of parity-bit addresses: one row
+    // per 360 information bits, its count first, then the addresses (n bits
+    // in all, k of them information).  DVB-S2 builds its own rates so.
+    LdpcCode(int n, int k, const std::uint16_t* table, int rows, int cols);
     bool valid() const { return n_ > 0; }
     int n() const { return n_; }
     int k() const { return k_; }
@@ -87,6 +92,7 @@ public:
     bool check(const std::uint8_t* bits) const;
 
 private:
+    void build(int n, int k, const std::uint16_t* table, int rows, int cols);
     int n_, k_;
     std::vector<int> rowStart_;  // checks: their variables (CSR)
     std::vector<int> cols_;

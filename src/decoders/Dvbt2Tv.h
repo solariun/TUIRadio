@@ -39,7 +39,7 @@ namespace dec {
 const std::vector<TvChannel>& dvbtChannels();
 bool dvbtChannelNear(double hz, TvChannel& out, double within = 150e3);
 
-class Dvbt2Decoder : public Decoder {
+class Dvbt2Decoder : public TvDecoder {
 public:
     Dvbt2Decoder();
     ~Dvbt2Decoder();
@@ -71,8 +71,6 @@ public:
     dtv::t2::Dvbt2Status rx() const;
     // FEC threads (0: about half the cores; 1: inline).
     void setWorkers(int n);
-    // Every transport-stream packet recovered (188 bytes each), for a
-    // recording; off by default.
     void setKeepTs(bool on);
     void takeTs(std::vector<unsigned char>& bytes);
 

@@ -84,12 +84,13 @@ Bch::Bch(FecSize size, int kbch) {
     const bool normal = size == FecSize::Normal;
     m_ = normal ? 16 : 14;
     const char* const* polys = normal ? kPolyNormal : kPolyShort;
-    // t: 12 unless the normal-frame rate uses 10 (2/3, 5/6: 160 parity bits).
-    const int nNormal[] = {32400, 38880, 43200, 48600, 51840, 54000};
-    (void)nNormal;
+    // t: 12 unless the normal-frame rate uses 10 (2/3, 5/6: 160 parity bits)
+    // or 8 (DVB-S2's 8/9 and 9/10: 128; EN 302 307-1 Table 5a).
+    const int kKbch8_9 = 57472, kKbch9_10 = 58192;
     k_ = kbch;
     t_ = 12;
     if (normal && (kbch == 43040 || kbch == 53840)) t_ = 10;
+    if (normal && (kbch == kKbch8_9 || kbch == kKbch9_10)) t_ = 8;
     r_ = m_ * t_;
     n_ = k_ + r_;
     // g(x) = product of the first t minimal polynomials.
@@ -402,8 +403,18 @@ LdpcCode::LdpcCode(FecSize size, CodeRate rate) : n_(0), k_(0) {
     const FecParams fp = fecParams(size, rate);
     Table t;
     if (!fp.valid || !ldpcTable(size, rate, t)) return;
-    const int n = fp.nldpc, k = fp.kldpc, m = n - k, q = m / 360;
-    if (t.rows * 360 != k) return;  // (a table that does not fit: refuse)
+    build(fp.nldpc, fp.kldpc, t.data, t.rows, t.cols);
+}
+
+LdpcCode::LdpcCode(int n, int k, const std::uint16_t* table, int rows, int cols) : n_(0), k_(0) {
+    build(n, k, table, rows, cols);
+}
+
+void LdpcCode::build(int n, int k, const std::uint16_t* table, int rows, int cols) {
+    if (!table || n <= 0 || k <= 0 || k >= n) return;
+    const Table t = {table, rows, cols};
+    const int m = n - k, q = m / 360;
+    if (t.rows * 360 != k || q * 360 != m) return;  // (a table that does not fit: refuse)
     // The information bits' parity addresses.
     infoStart_.assign(static_cast<std::size_t>(k) + 1, 0);
     std::vector<int> count(static_cast<std::size_t>(m), 0);
@@ -572,7 +583,13 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
     float* min2 = min1 + kZ;
     float* sgn = min2 + kZ;  // +1 / -1
     float* at = sgn + kZ;    // the edge of min1 (as float)
-    const float alpha = 0.75f;
+    // Normalised min-sum: the smallest input overstates a check's message,
+    // by more the more inputs it has.  0.75 suits the DVB-T2 rates (7 to 30
+    // inputs); the low DVB-S2 rates (1/4, 1/3, 2/5: 4 to 6 inputs) lose
+    // about 1.5 dB with it and want 0.9 (measured: QPSK 1/4 from -0.5 to
+    // -2 dB Es/N0).
+    const int kLowDegree = 6;
+    const float kAlphaLow = 0.9f, kAlpha = 0.75f;
     const float kBig = 1e30f;
     const int limit = accept ? acceptBelow : 0;
     const int checks = q * kZ;
@@ -599,6 +616,7 @@ int LdpcCode::decode(const float* llr, std::uint8_t* out, int maxIterations, Wor
                     edgeIn<false>(V + e.group * kZ, e.shift, e.skip0, R, t, min1, min2, at, sgn, static_cast<float>(x));
                 if (e.skip0) t[0] = kBig;
             }
+            const float alpha = deg <= kLowDegree ? kAlphaLow : kAlpha;
             for (int k = 0; k < kZ; ++k) {
                 min1[k] *= alpha;
                 min2[k] *= alpha;
