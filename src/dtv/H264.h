@@ -7,22 +7,27 @@
 //
 //  What this file does
 //  -------------------
-//  An H.264 / AVC video decoder (ITU-T H.264) for the Baseline profile,
-//  which is what ISDB-T one-seg (ABNT NBR 15602-1) and most mobile TV send:
+//  An H.264 / AVC video decoder (ITU-T H.264): Constrained Baseline (what
+//  ISDB-T one-seg, ABNT NBR 15602-1, and mobile TV send), Main and High
+//  (what most DATV and broadcast encoders send), progressive, 4:2:0, 8 bits:
 //
-//    Annex B byte stream (start codes, emulation prevention), SPS / PPS /
-//    slice headers; CAVLC; I and P slices: I_4x4, I_16x16, I_PCM, P_16x16 /
-//    16x8 / 8x16 / 8x8 / sub-partitions down to 4x4, P_Skip; intra
-//    prediction (all modes, constrained intra), quarter-pel luma and
-//    eighth-pel chroma motion compensation from several reference frames,
-//    explicit weighted prediction; the 4x4 transforms and DC transforms;
-//    the deblocking filter (offsets, per-slice disabling); picture order
-//    count types 0, 1 and 2; reference marking (sliding window, MMCO 1-6),
-//    reference-list modification; frame cropping.
+//    Annex B byte stream (start codes, emulation prevention), SPS / PPS
+//    (scaling matrices, VUI) / slice headers; CAVLC and CABAC; I, P and B
+//    slices: I_4x4, I_8x8, I_16x16, I_PCM, every P and B partition down to
+//    4x4, P_Skip, B_Skip / B_Direct (spatial and temporal direct); intra
+//    prediction (all modes, the 8x8 reference filter, constrained intra),
+//    quarter-pel luma and eighth-pel chroma motion compensation from
+//    several reference frames in two lists, bi-prediction, explicit and
+//    implicit weighted prediction; the 4x4 and 8x8 transforms, DC
+//    transforms, scaling matrices (fall-back rules A and B); the deblocking
+//    filter (offsets, per-slice disabling, 8x8 edges); picture order count
+//    types 0, 1 and 2; reference marking (sliding window, MMCO 1-6, long-term
+//    references), reference-list modification; frame cropping; output in
+//    picture order (max_num_reorder_frames, else the DPB size).
 //
-//  Not decoded (refused cleanly, the picture concealed): CABAC, B / SP / SI
-//  slices, interlace, slice groups (FMO), 8x8 transforms, 4:2:2 / 4:4:4 or
-//  more than 8 bits.
+//  Not decoded (refused cleanly, the reason in lastRefusal()): interlace
+//  (field pictures, MBAFF), SP / SI slices, slice groups (FMO), data
+//  partitioning, 4:2:2 / 4:4:4 or more than 8 bits, lossless.
 //
 //  Errors in the stream never crash it: a slice that goes wrong stops there,
 //  and the macroblocks it did not reach are taken from the previous picture
@@ -33,7 +38,10 @@
 //
 //  Credits: written from ITU-T H.264; h264bsd (BSD license, Nokia / Hantro
 //  and later contributors) was read as a reference, and its CAVLC tables
-//  were converted by a script into H264Tables.cpp.
+//  were converted by a script into H264Tables.cpp; the CABAC context
+//  initialisation values (Tables 9-12 to 9-33) were taken by a script
+//  (tools/h264-cabac-tables.py) from FFmpeg's h264_cabac.c (LGPL-2.1),
+//  numbers only, into H264CabacTables.cpp.
 // ============================================================================
 #ifndef TUIRADIO_DTV_H264_H
 #define TUIRADIO_DTV_H264_H

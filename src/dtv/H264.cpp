@@ -5,13 +5,14 @@
 //  File:   src/dtv/H264.cpp
 //  Layer:  Library libtuiradio-dtv
 //
-//  The H.264 Baseline decoder's parsing (ITU-T H.264 clauses 7 and 9) and
-//  its decoding process for pictures, references and macroblocks (clause
-//  8); the sample reconstruction is in H264Recon.cpp.  See H264.h.
+//  The H.264 decoder's NAL units and parameter sets (SPS with scaling
+//  matrices and VUI, PPS), slice headers, picture order count, reference
+//  lists (P and B) and marking, concealment, and the output in POC order
+//  (ITU-T H.264 clauses 7.3, 7.4, 8.2, C.4).  The slice data is
+//  H264Slice.cpp, the sample reconstruction H264Recon.cpp.  See H264.h.
 // ============================================================================
 #include "H264.h"
 #include "H264Internal.h"
-#include "H264Tables.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -23,70 +24,62 @@ namespace h264 {
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// RBSP bit reader: reads past the end as zeros and remembers it did.
-struct Bits {
-    const std::uint8_t* p = 0;
-    std::size_t bytes = 0, pos = 0, stop = 0;  // stop: the rbsp_stop_one_bit's position
-    bool err = false;
+const int kMaxSps = 32, kMaxPps = 256;
+const int kScalingLists = 8;   // 4:2:0: six 4x4 lists, two 8x8 (Table 7-2)
+const int kScalingLists444 = 12;  // 4:4:4 sends six 8x8 (refused, but parsed)
+const int kLists4 = 6;
+const int kFlatScale = 16;     // Flat_4x4_16 / Flat_8x8_16
+const int kMaxReorder = 16;    // the DPB never holds more frames
+const int kMaxOutQueue = 32;   // pictures nobody took: the oldest go
+const int kProfileBaseline = 66;
+const int kBipredExplicit = 1, kBipredImplicit = 2;  // weighted_bipred_idc
 
-    void init(const std::uint8_t* d, std::size_t n) {
-        p = d;
-        bytes = n;
-        pos = 0;
-        err = false;
-        std::size_t last = n;
-        while (last > 0 && d[last - 1] == 0) --last;
-        stop = 0;
-        if (last) {
-            int b = 0;
-            while (!((d[last - 1] >> b) & 1)) ++b;
-            stop = (last - 1) * 8 + static_cast<std::size_t>(7 - b);
-        }
+// Default scaling lists (Tables 7-3, 7-4), in zig-zag order.
+const std::uint8_t kDefault4x4Intra[16] = {6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42};
+const std::uint8_t kDefault4x4Inter[16] = {10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34};
+const std::uint8_t kDefault8x8Intra[64] = {6,  10, 10, 13, 11, 13, 16, 16, 16, 16, 18, 18, 18, 18, 18, 23, 23, 23, 23, 23, 23, 25,
+                                           25, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 27, 27, 27, 29, 29, 29, 29, 29, 29, 29, 31,
+                                           31, 31, 31, 31, 31, 33, 33, 33, 33, 33, 36, 36, 36, 36, 38, 38, 38, 40, 40, 42};
+const std::uint8_t kDefault8x8Inter[64] = {9,  13, 13, 15, 13, 15, 17, 17, 17, 17, 19, 19, 19, 19, 19, 21, 21, 21, 21, 21, 21, 22,
+                                           22, 22, 22, 22, 22, 22, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 27,
+                                           27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 30, 30, 30, 30, 32, 32, 32, 33, 33, 35};
+// Zig-zag scans: scan index -> raster (4x4: 8.5.6, 8x8: 8.5.7).
+const int kZigzag4[16] = {0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15};
+const int kZigzag8[64] = {0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,  12, 19, 26, 33, 40, 48,
+                          41, 34, 27, 20, 13, 6,  7,  14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23,
+                          30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+
+// The scaling lists a parameter set sends (7.3.2.1.1.1), in zig-zag order.
+struct ScalingLists {
+    bool present = false;                        // seq_ / pic_scaling_matrix_present_flag
+    bool listPresent[kScalingLists444] = {false};
+    bool useDefault[kScalingLists444] = {false};
+    std::uint8_t list[kScalingLists444][64];
+
+    static int size(int i) { return i < kLists4 ? 16 : 64; }
+    static const std::uint8_t* defaults(int i) {
+        return i < kLists4 ? (i < 3 ? kDefault4x4Intra : kDefault4x4Inter) : (i == kLists4 ? kDefault8x8Intra : kDefault8x8Inter);
     }
-    std::uint32_t peek(int k) const {  // k <= 32
-        std::uint64_t v = 0;
-        std::size_t byte = pos >> 3;
-        for (int i = 0; i < 5; ++i, ++byte) v = v << 8 | (byte < bytes ? p[byte] : 0);
-        v <<= (pos & 7);
-        return static_cast<std::uint32_t>((v >> (40 - k)) & ((k == 32) ? 0xffffffffull : ((1ull << k) - 1)));
-    }
-    std::uint32_t u(int k) {
-        if (k == 0) return 0;
-        const std::uint32_t v = peek(k);
-        pos += static_cast<std::size_t>(k);
-        if (pos > bytes * 8) err = true;
-        return v;
-    }
-    bool flag() { return u(1) != 0; }
-    std::uint32_t ue() {
-        int z = 0;
-        while (!u(1)) {
-            if (++z > 31 || err) {
-                err = true;
-                return 0;
+    // count lists; false if a delta is out of range.
+    bool parse(Bits& b, int count) {
+        const int kDeltaMin = -128, kDeltaMax = 127, kWrap = 256, kStart = 8;
+        present = true;
+        for (int i = 0; i < count; ++i) {
+            listPresent[i] = b.flag();
+            if (!listPresent[i]) continue;
+            int last = kStart, next = kStart;
+            for (int j = 0; j < size(i); ++j) {
+                if (next != 0) {
+                    const int delta = b.se();
+                    if (delta < kDeltaMin || delta > kDeltaMax) return false;
+                    next = (last + delta + kWrap) % kWrap;
+                    useDefault[i] = j == 0 && next == 0;
+                }
+                list[i][j] = static_cast<std::uint8_t>(next == 0 ? last : next);
+                last = list[i][j];
             }
         }
-        if (!z) return 0;
-        return ((1u << z) - 1) + u(z);
-    }
-    int se() {
-        const std::uint32_t k = ue();
-        return k & 1 ? static_cast<int>((k + 1) / 2) : -static_cast<int>(k / 2);
-    }
-    bool more() const { return pos < stop; }
-    void align() { pos = (pos + 7) & ~static_cast<std::size_t>(7); }
-    // A VLC from a table; -1 if no code matches.
-    int vlc(const Vlc* t) {
-        const std::uint32_t w = peek(16);
-        for (; t->len; ++t)
-            if ((w >> (16 - t->len)) == t->code) {
-                pos += t->len;
-                if (pos > bytes * 8) err = true;
-                return t->value;
-            }
-        err = true;
-        return -1;
+        return !b.err;
     }
 };
 
@@ -100,8 +93,10 @@ struct Sps {
     int maxRefFrames = 1;
     bool gapsAllowed = false;
     int mbW = 0, mbH = 0;
-    bool frameMbsOnly = true;
+    bool frameMbsOnly = true, direct8x8 = false;
     int cropL = 0, cropR = 0, cropT = 0, cropB = 0;
+    ScalingLists scaling;
+    int reorder = -1;  // max_num_reorder_frames (VUI), -1 if not sent
     const char* unsupported = 0;
 };
 
@@ -109,10 +104,13 @@ struct Pps {
     bool valid = false;
     int id = 0, spsId = 0;
     bool cabac = false, bottomFieldPocPresent = false;
-    int sliceGroups = 1, numRefIdxDefault = 1;
+    int sliceGroups = 1, numRefIdxDefault[2] = {1, 1};
     bool weighted = false;
-    int initQp = 26, chromaQpOffset = 0;
+    int bipredIdc = 0;  // weighted_bipred_idc
+    int initQp = 26, chromaQpOffset = 0, chromaQpOffset2 = 0;
     bool deblockControl = false, constrainedIntra = false, redundantPicCntPresent = false;
+    bool transform8x8 = false;
+    ScalingLists scaling;
     const char* unsupported = 0;
 };
 
@@ -126,25 +124,31 @@ struct Mmco {
 struct SliceHeader {
     int firstMb = 0, type = 0, ppsId = 0, frameNum = 0, idrPicId = 0;
     int pocLsb = 0, deltaPocBottom = 0, deltaPoc[2] = {0, 0}, redundantPicCnt = 0;
-    int numRefIdx = 1;
-    std::vector<RefMod> mods;
+    bool directSpatial = false;
+    int numRefIdx[2] = {0, 0};
+    std::vector<RefMod> mods[2];
     bool idr = false;
     int nalRefIdc = 0;
-    // weighted prediction
+    // pred_weight_table: [list][ref][Y, Cb, Cr]
     int lumaLog2 = 0, chromaLog2 = 0;
-    std::vector<int> lw, lo, cw[2], co[2];
+    int weight[2][kMaxRefs][3] = {{{0}}}, offset[2][kMaxRefs][3] = {{{0}}};
     bool noOutputOfPrior = false, longTermRef = false, adaptive = false;
     std::vector<Mmco> mmcos;
+    int cabacInitIdc = 0;
     int qpDelta = 0, dbIdc = 0, dbA = 0, dbB = 0;
 };
 
-enum { SliceP = 0, SliceB = 1, SliceI = 2, SliceSP = 3, SliceSI = 4 };
-
-const int kZigzag[16] = {0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15};
-// luma4x4BlkIdx -> raster 4x4 index within the macroblock.
-const int kBlkRaster[16] = {0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15};
-// raster -> luma4x4BlkIdx
-const int kRasterBlk[16] = {0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15};
+// MaxDpbMbs of Table A-1 by level_idc; the DPB size in frames for a picture of mbs macroblocks.
+int maxDpbFrames(int level, int mbs) {
+    static const int kLevels[][2] = {{9, 396},     {10, 396},    {11, 900},    {12, 2376},   {13, 2376},  {20, 2376},
+                                     {21, 4752},   {22, 8100},   {30, 8100},   {31, 18000},  {32, 20480}, {40, 32768},
+                                     {41, 32768},  {42, 34816},  {50, 110400}, {51, 184320}, {52, 184320}};
+    const int kHighest = 696320;  // levels 6 ff.
+    int maxMbs = kHighest;
+    for (std::size_t i = 0; i < sizeof kLevels / sizeof kLevels[0]; ++i)
+        if (kLevels[i][0] == level) maxMbs = kLevels[i][1];
+    return std::max(1, std::min(kMaxReorder, maxMbs / std::max(1, mbs)));
+}
 
 }  // namespace
 
@@ -155,8 +159,8 @@ struct Decoder::Impl {
     std::vector<std::uint8_t> stream;
     std::vector<std::pair<std::size_t, long long> > ptsMarks;  // stream offset -> pts
     std::size_t consumed = 0;  // stream bytes already handed out (for ptsMarks)
-    Sps sps[32];
-    Pps pps[256];
+    Sps sps[kMaxSps];
+    Pps pps[kMaxPps];
 
     // The picture being decoded.
     FramePtr cur;
@@ -173,6 +177,8 @@ struct Decoder::Impl {
     std::vector<FramePtr> dpb;  // reference frames
     FramePtr last;               // the last picture decoded (concealment)
     std::deque<Picture> out;
+    std::vector<Picture> pending;  // decoded, waiting for their turn in POC order (C.4.5.3)
+    std::uint32_t nextId = 0;
     int maxLongTermIdx = -1;     // "no long-term frame indices"
     int prevRefFrameNum = 0;
     int prevPocMsb = 0, prevPocLsb = 0, prevFrameNumOffset = 0, prevFrameNum = 0;
@@ -180,21 +186,22 @@ struct Decoder::Impl {
 
     // The slice being decoded.
     SliceHeader sh;
-    std::vector<Frame*> refList;
-    int qp = 26;
+    std::vector<Frame*> refList[kLists];
+    LevelScale levelScale;  // the picture's scaling matrices
 
     // -----------------------------------------------------------------------
     void reset() {
         stream.clear();
         ptsMarks.clear();
         consumed = 0;
-        for (int i = 0; i < 32; ++i) sps[i] = Sps();
-        for (int i = 0; i < 256; ++i) pps[i] = Pps();
+        for (int i = 0; i < kMaxSps; ++i) sps[i] = Sps();
+        for (int i = 0; i < kMaxPps; ++i) pps[i] = Pps();
         cur.reset();
         inPicture = false;
         dpb.clear();
         last.reset();
         out.clear();
+        pending.clear();
         maxLongTermIdx = -1;
         prevRefFrameNum = prevPocMsb = prevPocLsb = prevFrameNumOffset = prevFrameNum = 0;
         prevMmco5 = false;
@@ -234,6 +241,7 @@ struct Decoder::Impl {
         consumed += stream.size();
         stream.clear();
         finishPicture();
+        bump(0);
     }
 
     std::size_t findStart(std::size_t from) const {
@@ -280,6 +288,7 @@ struct Decoder::Impl {
         case 8: parsePps(bs); break;
         case 1:
         case 5: slice(bs, refIdc, type == 5, consumed + from); break;
+        case 2: refuse("data partitioning"); break;
         case 9:
         case 10:
         case 11: finishPicture(); break;
@@ -290,19 +299,20 @@ struct Decoder::Impl {
     void parseSps(Bits& b) {
         Sps s;
         s.profile = static_cast<int>(b.u(8));
-        b.u(8);
+        b.u(8);  // constraint flags
         s.level = static_cast<int>(b.u(8));
         s.id = static_cast<int>(b.ue());
-        if (s.id > 31) return;
+        if (s.id >= kMaxSps) return;
         if (s.profile == 100 || s.profile == 110 || s.profile == 122 || s.profile == 244 || s.profile == 44 ||
             s.profile == 83 || s.profile == 86 || s.profile == 118 || s.profile == 128 || s.profile == 138 ||
             s.profile == 139 || s.profile == 134 || s.profile == 135) {
             const std::uint32_t cf = b.ue();
-            if (cf == 3) b.u(1);
+            const bool separatePlanes = cf == 3 && b.flag();
             const std::uint32_t bdl = b.ue(), bdc = b.ue();
-            b.u(1);
-            if (b.flag()) s.unsupported = "scaling matrices";
-            if (cf != 1) s.unsupported = "chroma format other than 4:2:0";
+            const bool bypass = b.flag();  // qpprime_y_zero_transform_bypass_flag
+            if (b.flag() && !s.scaling.parse(b, cf != 3 ? kScalingLists : kScalingLists444)) return;
+            if (bypass) s.unsupported = "lossless (transform bypass)";
+            if (cf != 1) s.unsupported = separatePlanes ? "separate colour planes" : "chroma format other than 4:2:0";
             if (bdl || bdc) s.unsupported = "more than 8 bits";
         }
         s.log2MaxFrameNum = static_cast<int>(b.ue()) + 4;
@@ -326,9 +336,9 @@ struct Decoder::Impl {
         s.frameMbsOnly = b.flag();
         if (!s.frameMbsOnly) {
             b.u(1);
-            s.unsupported = "interlaced video";
+            s.unsupported = "interlaced video (field pictures / MBAFF)";
         }
-        b.u(1);  // direct_8x8_inference
+        s.direct8x8 = b.flag();
         if (b.flag()) {
             s.cropL = static_cast<int>(b.ue());
             s.cropR = static_cast<int>(b.ue());
@@ -338,15 +348,58 @@ struct Decoder::Impl {
         if (b.err || s.mbW > 256 || s.mbH > 256 || s.log2MaxFrameNum > 16 || s.log2MaxPocLsb > 16 || s.maxRefFrames > 16)
             return;
         if (2 * (s.cropL + s.cropR) >= 16 * s.mbW || 2 * (s.cropT + s.cropB) >= 16 * s.mbH) s.cropL = s.cropR = s.cropT = s.cropB = 0;
+        if (b.flag()) parseVui(b, s);  // a damaged VUI only loses the reorder depth
         s.valid = true;
         sps[s.id] = s;
+    }
+
+    // vui_parameters (E.1.1), for max_num_reorder_frames.
+    static void parseVui(Bits& b, Sps& s) {
+        const int kExtendedSar = 255, kMaxCpb = 32;
+        if (b.flag() && b.u(8) == static_cast<std::uint32_t>(kExtendedSar)) b.u(32);  // aspect ratio
+        if (b.flag()) b.u(1);                                                         // overscan
+        if (b.flag()) {                                                               // video signal type
+            b.u(4);
+            if (b.flag()) b.u(24);
+        }
+        if (b.flag()) {  // chroma location
+            b.ue();
+            b.ue();
+        }
+        if (b.flag()) {  // timing
+            b.u(32);
+            b.u(32);
+            b.u(1);
+        }
+        bool hrd = false;
+        for (int k = 0; k < 2; ++k) {  // NAL and VCL HRD
+            if (!b.flag()) continue;
+            hrd = true;
+            const std::uint32_t cpb = b.ue() + 1;
+            if (cpb > static_cast<std::uint32_t>(kMaxCpb)) return;
+            b.u(8);
+            for (std::uint32_t i = 0; i < cpb; ++i) {
+                b.ue();
+                b.ue();
+                b.u(1);
+            }
+            b.u(20);
+        }
+        if (hrd) b.u(1);  // low_delay_hrd_flag
+        b.u(1);           // pic_struct_present_flag
+        if (b.err || !b.flag()) return;
+        b.u(1);
+        for (int i = 0; i < 4; ++i) b.ue();
+        const std::uint32_t reorder = b.ue();
+        b.ue();  // max_dec_frame_buffering
+        if (!b.err && reorder <= static_cast<std::uint32_t>(kMaxReorder)) s.reorder = static_cast<int>(reorder);
     }
 
     void parsePps(Bits& b) {
         Pps p;
         p.id = static_cast<int>(b.ue());
         p.spsId = static_cast<int>(b.ue());
-        if (p.id > 255 || p.spsId > 31) return;
+        if (p.id >= kMaxPps || p.spsId >= kMaxSps) return;
         p.cabac = b.flag();
         p.bottomFieldPocPresent = b.flag();
         p.sliceGroups = static_cast<int>(b.ue()) + 1;
@@ -356,24 +409,58 @@ struct Decoder::Impl {
             pps[p.id].valid = true;
             return;
         }
-        p.numRefIdxDefault = static_cast<int>(b.ue()) + 1;
-        b.ue();  // l1
+        for (int l = 0; l < kLists; ++l) p.numRefIdxDefault[l] = static_cast<int>(b.ue()) + 1;
         p.weighted = b.flag();
-        b.u(2);  // weighted_bipred_idc
+        p.bipredIdc = static_cast<int>(b.u(2));
         p.initQp = 26 + b.se();
         b.se();  // qs
         p.chromaQpOffset = b.se();
         p.deblockControl = b.flag();
         p.constrainedIntra = b.flag();
         p.redundantPicCntPresent = b.flag();
+        p.chromaQpOffset2 = p.chromaQpOffset;
         if (b.more()) {
-            if (b.flag()) p.unsupported = "8x8 transforms";
+            p.transform8x8 = b.flag();
+            // 8x8 lists only with the 8x8 transform; 4:4:4 (six of them) is refused anyway.
+            if (b.flag() && !p.scaling.parse(b, kLists4 + (p.transform8x8 ? 2 : 0))) return;
+            p.chromaQpOffset2 = b.se();
         }
-        if (p.cabac) p.unsupported = "CABAC";
-        if (b.err || p.numRefIdxDefault > 32 || p.initQp < 0 || p.initQp > 51 || p.chromaQpOffset < -12 || p.chromaQpOffset > 12)
+        const int kMaxOffset = 12, kMaxBipred = 2;
+        if (b.err || p.numRefIdxDefault[0] > kMaxRefs || p.numRefIdxDefault[1] > kMaxRefs || p.initQp < 0 || p.initQp > 51 ||
+            p.chromaQpOffset < -kMaxOffset || p.chromaQpOffset > kMaxOffset || p.chromaQpOffset2 < -kMaxOffset ||
+            p.chromaQpOffset2 > kMaxOffset || p.bipredIdc > kMaxBipred)
             return;
         p.valid = true;
         pps[p.id] = p;
+    }
+
+    // The picture's scaling matrices from its SPS and PPS with the
+    // fall-back rules A and B (Table 7-2), into levelScale.
+    void scalingMatrices(const Sps& s, const Pps& p) {
+        std::uint8_t seq[kScalingLists][64], pic[kScalingLists][64];
+        auto resolve = [](const ScalingLists& sl, std::uint8_t out[kScalingLists][64], const std::uint8_t fallB[kScalingLists][64]) {
+            for (int i = 0; i < kScalingLists; ++i) {
+                const int n = ScalingLists::size(i);
+                const std::uint8_t* src;
+                if (!sl.present) {
+                    std::memset(out[i], kFlatScale, 64);
+                    continue;
+                }
+                if (sl.listPresent[i]) src = sl.useDefault[i] ? ScalingLists::defaults(i) : sl.list[i];
+                else if (i == 0 || i == 3 || i >= kLists4) src = fallB ? fallB[i] : ScalingLists::defaults(i);  // rule B / A
+                else src = out[i - 1];
+                std::memmove(out[i], src, static_cast<std::size_t>(n));
+            }
+        };
+        resolve(s.scaling, seq, 0);
+        if (p.scaling.present) resolve(p.scaling, pic, s.scaling.present ? seq : 0);
+        else std::memcpy(pic, seq, sizeof pic);
+        std::uint8_t r4[kLists4][16], r8[2][64];
+        for (int i = 0; i < kLists4; ++i)
+            for (int k = 0; k < 16; ++k) r4[i][kZigzag4[k]] = pic[i][k];
+        for (int i = 0; i < 2; ++i)
+            for (int k = 0; k < 64; ++k) r8[i][kZigzag8[k]] = pic[kLists4 + i][k];
+        buildLevelScale(r4, r8, levelScale);
     }
 
     void refuse(const char* why) {
@@ -382,20 +469,67 @@ struct Decoder::Impl {
     }
 
     // -----------------------------------------------------------------------
+    bool parseRefMods(Bits& b, std::vector<RefMod>& mods) {
+        const int kMaxMods = 64, kEnd = 3;
+        if (!b.flag()) return true;
+        for (int i = 0; i < kMaxMods; ++i) {
+            RefMod m;
+            m.idc = static_cast<int>(b.ue());
+            if (m.idc == kEnd) return true;
+            if (m.idc > kEnd || b.err) return false;
+            m.value = static_cast<int>(b.ue());
+            mods.push_back(m);
+        }
+        return false;
+    }
+
+    // pred_weight_table (7.3.3.2).
+    bool parseWeights(Bits& b, SliceHeader& h) {
+        const int kMaxLog2 = 7, kMin = -128, kMax = 127;
+        h.lumaLog2 = static_cast<int>(b.ue());
+        h.chromaLog2 = static_cast<int>(b.ue());
+        if (h.lumaLog2 > kMaxLog2 || h.chromaLog2 > kMaxLog2) return false;
+        for (int l = 0; l < (h.type == SliceB ? 2 : 1); ++l) {
+            for (int i = 0; i < h.numRefIdx[l]; ++i) {
+                h.weight[l][i][0] = 1 << h.lumaLog2;
+                h.offset[l][i][0] = 0;
+                for (int c = 1; c < 3; ++c) {
+                    h.weight[l][i][c] = 1 << h.chromaLog2;
+                    h.offset[l][i][c] = 0;
+                }
+                // Sent weights and offsets are -128 .. 127; the inferred weight may be 128.
+                auto ok = [&](int w, int o) { return w >= kMin && w <= kMax && o >= kMin && o <= kMax; };
+                if (b.flag()) {
+                    h.weight[l][i][0] = b.se();
+                    h.offset[l][i][0] = b.se();
+                    if (!ok(h.weight[l][i][0], h.offset[l][i][0])) return false;
+                }
+                if (b.flag()) {
+                    for (int c = 1; c < 3; ++c) {
+                        h.weight[l][i][c] = b.se();
+                        h.offset[l][i][c] = b.se();
+                        if (!ok(h.weight[l][i][c], h.offset[l][i][c])) return false;
+                    }
+                }
+            }
+        }
+        return !b.err;
+    }
+
     bool parseSliceHeader(Bits& b, SliceHeader& h, int refIdc, bool idr) {
+        const int kSliceTypes = 5, kMaxCabacInitIdc = 2, kMaxDbIdc = 2, kMaxDbOffset = 12;
         h = SliceHeader();
         h.idr = idr;
         h.nalRefIdc = refIdc;
         h.firstMb = static_cast<int>(b.ue());
-        h.type = static_cast<int>(b.ue() % 5);
+        h.type = static_cast<int>(b.ue() % kSliceTypes);
         h.ppsId = static_cast<int>(b.ue());
-        if (h.ppsId > 255 || !pps[h.ppsId].valid) return ++stats.refusedSlices, false;  // joined mid-stream: wait for the parameter sets
+        if (h.ppsId >= kMaxPps || !pps[h.ppsId].valid) return ++stats.refusedSlices, false;  // joined mid-stream: wait for the parameter sets
         const Pps& p = pps[h.ppsId];
         if (p.unsupported) return refuse(p.unsupported), false;
         if (!sps[p.spsId].valid) return ++stats.refusedSlices, false;
         const Sps& s = sps[p.spsId];
         if (s.unsupported) return refuse(s.unsupported), false;
-        if (h.type == SliceB) return refuse("B slices"), false;
         if (h.type == SliceSP || h.type == SliceSI) return refuse("SP / SI slices"), false;
         h.frameNum = static_cast<int>(b.u(s.log2MaxFrameNum));
         if (idr) h.idrPicId = static_cast<int>(b.ue());
@@ -407,44 +541,19 @@ struct Decoder::Impl {
             if (p.bottomFieldPocPresent) h.deltaPoc[1] = b.se();
         }
         if (p.redundantPicCntPresent) h.redundantPicCnt = static_cast<int>(b.ue());
-        h.numRefIdx = p.numRefIdxDefault;
-        if (h.type == SliceP) {
-            if (b.flag()) h.numRefIdx = static_cast<int>(b.ue()) + 1;
-            if (h.numRefIdx > 32) return false;
+        if (h.type == SliceB) h.directSpatial = b.flag();
+        if (h.type != SliceI) {
+            h.numRefIdx[0] = p.numRefIdxDefault[0];
+            if (h.type == SliceB) h.numRefIdx[1] = p.numRefIdxDefault[1];
             if (b.flag()) {
-                for (int i = 0; i < 64; ++i) {
-                    RefMod m;
-                    m.idc = static_cast<int>(b.ue());
-                    if (m.idc == 3) break;
-                    if (m.idc > 3 || b.err) return false;
-                    m.value = static_cast<int>(b.ue());
-                    h.mods.push_back(m);
-                }
+                h.numRefIdx[0] = static_cast<int>(b.ue()) + 1;
+                if (h.type == SliceB) h.numRefIdx[1] = static_cast<int>(b.ue()) + 1;
             }
-            if (p.weighted) {
-                h.lumaLog2 = static_cast<int>(b.ue());
-                h.chromaLog2 = static_cast<int>(b.ue());
-                if (h.lumaLog2 > 7 || h.chromaLog2 > 7) return false;
-                for (int i = 0; i < h.numRefIdx; ++i) {
-                    int w = 1 << h.lumaLog2, o = 0;
-                    if (b.flag()) {
-                        w = b.se();
-                        o = b.se();
-                    }
-                    h.lw.push_back(w);
-                    h.lo.push_back(o);
-                    for (int c = 0; c < 2; ++c) {
-                        h.cw[c].push_back(1 << h.chromaLog2);
-                        h.co[c].push_back(0);
-                    }
-                    if (b.flag()) {
-                        for (int c = 0; c < 2; ++c) {
-                            h.cw[c].back() = b.se();
-                            h.co[c].back() = b.se();
-                        }
-                    }
-                }
-            }
+            if (h.numRefIdx[0] > kMaxRefs || h.numRefIdx[1] > kMaxRefs) return false;
+            if (!parseRefMods(b, h.mods[0])) return false;
+            if (h.type == SliceB && !parseRefMods(b, h.mods[1])) return false;
+            if (((p.weighted && h.type == SliceP) || (p.bipredIdc == kBipredExplicit && h.type == SliceB)) && !parseWeights(b, h))
+                return false;
         }
         if (refIdc) {
             if (idr) {
@@ -463,14 +572,18 @@ struct Decoder::Impl {
                 }
             }
         }
+        if (p.cabac && h.type != SliceI) {
+            h.cabacInitIdc = static_cast<int>(b.ue());
+            if (h.cabacInitIdc > kMaxCabacInitIdc) return false;
+        }
         h.qpDelta = b.se();
         if (p.deblockControl) {
             h.dbIdc = static_cast<int>(b.ue());
-            if (h.dbIdc > 2) return false;
+            if (h.dbIdc > kMaxDbIdc) return false;
             if (h.dbIdc != 1) {
                 h.dbA = 2 * b.se();
                 h.dbB = 2 * b.se();
-                if (h.dbA < -12 || h.dbA > 12 || h.dbB < -12 || h.dbB > 12) return false;
+                if (h.dbA < -kMaxDbOffset || h.dbA > kMaxDbOffset || h.dbB < -kMaxDbOffset || h.dbB > kMaxDbOffset) return false;
             }
         }
         const int qpv = p.initQp + h.qpDelta;
@@ -505,13 +618,43 @@ struct Decoder::Impl {
             startPicture(h, &s, &p, ptsAt(offset));
         }
         sh = h;
-        if (h.type == SliceP && !buildRefList()) {
+        if (h.type != SliceI && !buildRefLists()) {
             ++stats.errorSlices;
             return;
         }
         ++sliceNum;
-        qp = p.initQp + h.qpDelta;
-        if (!sliceData(b)) ++stats.errorSlices;
+        SliceParams sp;
+        sp.type = h.type;
+        sp.num = sliceNum;
+        sp.firstMb = h.firstMb;
+        sp.qp = p.initQp + h.qpDelta;
+        sp.cabac = p.cabac;
+        sp.cabacInitIdc = h.cabacInitIdc;
+        sp.constrainedIntra = p.constrainedIntra;
+        sp.transform8x8 = p.transform8x8;
+        sp.direct8x8 = s.direct8x8;
+        sp.directSpatial = h.directSpatial;
+        sp.chromaQpOffset[0] = p.chromaQpOffset;
+        sp.chromaQpOffset[1] = p.chromaQpOffset2;
+        for (int l = 0; l < kLists; ++l) {
+            sp.numRefIdx[l] = h.numRefIdx[l];
+            sp.refList[l] = refList[l];
+        }
+        if ((h.type == SliceP && p.weighted) || (h.type == SliceB && p.bipredIdc == kBipredExplicit)) {
+            sp.weightMode = WeightExplicit;
+            sp.log2Wd[0] = h.lumaLog2;
+            sp.log2Wd[1] = h.chromaLog2;
+            std::memcpy(sp.weight, h.weight, sizeof sp.weight);
+            std::memcpy(sp.offset, h.offset, sizeof sp.offset);
+        } else if (h.type == SliceB && p.bipredIdc == kBipredImplicit) {
+            sp.weightMode = WeightImplicit;
+        }
+        sp.poc = cur->poc;
+        sp.dbIdc = h.dbIdc;
+        sp.dbA = h.dbA;
+        sp.dbB = h.dbB;
+        sp.scale = &levelScale;
+        if (!decodeSliceData(sp, *cur, mbs, mbW, mbH, b)) ++stats.errorSlices;
     }
 
     // -----------------------------------------------------------------------
@@ -531,6 +674,7 @@ struct Decoder::Impl {
         sliceNum = 0;
         cur = std::make_shared<Frame>();
         cur->alloc(16 * mbW, 16 * mbH);
+        cur->id = newId();
         cur->frameNum = h.frameNum;
         cur->idr = h.idr;
         cur->pts = pts;
@@ -543,7 +687,13 @@ struct Decoder::Impl {
             for (std::size_t i = 0; i < dpb.size(); ++i) dpb[i]->shortRef = dpb[i]->longRef = false;
             dpb.clear();
         }
+        scalingMatrices(*s, *p);
         inPicture = true;
+    }
+
+    std::uint32_t newId() {
+        if (++nextId == 0) ++nextId;  // 0 means "no picture"
+        return nextId;
     }
 
     // Missing frame_num values: frames copied from the latest, as references.
@@ -554,6 +704,8 @@ struct Decoder::Impl {
             FramePtr g = std::make_shared<Frame>();
             if (last && last->W == 16 * s->mbW && last->H == 16 * s->mbH) *g = *last;
             else g->alloc(16 * s->mbW, 16 * s->mbH);
+            g->id = newId();
+            g->motion.clear();  // no motion: a direct prediction from it sees intra blocks
             g->frameNum = fn;
             g->shortRef = true;
             g->longRef = false;
@@ -612,27 +764,54 @@ struct Decoder::Impl {
         }
     }
 
-    bool buildRefList() {
+    // The reference picture lists of the slice (8.2.4): initial order,
+    // then the modifications.
+    bool buildRefLists() {
         computePicNums();
         std::vector<Frame*> st, lt;
         for (std::size_t i = 0; i < dpb.size(); ++i) {
             if (dpb[i]->shortRef) st.push_back(dpb[i].get());
             else if (dpb[i]->longRef) lt.push_back(dpb[i].get());
         }
-        std::sort(st.begin(), st.end(), [](const Frame* a, const Frame* b) { return a->frameNumWrap > b->frameNumWrap; });
         std::sort(lt.begin(), lt.end(), [](const Frame* a, const Frame* b) { return a->longTermIdx < b->longTermIdx; });
-        std::vector<Frame*> list(st);
-        list.insert(list.end(), lt.begin(), lt.end());
-        const int n = sh.numRefIdx;
+        std::vector<Frame*> init[kLists];
+        if (sh.type == SliceP) {  // 8.2.4.2.1: descending PicNum
+            init[0] = st;
+            std::sort(init[0].begin(), init[0].end(), [](const Frame* a, const Frame* b) { return a->frameNumWrap > b->frameNumWrap; });
+        } else {  // 8.2.4.2.3: before the current picture (POC descending), after it (ascending); L1 the other way
+            const int poc = cur->poc;
+            std::vector<Frame*> before, after;
+            for (std::size_t i = 0; i < st.size(); ++i) (st[i]->poc < poc ? before : after).push_back(st[i]);
+            std::sort(before.begin(), before.end(), [](const Frame* a, const Frame* b) { return a->poc > b->poc; });
+            std::sort(after.begin(), after.end(), [](const Frame* a, const Frame* b) { return a->poc < b->poc; });
+            init[0] = before;
+            init[0].insert(init[0].end(), after.begin(), after.end());
+            init[1] = after;
+            init[1].insert(init[1].end(), before.begin(), before.end());
+        }
+        for (int l = 0; l < kLists; ++l) init[l].insert(init[l].end(), lt.begin(), lt.end());
+        if (sh.type == SliceB && init[1].size() > 1 && init[0] == init[1]) std::swap(init[1][0], init[1][1]);
+        // Lost references: predict from what there is (concealment).
+        Frame* any = !st.empty() ? st[0] : !lt.empty() ? lt[0] : last ? last.get() : 0;
+        if (!any) return false;
+        for (int l = 0; l < kLists; ++l) {
+            refList[l].clear();
+            if (sh.numRefIdx[l] > 0) modifyList(init[l], st, lt, sh.mods[l], sh.numRefIdx[l], refList[l], any);
+        }
+        return true;
+    }
+
+    // 8.2.4.3 on one list: list keeps n entries.
+    void modifyList(std::vector<Frame*> list, const std::vector<Frame*>& st, const std::vector<Frame*>& lt,
+                    const std::vector<RefMod>& mods, int n, std::vector<Frame*>& out, Frame* any) {
         list.resize(static_cast<std::size_t>(n), 0);
-        // Modification (8.2.4.3).
         const int maxPicNum = 1 << csps->log2MaxFrameNum, currPicNum = first.frameNum;
         int pred = currPicNum, idx = 0;
-        for (std::size_t m = 0; m < sh.mods.size() && idx < n; ++m) {
+        for (std::size_t m = 0; m < mods.size() && idx < n; ++m) {
             Frame* pick = 0;
-            if (sh.mods[m].idc < 2) {
-                const int d = sh.mods[m].value + 1;
-                int noWrap = sh.mods[m].idc == 0 ? pred - d : pred + d;
+            if (mods[m].idc < 2) {
+                const int d = mods[m].value + 1;
+                int noWrap = mods[m].idc == 0 ? pred - d : pred + d;
                 if (noWrap < 0) noWrap += maxPicNum;
                 else if (noWrap >= maxPicNum) noWrap -= maxPicNum;
                 pred = noWrap;
@@ -641,7 +820,7 @@ struct Decoder::Impl {
                     if (st[i]->frameNumWrap == picNum) pick = st[i];
             } else {
                 for (std::size_t i = 0; i < lt.size(); ++i)
-                    if (lt[i]->longTermIdx == sh.mods[m].value) pick = lt[i];
+                    if (lt[i]->longTermIdx == mods[m].value) pick = lt[i];
             }
             if (!pick) continue;  // a lost reference: the list stays as it is
             list.insert(list.begin() + idx, pick);
@@ -653,13 +832,9 @@ struct Decoder::Impl {
             list.resize(static_cast<std::size_t>(n));
             ++idx;
         }
-        // Lost references: predict from what there is (concealment).
-        Frame* any = !st.empty() ? st[0] : !lt.empty() ? lt[0] : last ? last.get() : 0;
-        if (!any) return false;
         for (std::size_t i = 0; i < list.size(); ++i)
             if (!list[i]) list[i] = any;
-        refList = list;
-        return true;
+        out = list;
     }
 
     void slidingWindow(const Sps* s, int) {
@@ -768,7 +943,9 @@ struct Decoder::Impl {
                     cur->V[i] = src ? src->V[i] : 128;
                 }
         }
-        deblockPicture(*cur, mbs, mbW, mbH, cpps->chromaQpOffset);
+        deblockPicture(*cur, mbs, mbW, mbH);
+        // A later B picture's co-located blocks (Baseline has no B slices).
+        if (first.nalRefIdc && csps->profile != kProfileBaseline) storeMotion(*cur, mbs, mbW, mbH);
         cur->concealed = lost;
         stats.concealedMbs += static_cast<unsigned long long>(lost);
 
@@ -784,7 +961,10 @@ struct Decoder::Impl {
         prevFrameNum = curHasMmco5 ? 0 : first.frameNum;
         prevMmco5 = curHasMmco5;
 
-        // Output (Baseline has no reordering: decoding order).
+        // Output in POC order (C.4.5.3): an IDR picture or memory_management_control_operation 5
+        // starts a new count, so everything before it goes out first.
+        if (first.idr || curHasMmco5) bump(0);
+        if (curHasMmco5) cur->poc = 0;  // tempPicOrderCnt subtracted (8.2.1)
         Picture pic;
         const Sps& s = *csps;
         const int cl = 2 * s.cropL, cr = 2 * s.cropR, ct = 2 * s.cropT, cb = 2 * s.cropB;
@@ -806,546 +986,33 @@ struct Decoder::Impl {
             std::memcpy(&pic.u[static_cast<std::size_t>(y * cw)], &cur->U[from], static_cast<std::size_t>(cw));
             std::memcpy(&pic.v[static_cast<std::size_t>(y * cw)], &cur->V[from], static_cast<std::size_t>(cw));
         }
-        out.push_back(pic);
-        if (out.size() > 32) out.pop_front();
+        pending.push_back(pic);
+        bump(reorderDepth(s));
         ++stats.pictures;
         refusal = "";  // decoding again
         last = cur;
         cur.reset();
     }
 
-    // -----------------------------------------------------------------------
-    // Macroblocks.
-    bool available(int addr) const {
-        return addr >= 0 && addr < mbW * mbH && mbs[static_cast<std::size_t>(addr)].slice == sliceNum;
-    }
-    // The macroblock left / above / above-right / above-left of addr, or -1.
-    int nbA(int a) const { return a % mbW > 0 && available(a - 1) ? a - 1 : -1; }
-    int nbB(int a) const { return a >= mbW && available(a - mbW) ? a - mbW : -1; }
-    int nbC(int a) const { return a >= mbW && a % mbW < mbW - 1 && available(a - mbW + 1) ? a - mbW + 1 : -1; }
-    int nbD(int a) const { return a >= mbW && a % mbW > 0 && available(a - mbW - 1) ? a - mbW - 1 : -1; }
-    bool intraAvail(int n) const {
-        return n >= 0 && (!cpps->constrainedIntra || mbs[static_cast<std::size_t>(n)].intra);
+    // How many decoded pictures may wait for one with a lower POC: the VUI's
+    // max_num_reorder_frames, else none for Baseline (no B slices) and for
+    // POC type 2 (output order is decoding order), else the DPB size.
+    int reorderDepth(const Sps& s) const {
+        if (s.reorder >= 0) return s.reorder;
+        if (s.profile == kProfileBaseline || s.pocType == 2) return 0;
+        return maxDpbFrames(s.level, s.mbW * s.mbH);
     }
 
-    // The 4x4 block at (x4, y4) relative to macroblock a (-1 .. 4): its
-    // macroblock and raster index, or -1.
-    int blockAt(int a, int x4, int y4, int& blk) const {
-        int n = a;
-        if (y4 < 0) {
-            n = x4 < 0 ? nbD(a) : x4 > 3 ? nbC(a) : nbB(a);
-            y4 += 4;
-        } else if (x4 < 0) {
-            n = nbA(a);
-        } else if (x4 > 3) {
-            return -1;
+    // Outputs the waiting pictures, lowest POC first, until keep are left.
+    void bump(int keep) {
+        while (static_cast<int>(pending.size()) > keep) {
+            std::size_t first = 0;
+            for (std::size_t i = 1; i < pending.size(); ++i)
+                if (pending[i].poc < pending[first].poc) first = i;
+            out.push_back(std::move(pending[first]));
+            pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(first));
+            if (out.size() > static_cast<std::size_t>(kMaxOutQueue)) out.pop_front();
         }
-        x4 = (x4 + 4) & 3;
-        blk = 4 * y4 + x4;
-        return n;
-    }
-
-    int totalCoeffAt(int a, int x4, int y4, bool& ok) {
-        int blk = 0;
-        const int n = blockAt(a, x4, y4, blk);
-        ok = n >= 0;
-        return ok ? mbs[static_cast<std::size_t>(n)].nz[blk] : 0;
-    }
-    int nC(int a, int blk) {  // raster blk of macroblock a
-        const int x4 = blk & 3, y4 = blk >> 2;
-        bool oa, ob;
-        const int na = totalCoeffAt(a, x4 - 1, y4, oa), nb = totalCoeffAt(a, x4, y4 - 1, ob);
-        return oa && ob ? (na + nb + 1) >> 1 : oa ? na : ob ? nb : 0;
-    }
-    int nCChroma(int a, int c, int blk) {
-        const int x = blk & 1, y = blk >> 1;
-        int na = 0, nb = 0;
-        bool oa = true, ob = true;
-        if (x > 0) na = mbs[static_cast<std::size_t>(a)].nzc[c][blk - 1];
-        else {
-            const int n = nbA(a);
-            oa = n >= 0;
-            if (oa) na = mbs[static_cast<std::size_t>(n)].nzc[c][blk + 1];
-        }
-        if (y > 0) nb = mbs[static_cast<std::size_t>(a)].nzc[c][blk - 2];
-        else {
-            const int n = nbB(a);
-            ob = n >= 0;
-            if (ob) nb = mbs[static_cast<std::size_t>(n)].nzc[c][blk + 2];
-        }
-        return oa && ob ? (na + nb + 1) >> 1 : oa ? na : ob ? nb : 0;
-    }
-
-    // residual_block_cavlc: levels into coef[start ..] in scan order; total_coeff, or -1.
-    int residualBlock(Bits& b, int nc, int* coef, int start, int maxCoeff) {
-        const Vlc* t = nc == -1 ? kCoeffTokenChromaDc : nc < 2 ? kCoeffToken0 : nc < 4 ? kCoeffToken2 : nc < 8 ? kCoeffToken4 : kCoeffToken8;
-        const int tok = b.vlc(t);
-        if (tok < 0) return -1;
-        const int total = tok >> 2, t1 = tok & 3;
-        if (total > maxCoeff) return -1;
-        if (!total) return 0;
-        int level[16], run[16];
-        int suffixLength = total > 10 && t1 < 3 ? 1 : 0;
-        for (int i = 0; i < total; ++i) {
-            if (i < t1) {
-                level[i] = b.flag() ? -1 : 1;
-                continue;
-            }
-            int prefix = 0;
-            while (!b.u(1)) {
-                if (++prefix > 31 || b.err) return -1;
-            }
-            int code = (std::min(15, prefix) << suffixLength);
-            const int size = prefix == 14 && suffixLength == 0 ? 4 : prefix >= 15 ? prefix - 3 : suffixLength;
-            if (size) code += static_cast<int>(b.u(size));
-            if (prefix >= 15 && suffixLength == 0) code += 15;
-            if (prefix >= 16) code += (1 << (prefix - 3)) - 4096;
-            if (i == t1 && t1 < 3) code += 2;
-            level[i] = code & 1 ? (-code - 1) >> 1 : (code + 2) >> 1;
-            if (suffixLength == 0) suffixLength = 1;
-            if (std::abs(level[i]) > (3 << (suffixLength - 1)) && suffixLength < 6) ++suffixLength;
-        }
-        int zeros = 0;
-        if (total < maxCoeff) {
-            zeros = b.vlc(nc == -1 ? kTotalZerosDc[total] : kTotalZeros[total]);
-            if (zeros < 0 || zeros + total > maxCoeff) return -1;
-        }
-        for (int i = 0; i < total - 1; ++i) {
-            if (zeros > 0) {
-                run[i] = b.vlc(kRunBefore[std::min(zeros, 7)]);
-                if (run[i] < 0 || run[i] > zeros) return -1;
-                zeros -= run[i];
-            } else {
-                run[i] = 0;
-            }
-        }
-        run[total - 1] = zeros;
-        int pos = -1;
-        for (int i = total - 1; i >= 0; --i) {
-            pos += run[i] + 1;
-            coef[start + pos] = level[i];
-        }
-        return b.err ? -1 : total;
-    }
-
-    bool sliceData(Bits& b) {
-        int addr = sh.firstMb;
-        const int total = mbW * mbH;
-        bool more = true;
-        while (more) {
-            if (sh.type != SliceI) {
-                const std::uint32_t skip = b.ue();
-                if (b.err || addr + static_cast<int>(skip) > total) return false;
-                for (std::uint32_t i = 0; i < skip; ++i) skipMb(addr++);
-                if (skip) {
-                    more = b.more();
-                    if (!more) break;
-                }
-            }
-            if (addr >= total) return false;
-            if (!macroblock(b, addr)) {
-                mbs[static_cast<std::size_t>(addr)].slice = -1;  // concealed later
-                return false;
-            }
-            ++addr;
-            more = b.more();
-        }
-        return true;
-    }
-
-    void initMb(Mb& m) {
-        m = Mb();
-        m.slice = sliceNum;
-        m.dbIdc = sh.dbIdc;
-        m.dbA = sh.dbA;
-        m.dbB = sh.dbB;
-    }
-
-    void setQp(Mb& m, int q) {
-        m.qp = q;
-        m.qpc[0] = m.qpc[1] = chromaQp(q, cpps->chromaQpOffset);
-    }
-
-    // Motion vector prediction (8.4.1.3).
-    struct Nb {
-        bool avail;
-        int ref;
-        int mv[2];
-        const Frame* pic;
-    };
-    Nb neighbour(int a, int x4, int y4, const bool* assigned) {
-        Nb r = {false, -1, {0, 0}, 0};
-        int blk = 0;
-        const int n = blockAt(a, x4, y4, blk);
-        if (n < 0) return r;
-        if (n == a && !assigned[blk]) return r;
-        const Mb& m = mbs[static_cast<std::size_t>(n)];
-        r.avail = true;
-        if (m.intra) return r;
-        r.ref = m.ref[blk];
-        r.mv[0] = m.mv[blk][0];
-        r.mv[1] = m.mv[blk][1];
-        return r;
-    }
-    // shape: 0 normal, 1 16x8 top, 2 16x8 bottom, 3 8x16 left, 4 8x16 right
-    void predictMv(int a, int x4, int y4, int w4, int ref, int shape, const bool* assigned, int* mvp) {
-        Nb A = neighbour(a, x4 - 1, y4, assigned), B = neighbour(a, x4, y4 - 1, assigned), C = neighbour(a, x4 + w4, y4 - 1, assigned);
-        if (!C.avail) C = neighbour(a, x4 - 1, y4 - 1, assigned);
-        if (shape == 1 && B.ref == ref) return (void)(mvp[0] = B.mv[0], mvp[1] = B.mv[1]);
-        if (shape == 2 && A.ref == ref) return (void)(mvp[0] = A.mv[0], mvp[1] = A.mv[1]);
-        if (shape == 3 && A.ref == ref) return (void)(mvp[0] = A.mv[0], mvp[1] = A.mv[1]);
-        if (shape == 4 && C.ref == ref) return (void)(mvp[0] = C.mv[0], mvp[1] = C.mv[1]);
-        if (!B.avail && !C.avail && A.avail) B = C = A;
-        const int match = (A.ref == ref) + (B.ref == ref) + (C.ref == ref);
-        if (match == 1) {
-            const Nb& s = A.ref == ref ? A : B.ref == ref ? B : C;
-            mvp[0] = s.mv[0];
-            mvp[1] = s.mv[1];
-            return;
-        }
-        for (int k = 0; k < 2; ++k)
-            mvp[k] = std::max(std::min(A.mv[k], B.mv[k]), std::min(std::max(A.mv[k], B.mv[k]), C.mv[k]));
-    }
-
-    void skipMb(int a) {
-        Mb& m = mbs[static_cast<std::size_t>(a)];
-        initMb(m);
-        m.kind = MbSkip;
-        setQp(m, qp);
-        bool assigned[16] = {false};
-        int mv[2] = {0, 0};
-        const Nb A = neighbour(a, -1, 0, assigned), B = neighbour(a, 0, -1, assigned);
-        const bool zero = !A.avail || !B.avail || (A.ref == 0 && !A.mv[0] && !A.mv[1]) || (B.ref == 0 && !B.mv[0] && !B.mv[1]);
-        if (!zero) predictMv(a, 0, 0, 4, 0, 0, assigned, mv);
-        for (int i = 0; i < 16; ++i) {
-            m.mv[i][0] = static_cast<std::int16_t>(mv[0]);
-            m.mv[i][1] = static_cast<std::int16_t>(mv[1]);
-            m.ref[i] = 0;
-            m.refPic[i] = refList[0];
-        }
-        interPredict(a, m);
-    }
-
-    // Prediction of an inter macroblock from its motion vectors, per 4x4.
-    void interPredict(int a, const Mb& m) {
-        const int mx = a % mbW, my = a / mbW;
-        std::uint8_t pl[16 * 16], pc[16 * 16];
-        // Per partition of equal motion: 4x4 granularity is exact (the
-        // filters work per sample), so predict each 4x4 block.
-        for (int blk = 0; blk < 16; ++blk) {
-            const int bx = blk & 3, by = blk >> 2;
-            const Frame& ref = *m.refPic[blk];
-            const int x = 16 * mx + 4 * bx, y = 16 * my + 4 * by;
-            mcLuma(ref, x, y, m.mv[blk][0], m.mv[blk][1], 4, 4, pl);
-            const int ri = m.ref[blk];
-            const bool w = cpps->weighted && ri >= 0 && ri < static_cast<int>(sh.lw.size());
-            for (int yy = 0; yy < 4; ++yy)
-                for (int xx = 0; xx < 4; ++xx) {
-                    int v = pl[yy * 16 + xx];
-                    if (w) v = weigh(v, sh.lumaLog2, sh.lw[static_cast<std::size_t>(ri)], sh.lo[static_cast<std::size_t>(ri)]);
-                    cur->Y[static_cast<std::size_t>((y + yy) * cur->W + x + xx)] = static_cast<std::uint8_t>(v);
-                }
-            for (int c = 0; c < 2; ++c) {
-                const std::vector<std::uint8_t>& src = c ? ref.V : ref.U;
-                std::vector<std::uint8_t>& dst = c ? cur->V : cur->U;
-                mcChroma(src, ref.W / 2, ref.H / 2, x / 2, y / 2, m.mv[blk][0], m.mv[blk][1], 2, 2, pc);
-                for (int yy = 0; yy < 2; ++yy)
-                    for (int xx = 0; xx < 2; ++xx) {
-                        int v = pc[yy * 16 + xx];
-                        if (w) v = weigh(v, sh.chromaLog2, sh.cw[c][static_cast<std::size_t>(ri)], sh.co[c][static_cast<std::size_t>(ri)]);
-                        dst[static_cast<std::size_t>((y / 2 + yy) * (cur->W / 2) + x / 2 + xx)] = static_cast<std::uint8_t>(v);
-                    }
-            }
-        }
-    }
-    static int weigh(int v, int log2, int w, int o) {
-        return clip1(log2 >= 1 ? ((v * w + (1 << (log2 - 1))) >> log2) + o : v * w + o);
-    }
-
-    bool readRefIdx(Bits& b, int& r) {
-        if (sh.numRefIdx <= 1) return (r = 0), true;
-        r = sh.numRefIdx == 2 ? !b.flag() : static_cast<int>(b.ue());
-        return r < sh.numRefIdx && !b.err;
-    }
-
-    bool macroblock(Bits& b, int a) {
-        Mb& m = mbs[static_cast<std::size_t>(a)];
-        initMb(m);
-        int type = static_cast<int>(b.ue());
-        if (b.err) return false;
-        if (sh.type == SliceP) {
-            if (type < 5) return interMb(b, a, type);
-            type -= 5;
-        }
-        if (type > 25) return false;
-        m.intra = true;
-        for (int i = 0; i < 16; ++i) {
-            m.ref[i] = -1;
-            m.refPic[i] = 0;
-        }
-        if (type == 25) return pcmMb(b, a);
-        return intraMb(b, a, type);
-    }
-
-    bool pcmMb(Bits& b, int a) {
-        Mb& m = mbs[static_cast<std::size_t>(a)];
-        m.kind = MbPcm;
-        b.align();
-        const int mx = a % mbW, my = a / mbW;
-        for (int y = 0; y < 16; ++y)
-            for (int x = 0; x < 16; ++x) cur->Y[static_cast<std::size_t>((16 * my + y) * cur->W + 16 * mx + x)] = static_cast<std::uint8_t>(b.u(8));
-        for (int c = 0; c < 2; ++c)
-            for (int y = 0; y < 8; ++y)
-                for (int x = 0; x < 8; ++x)
-                    (c ? cur->V : cur->U)[static_cast<std::size_t>((8 * my + y) * (cur->W / 2) + 8 * mx + x)] = static_cast<std::uint8_t>(b.u(8));
-        setQp(m, 0);
-        for (int i = 0; i < 16; ++i) m.nz[i] = 16;
-        for (int c = 0; c < 2; ++c)
-            for (int i = 0; i < 4; ++i) m.nzc[c][i] = 16;
-        return !b.err;
-    }
-
-    bool intraMb(Bits& b, int a, int type) {
-        Mb& m = mbs[static_cast<std::size_t>(a)];
-        const bool i16 = type > 0;
-        int predMode16 = 0, cbp = 0;
-        int modes[16] = {0};
-        m.kind = i16 ? MbI16 : MbI4;
-        if (i16) {
-            predMode16 = (type - 1) % 4;
-            const int cbpChroma = ((type - 1) / 4) % 3;
-            cbp = (type >= 13 ? 15 : 0) | cbpChroma << 4;
-        } else {
-            const int A = nbA(a), B = nbB(a);
-            for (int k = 0; k < 16; ++k) {  // in luma4x4BlkIdx order
-                const int r = kBlkRaster[k], x4 = r & 3, y4 = r >> 2;
-                int blkA = 0, blkB = 0;
-                const int na = x4 > 0 ? a : (intraAvail(A) ? A : -1);
-                const int nb = y4 > 0 ? a : (intraAvail(B) ? B : -1);
-                blkA = 4 * y4 + ((x4 + 3) & 3);
-                blkB = 4 * ((y4 + 3) & 3) + x4;
-                int pred;
-                if (na < 0 || nb < 0) {
-                    pred = 2;
-                } else {
-                    const Mb& ma = mbs[static_cast<std::size_t>(na)];
-                    const Mb& mb = mbs[static_cast<std::size_t>(nb)];
-                    const int ma2 = ma.kind == MbI4 ? (na == a ? modes[blkA] : ma.ipm[blkA]) : 2;
-                    const int mb2 = mb.kind == MbI4 ? (nb == a ? modes[blkB] : mb.ipm[blkB]) : 2;
-                    pred = std::min(ma2, mb2);
-                }
-                if (b.flag()) {
-                    modes[r] = pred;
-                } else {
-                    const int rem = static_cast<int>(b.u(3));
-                    modes[r] = rem < pred ? rem : rem + 1;
-                }
-            }
-            for (int i = 0; i < 16; ++i) m.ipm[i] = static_cast<std::int8_t>(modes[i]);
-        }
-        const int chromaMode = static_cast<int>(b.ue());
-        if (chromaMode > 3) return false;
-        if (!i16) {
-            const std::uint32_t code = b.ue();
-            if (code > 47) return false;
-            cbp = kCbpIntra[code];
-        }
-        return residualAndReconstruct(b, a, cbp, i16, predMode16, modes, chromaMode);
-    }
-
-    bool interMb(Bits& b, int a, int type) {
-        Mb& m = mbs[static_cast<std::size_t>(a)];
-        m.kind = MbInter;
-        int refIdx[4] = {0, 0, 0, 0};
-        int nParts = type == 0 ? 1 : type < 3 ? 2 : 4;
-        int sub[4] = {0, 0, 0, 0};
-        if (type >= 3) {
-            for (int i = 0; i < 4; ++i) {
-                sub[i] = static_cast<int>(b.ue());
-                if (sub[i] > 3) return false;
-            }
-            if (type == 3)
-                for (int i = 0; i < 4; ++i)
-                    if (!readRefIdx(b, refIdx[i])) return false;
-        } else {
-            for (int i = 0; i < nParts; ++i)
-                if (!readRefIdx(b, refIdx[i])) return false;
-        }
-        bool assigned[16] = {false};
-        auto setPart = [&](int x4, int y4, int w4, int h4, int ref, const int* mv) {
-            for (int y = y4; y < y4 + h4; ++y)
-                for (int x = x4; x < x4 + w4; ++x) {
-                    const int k = 4 * y + x;
-                    m.mv[k][0] = static_cast<std::int16_t>(mv[0]);
-                    m.mv[k][1] = static_cast<std::int16_t>(mv[1]);
-                    m.ref[k] = static_cast<std::int8_t>(ref);
-                    m.refPic[k] = refList[static_cast<std::size_t>(ref)];
-                    assigned[k] = true;
-                }
-        };
-        auto readMvd = [&](int* d) {
-            d[0] = b.se();
-            d[1] = b.se();
-            return !b.err;
-        };
-        if (type < 3) {
-            for (int p = 0; p < nParts; ++p) {
-                int d[2];
-                if (!readMvd(d)) return false;
-                int x4 = 0, y4 = 0, w4 = 4, h4 = 4, shape = 0;
-                if (type == 1) {
-                    y4 = 2 * p;
-                    h4 = 2;
-                    shape = 1 + p;
-                } else if (type == 2) {
-                    x4 = 2 * p;
-                    w4 = 2;
-                    shape = 3 + p;
-                }
-                int mvp[2];
-                predictMv(a, x4, y4, w4, refIdx[p], shape, assigned, mvp);
-                const int mv[2] = {mvp[0] + d[0], mvp[1] + d[1]};
-                setPart(x4, y4, w4, h4, refIdx[p], mv);
-            }
-        } else {
-            for (int s = 0; s < 4; ++s) {
-                const int sx = 2 * (s & 1), sy = 2 * (s >> 1);
-                const int n = sub[s] == 0 ? 1 : sub[s] == 3 ? 4 : 2;
-                const int w4 = sub[s] == 0 || sub[s] == 1 ? 2 : 1, h4 = sub[s] == 0 || sub[s] == 2 ? 2 : 1;
-                for (int p = 0; p < n; ++p) {
-                    int d[2];
-                    if (!readMvd(d)) return false;
-                    int x4 = sx, y4 = sy;
-                    if (sub[s] == 1) y4 += p;
-                    else if (sub[s] == 2) x4 += p;
-                    else if (sub[s] == 3) {
-                        x4 += p & 1;
-                        y4 += p >> 1;
-                    }
-                    int mvp[2];
-                    predictMv(a, x4, y4, w4, refIdx[s], 0, assigned, mvp);
-                    const int mv[2] = {mvp[0] + d[0], mvp[1] + d[1]};
-                    setPart(x4, y4, w4, h4, refIdx[s], mv);
-                }
-            }
-        }
-        const std::uint32_t code = b.ue();
-        if (code > 47 || b.err) return false;
-        const int cbp = kCbpInter[code];
-        interPredict(a, m);
-        return residualAndReconstruct(b, a, cbp, false, 0, 0, 0);
-    }
-
-    // mb_qp_delta, the residual, and the reconstruction of macroblock a
-    // (inter prediction is already in the picture).
-    bool residualAndReconstruct(Bits& b, int a, int cbp, bool i16, int predMode16, const int* modes, int chromaMode) {
-        Mb& m = mbs[static_cast<std::size_t>(a)];
-        if (cbp || i16) {
-            const int d = b.se();
-            if (d < -26 || d > 25) return false;
-            qp = (qp + d + 52) % 52;
-        }
-        setQp(m, qp);
-        int luma[16][16];  // per raster block, raster positions
-        int dcL[16] = {0};
-        std::memset(luma, 0, sizeof luma);
-        if (i16) {
-            int lv[16] = {0};
-            const int t = residualBlock(b, nC(a, 0), lv, 0, 16);
-            if (t < 0) return false;
-            int c[16];
-            for (int k = 0; k < 16; ++k) c[kZigzag[k]] = lv[k];
-            lumaDcInverse(c, qp, dcL);
-        }
-        for (int k = 0; k < 16; ++k) {
-            const int r = kBlkRaster[k];
-            if (!(cbp & (1 << (k / 4)))) {
-                m.nz[r] = 0;
-                continue;
-            }
-            int lv[16] = {0};
-            const int t = i16 ? residualBlock(b, nC(a, r), lv, 1, 15) : residualBlock(b, nC(a, r), lv, 0, 16);
-            if (t < 0) return false;
-            m.nz[r] = static_cast<std::uint8_t>(t);
-            for (int i = i16 ? 1 : 0; i < 16; ++i)
-                if (lv[i]) luma[r][kZigzag[i]] = scale4x4(lv[i], kZigzag[i], qp);
-        }
-        int dcC[2][4] = {{0}}, chroma[2][4][16];
-        std::memset(chroma, 0, sizeof chroma);
-        const int cbpC = cbp >> 4;
-        if (cbpC) {
-            for (int c = 0; c < 2; ++c) {
-                int lv[4] = {0};
-                if (residualBlock(b, -1, lv, 0, 4) < 0) return false;
-                chromaDcInverse(lv, m.qpc[c], dcC[c]);
-            }
-        }
-        for (int c = 0; c < 2; ++c) {
-            for (int k = 0; k < 4; ++k) {
-                if (cbpC < 2) {
-                    m.nzc[c][k] = 0;
-                    continue;
-                }
-                int lv[16] = {0};
-                const int t = residualBlock(b, nCChroma(a, c, k), lv, 1, 15);
-                if (t < 0) return false;
-                m.nzc[c][k] = static_cast<std::uint8_t>(t);
-                for (int i = 1; i < 16; ++i)
-                    if (lv[i]) chroma[c][k][kZigzag[i]] = scale4x4(lv[i], kZigzag[i], m.qpc[c]);
-            }
-        }
-        if (b.err) return false;
-
-        // Reconstruction.
-        const int mx = a % mbW, my = a / mbW, W = cur->W, CW = W / 2;
-        std::uint8_t* Y = &cur->Y[static_cast<std::size_t>(16 * my * W + 16 * mx)];
-        if (m.intra) {
-            const int A = nbA(a), B = nbB(a), C = nbC(a), D = nbD(a);
-            const bool aA = intraAvail(A), aB = intraAvail(B), aC = intraAvail(C), aD = intraAvail(D);
-            if (i16) {
-                IntraEdges e = {aA, aB, false, aD};
-                if ((predMode16 == 0 && !aB) || (predMode16 == 1 && !aA) || (predMode16 == 3 && !(aA && aB && aD))) return false;
-                predIntra16x16(predMode16, Y, W, e, Y, W);
-            }
-            for (int k = 0; k < 16; ++k) {
-                const int r = kBlkRaster[k], x4 = r & 3, y4 = r >> 2;
-                std::uint8_t* blk = Y + 4 * y4 * W + 4 * x4;
-                if (!i16) {
-                    IntraEdges e;
-                    e.left = x4 > 0 || aA;
-                    e.top = y4 > 0 || aB;
-                    e.topLeft = x4 > 0 && y4 > 0 ? true : x4 > 0 ? aB : y4 > 0 ? aA : aD;
-                    if (y4 == 0) e.topRight = x4 < 3 ? aB : aC;
-                    else e.topRight = x4 < 3 && kRasterBlk[r - 4 + 1] < k;
-                    const int mode = modes[r];
-                    if (((mode == 0 || mode == 3 || mode == 7) && !e.top) || ((mode == 1 || mode == 8) && !e.left) ||
-                        ((mode == 4 || mode == 5 || mode == 6) && !(e.top && e.left && e.topLeft)))
-                        return false;
-                    predIntra4x4(mode, blk, W, e, blk, W);
-                }
-                if (i16) luma[r][0] = dcL[4 * y4 + x4];
-                if (i16 || m.nz[r]) dequantIdctAdd(luma[r], blk, W);
-            }
-            IntraEdges e = {aA, aB, false, aD};
-            if ((chromaMode == 1 && !aA) || (chromaMode == 2 && !aB) || (chromaMode == 3 && !(aA && aB && aD))) return false;
-            for (int c = 0; c < 2; ++c) {
-                std::uint8_t* P = &(c ? cur->V : cur->U)[static_cast<std::size_t>(8 * my * CW + 8 * mx)];
-                predIntraChroma(chromaMode, P, CW, e, P, CW);
-            }
-        } else {
-            for (int r = 0; r < 16; ++r)
-                if (m.nz[r]) dequantIdctAdd(luma[r], Y + 4 * (r >> 2) * W + 4 * (r & 3), W);
-        }
-        if (cbpC) {
-            for (int c = 0; c < 2; ++c) {
-                std::uint8_t* P = &(c ? cur->V : cur->U)[static_cast<std::size_t>(8 * my * CW + 8 * mx)];
-                for (int k = 0; k < 4; ++k) {
-                    chroma[c][k][0] = dcC[c][k];
-                    dequantIdctAdd(chroma[c][k], P + 4 * (k >> 1) * CW + 4 * (k & 1), CW);
-                }
-            }
-        }
-        return true;
     }
 };
 

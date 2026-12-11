@@ -28,6 +28,8 @@
 #include <memory>
 #include <vector>
 
+#include "H264CabacEngine.h"
+
 namespace dtv {
 namespace hevc {
 
@@ -368,39 +370,12 @@ enum CtxOffsets {
     CTX_COUNT = 157
 };
 
-struct Cabac {
-    const std::uint8_t* p = 0;
-    std::size_t size = 0;    // bytes
-    std::size_t pos = 0;     // bits read into the 9-bit window
-    std::uint32_t range = 510, offset = 0;
-    bool over = false;
+// The arithmetic decoding engine is H.264's (H264CabacEngine.h, shared);
+// HEVC adds its own context variables.
+struct Cabac : CabacEngine {
     std::uint8_t state[CTX_COUNT];  // (pStateIdx << 1) | valMps
-    void start(const std::uint8_t* data, std::size_t bytes, std::size_t bitPos);
     void initContexts(int sliceType, bool cabacInitFlag, int qp);
-    int decision(int ctx);
-    int bypass();
-    unsigned bypassBits(int n);
-    int terminate();
-    // Where the next substream or the PCM samples start after a terminating
-    // bin of 1: the engine has read up to and including the stop '1' (its
-    // 9-bit window reaches one bit past the encoder's flushed bits), so the
-    // next byte boundary from here.
-    std::size_t alignedAfterTerminate() const { return ((pos + 7) >> 3) << 3; }
-    inline unsigned readBit() {
-        if (pos >= size * 8) {
-            over = true;
-            ++pos;
-            return 0;
-        }
-        const unsigned b = (p[pos >> 3] >> (7 - (pos & 7))) & 1;
-        ++pos;
-        return b;
-    }
-    inline unsigned readBits(int n) {
-        unsigned v = 0;
-        for (int i = 0; i < n; ++i) v = (v << 1) | readBit();
-        return v;
-    }
+    int decision(int ctx) { return CabacEngine::decision(state[ctx]); }
 };
 
 // ------------------------------------------------------------ transforms --

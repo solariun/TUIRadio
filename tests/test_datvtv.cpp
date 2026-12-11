@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <random>
 #include <string>
 #include <thread>
@@ -22,6 +23,7 @@
 
 #include "decoders/DatvTv.h"
 #include "dtv/DatvTx.h"
+#include "dtv/H264.h"
 #include "dtv/IsdbtDemo.h"
 #include "dtv/Ts.h"
 
@@ -41,6 +43,7 @@ const double kSeconds = 20;                // of signal at most per case
 const double kFps = 10;                    // the test card's pictures a second
 const long long kPtsPerSecond = 90000;
 const long long kPtsStart = 900000;
+const long long kPtsPerFrame = 9000;   // 10 pictures a second
 const std::uint16_t kTsid = 0x0101, kPmtPid[2] = {0x0100, 0x0110}, kVideoPid[2] = {0x0101, 0x0111};
 const std::uint16_t kSid[2] = {1, 2};
 const char* const kNames[2] = {"GB3TV Repeater", "Second Camera"};
@@ -176,6 +179,107 @@ void checkCase(const char* name, const dtv::datv::DatvTxConfig& cfg, const char*
                 name, r.signalSeconds, r.decodeSeconds, r.decodeSeconds > 0 ? r.signalSeconds / r.decodeSeconds : 0, kInputRate / 1e6, took);
 }
 
+
+// A High profile, CABAC clip (x264 as a Portsdown-style encoder sends: no B
+// pictures) cut into access units: the parameter sets and SEI go with the
+// picture after them.
+std::vector<std::vector<std::uint8_t> > accessUnits(const std::vector<std::uint8_t>& es) {
+    std::vector<std::size_t> starts, headers;  // each NAL's first byte (its start code's), and its header byte
+    for (std::size_t i = 0; i + 3 < es.size(); ++i)
+        if (es[i] == 0 && es[i + 1] == 0 && es[i + 2] == 1) {
+            starts.push_back(i > 0 && es[i - 1] == 0 ? i - 1 : i);
+            headers.push_back(i + 3);
+        }
+    std::vector<std::vector<std::uint8_t> > out;
+    std::vector<std::uint8_t> cur;
+    for (std::size_t k = 0; k < starts.size(); ++k) {
+        const std::size_t a = starts[k], b = k + 1 < starts.size() ? starts[k + 1] : es.size();
+        const int type = es[headers[k]] & 0x1f;
+        cur.insert(cur.end(), es.begin() + static_cast<std::ptrdiff_t>(a), es.begin() + static_cast<std::ptrdiff_t>(b));
+        if (type == 1 || type == 5) {  // (one slice a picture in this clip)
+            out.push_back(cur);
+            cur.clear();
+        }
+    }
+    return out;
+}
+
+// The clip through DVB-S2 into the decoder: the pictures it shows, each
+// compared with the same picture from the H.264 decoder alone.
+void checkHighProfileClip() {
+    std::FILE* f = std::fopen("tests/data/dtv/h264_datv.264", "rb");
+    std::vector<std::uint8_t> es;
+    if (f) {
+        unsigned char b[4096];
+        std::size_t n;
+        while ((n = std::fread(b, 1, sizeof b, f)) > 0) es.insert(es.end(), b, b + n);
+        std::fclose(f);
+    }
+    const std::vector<std::vector<std::uint8_t> > aus = accessUnits(es);
+    // The reference: the decoder alone, RGB by PTS.
+    std::map<long long, std::vector<std::uint8_t> > want;
+    {
+        dtv::h264::Decoder h;
+        for (std::size_t i = 0; i < aus.size(); ++i) h.decode(&aus[i][0], aus[i].size(), kPtsStart + static_cast<long long>(i) * kPtsPerFrame);
+        h.flush();
+        dtv::h264::Picture p;
+        while (h.takePicture(p)) dtv::h264::toRgb(p, want[p.pts]);
+    }
+    dtv::datv::DatvTxConfig c;
+    c.standard = dtv::datv::Standard::DvbS2;
+    c.symbolRate = 333e3;
+    c.sampleRate = kInputRate;
+    c.modcod = 4;  // QPSK 1/2
+    c.pilots = true;
+    dtv::datv::DatvTx tx(c);
+    dec::DatvDecoder d;
+    d.setWorkers(1);
+    dtv::TsMux mux;
+    std::mt19937 rng(kSeed);
+    std::normal_distribution<float> noise(0.0f, kNoise);
+    std::vector<std::uint8_t> ts;
+    std::vector<Cf> iq;
+    dec::Decoder::VideoFrame fr;
+    int shown = 0, same = 0;
+    std::size_t next = 0;
+    double nextTables = 0;
+    // (sent over and over, as an encoder never stops: the clip starts with an IDR)
+    for (double t = 0; t < kSeconds && shown < static_cast<int>(aus.size()); t += kBlock / kInputRate) {
+        ts.clear();
+        if (t >= nextTables) {
+            tables(mux, 1765000000LL, ts);
+            nextTables += 0.5;
+        }
+        while (!aus.empty() && next / kFps <= t + 0.5) {
+            const long long pts = kPtsStart + static_cast<long long>(next) * kPtsPerFrame;
+            const std::vector<std::uint8_t>& au = aus[next % aus.size()];
+            mux.putPes(kVideoPid[0], 0xe0, &au[0], au.size(), pts, pts, (pts - kPtsPerSecond / 2) * 300, ts);
+            ++next;
+        }
+        if (!ts.empty()) tx.push(&ts[0], ts.size());
+        iq.clear();
+        tx.generate(kBlock, iq);
+        for (std::size_t i = 0; i < iq.size(); ++i) iq[i] += Cf(noise(rng), noise(rng));
+        d.processIq(&iq[0], iq.size(), kInputRate, 0, 0);
+        while (d.takeVideoFrame(fr, 0)) {
+            ++shown;
+            const long long inClip = aus.empty() ? 0 : ((fr.pts - kPtsStart) / kPtsPerFrame) % static_cast<long long>(aus.size());
+            std::map<long long, std::vector<std::uint8_t> >::const_iterator w = want.find(kPtsStart + inClip * kPtsPerFrame);
+            same += w != want.end() && fr.width == dtv::TestCardEncoder::kWidth &&
+                    std::vector<std::uint8_t>(fr.rgb.begin(), fr.rgb.end()) == w->second;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (std::getenv("DATV_LOG")) {
+        std::string tx2;
+        d.takeText(tx2);
+        std::printf("status: %s / %s\n%s", d.status().mode.c_str(), d.status().info.c_str(), tx2.c_str());
+    }
+    check(aus.size() == 20 && want.size() == 20, "the High profile CABAC clip: 20 pictures, decoded alone",
+          std::to_string(aus.size()) + " / " + std::to_string(want.size()));
+    check(shown >= 15 && same == shown, "High profile CABAC through DVB-S2 (P49): the pictures shown, each the decoder's own",
+          std::to_string(same) + " of " + std::to_string(shown) + " shown");
+}
 }  // namespace
 
 int main() {
@@ -277,6 +381,7 @@ int main() {
         c.dvbsRate = dtv::CodeRate::R3_4;
         checkCase("DVB-S 3/4 500 kS/s", c, "DVB-S");
     }
+    checkHighProfileClip();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

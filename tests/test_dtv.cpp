@@ -26,6 +26,15 @@
 //      (I and P slices, several references, all partitions, several
 //      slices, cropping, deblocking on / off / with offsets); a damaged
 //      stream (flipped bits, cut NAL units) decodes without crashing.
+//      Main and High (D57): thirteen clips (x264, and Apple's VideoToolbox
+//      as a second encoder) bit-exact the same way, with no refused or
+//      damaged slice: CABAC P and B, B pyramids, spatial and temporal
+//      direct, implicit and explicit weights, the 8x8 transform and Intra
+//      8x8 (CABAC and CAVLC), default and custom scaling matrices, four
+//      slices, odd sizes with cropping, a DATV-style High profile without B
+//      pictures; an interlaced clip refused with "interlaced"; damaged
+//      copies of the CABAC clips (flipped bits, cut and repeated pieces,
+//      random bytes) decode without a crash in bounded time.
 //    - LATM / LOAS: AAC-LC and HE-AAC v2 clips (ffmpeg) parsed in odd pieces
 //      after garbage and decoded by codec::AacDecoder to ffmpeg's length and
 //      level; the same units rewrapped as ADTS; damaged LOAS survives;
@@ -671,42 +680,89 @@ std::vector<std::string> decodeClip(const std::vector<std::uint8_t>& es, dtv::h2
     return sums;
 }
 
+// The MD5 lines of a framemd5 reference.
+std::vector<std::string> readMd5s(const std::vector<std::uint8_t>& sumsFile) {
+    std::vector<std::string> want;
+    std::string line;
+    for (std::size_t i = 0; i < sumsFile.size(); ++i) {
+        if (sumsFile[i] == '\n') {
+            if (!line.empty()) want.push_back(line);
+            line.clear();
+        } else if (sumsFile[i] != '\r') {
+            line += static_cast<char>(sumsFile[i]);
+        }
+    }
+    if (!line.empty()) want.push_back(line);
+    return want;
+}
+
+// One clip against its reference: every picture bit-exact, in order, with no
+// refused, damaged or concealed slice.
+void checkH264Clip(const std::string& name, const std::string& what, unsigned seed) {
+    const std::string base = "tests/data/dtv/" + name;
+    std::vector<std::uint8_t> es, sumsFile;
+    if (!readFile(base + ".264", es) || !readFile(base + ".md5", sumsFile)) {
+        check(false, base + " found (run from the repository root)");
+        return;
+    }
+    const std::vector<std::string> want = readMd5s(sumsFile);
+    dtv::h264::Decoder dec;
+    int w = 0, h = 0;
+    const std::vector<std::string> got = decodeClip(es, dec, seed, &w, &h);
+    int same = 0, firstBad = -1;
+    for (std::size_t i = 0; i < want.size() && i < got.size(); ++i) {
+        if (got[i] == want[i]) ++same;
+        else if (firstBad < 0) firstBad = static_cast<int>(i);
+    }
+    const dtv::h264::Stats& st = dec.stats();
+    char line[400];
+    std::snprintf(line, sizeof line, "H.264 %s (%s): %d of %d pictures bit-exact (%dx%d, %llu slices, %llu refused, %llu damaged, first wrong %d%s%s)",
+                  name.c_str(), what.c_str(), same, static_cast<int>(want.size()), w, h, static_cast<unsigned long long>(st.slices),
+                  static_cast<unsigned long long>(st.refusedSlices), static_cast<unsigned long long>(st.errorSlices), firstBad,
+                  *dec.lastRefusal() ? ", refused: " : "", dec.lastRefusal());
+    check(!want.empty() && got.size() == want.size() && same == static_cast<int>(want.size()) && st.concealedMbs == 0 &&
+              st.refusedSlices == 0 && st.errorSlices == 0,
+          line);
+}
+
 void testH264() {
     check(md5(std::vector<std::uint8_t>()) == "d41d8cd98f00b204e9800998ecf8427e" &&
               md5(std::vector<std::uint8_t>((const std::uint8_t*)"abc", (const std::uint8_t*)"abc" + 3)) == "900150983cd24fb0d6963f7d28e17f72",
           "MD5 of \"\" and \"abc\"");
-    const char* clips[] = {"h264_a", "h264_b", "h264_c"};
-    for (int c = 0; c < 3; ++c) {
-        const std::string base = std::string("tests/data/dtv/") + clips[c];
-        std::vector<std::uint8_t> es, sumsFile;
-        if (!readFile(base + ".264", es) || !readFile(base + ".md5", sumsFile)) {
-            check(false, base + " found (run from the repository root)");
-            continue;
+    const char* baseline[] = {"h264_a", "h264_b", "h264_c"};
+    for (int c = 0; c < 3; ++c) checkH264Clip(baseline[c], "Constrained Baseline, CAVLC", 7u + static_cast<unsigned>(c));
+
+    // Main and High (D57): tests/data/dtv/h264-clips.sh made them.
+    const char* const mainHigh[][2] = {
+        {"h264_main_p", "Main, CABAC, P only, 3 references, explicit weighted P"},
+        {"h264_main_b", "Main, CABAC, 3 B pictures, B pyramid, spatial direct, implicit weights"},
+        {"h264_temporal", "Main, CABAC, B pictures, temporal direct"},
+        {"h264_high8x8", "High, CABAC, 8x8 transform, Intra 8x8, all partitions"},
+        {"h264_weighted", "High, CABAC, a fade: explicit weighted P, implicit weighted B"},
+        {"h264_cqm", "High, CABAC, JVT default scaling matrices"},
+        {"h264_cqmfile", "High, CABAC, custom 4x4 and 8x8 scaling matrices"},
+        {"h264_slices", "High, CABAC, 4 slices per picture"},
+        {"h264_cavlc_b", "Main, CAVLC, 3 B pictures, B pyramid"},
+        {"h264_cavlc_high", "High, CAVLC, 8x8 transform, Intra 8x8"},
+        {"h264_crop", "High, CABAC, 202x134: cropping"},
+        {"h264_datv", "High, CABAC, no B pictures, 8x8 transform: a DATV encoder's setting"},
+        {"h264_vt", "High, CABAC, B pictures, default bi-prediction: Apple VideoToolbox"},
+    };
+    const int clips = static_cast<int>(sizeof mainHigh / sizeof mainHigh[0]);
+    for (int c = 0; c < clips; ++c) checkH264Clip(mainHigh[c][0], mainHigh[c][1], 21u + static_cast<unsigned>(c));
+
+    // Interlace is refused, with the reason.
+    {
+        std::vector<std::uint8_t> es;
+        if (readFile("tests/data/dtv/h264_interlaced.264", es)) {
+            dtv::h264::Decoder dec;
+            const std::size_t pictures = decodeClip(es, dec, 5).size();
+            const std::string why = dec.lastRefusal();
+            check(pictures == 0 && dec.stats().refusedSlices > 0 && why.find("interlaced") != std::string::npos,
+                  "H.264: an interlaced (PAFF / MBAFF) clip is refused: \"" + why + "\"");
+        } else {
+            check(false, "tests/data/dtv/h264_interlaced.264 found");
         }
-        std::vector<std::string> want;
-        std::string line;
-        for (std::size_t i = 0; i < sumsFile.size(); ++i) {
-            if (sumsFile[i] == '\n') {
-                if (!line.empty()) want.push_back(line);
-                line.clear();
-            } else if (sumsFile[i] != '\r') {
-                line += static_cast<char>(sumsFile[i]);
-            }
-        }
-        if (!line.empty()) want.push_back(line);
-        dtv::h264::Decoder dec;
-        int w = 0, h = 0;
-        const std::vector<std::string> got = decodeClip(es, dec, 7u + static_cast<unsigned>(c), &w, &h);
-        int same = 0, firstBad = -1;
-        for (std::size_t i = 0; i < want.size() && i < got.size(); ++i) {
-            if (got[i] == want[i]) ++same;
-            else if (firstBad < 0) firstBad = static_cast<int>(i);
-        }
-        char what[200];
-        std::snprintf(what, sizeof what, "H.264 %s: %d of %d pictures bit-exact (%dx%d, %llu slices, first wrong %d%s%s)", clips[c], same,
-                      static_cast<int>(want.size()), w, h, static_cast<unsigned long long>(dec.stats().slices), firstBad,
-                      *dec.lastRefusal() ? ", refused: " : "", dec.lastRefusal());
-        check(got.size() == want.size() && same == static_cast<int>(want.size()) && dec.stats().concealedMbs == 0, what);
     }
 
     // Damage: flipped bits and cut NAL units; must not crash, pictures still come.
@@ -734,6 +790,64 @@ void testH264() {
         dec.decode(&es[0], 2000);  // parameter sets first, then garbage
         decodeClip(noise, dec, 3);
         check(pictures > 40 * 20, "H.264: 40 damaged copies of a clip decode without a crash (" + std::to_string(pictures) + " pictures)");
+    }
+
+    // Damaged Main / High clips (CABAC, B pictures, 8x8): flipped bits, a
+    // piece cut out, a piece repeated, random bytes written over a piece;
+    // each copy must decode without a crash and in bounded time.
+    {
+        const char* damaged[] = {"h264_main_b", "h264_temporal", "h264_high8x8", "h264_weighted", "h264_slices", "h264_datv", "h264_vt",
+                                 "h264_cavlc_high"};
+        const int kCopies = 20, kHeader = 40;
+        const double kMaxSeconds = 5.0;  // a clean copy takes milliseconds; sanitizers ~ 20x
+        std::mt19937 rng(17);
+        int copies = 0, pictures = 0;
+        double slowest = 0;
+        for (std::size_t c = 0; c < sizeof damaged / sizeof damaged[0]; ++c) {
+            std::vector<std::uint8_t> es2;
+            if (!readFile(std::string("tests/data/dtv/") + damaged[c] + ".264", es2)) {
+                check(false, std::string(damaged[c]) + " found");
+                continue;
+            }
+            for (int r = 0; r < kCopies; ++r) {
+                std::vector<std::uint8_t> bad(es2);
+                const std::size_t n = bad.size() - kHeader;
+                for (int k = 0; k < 1 + r * 2; ++k) bad[kHeader + rng() % n] ^= static_cast<std::uint8_t>(1u << (rng() % 8));
+                const std::size_t at = kHeader + rng() % (bad.size() / 2), len = 1 + rng() % 2000;
+                switch (r % 4) {
+                case 0:  // cut a piece out
+                    bad.erase(bad.begin() + static_cast<std::ptrdiff_t>(at), bad.begin() + static_cast<std::ptrdiff_t>(std::min(bad.size(), at + len)));
+                    break;
+                case 1: {  // repeat a piece
+                    const std::vector<std::uint8_t> piece(bad.begin() + static_cast<std::ptrdiff_t>(at),
+                                                          bad.begin() + static_cast<std::ptrdiff_t>(std::min(bad.size(), at + len)));
+                    bad.insert(bad.begin() + static_cast<std::ptrdiff_t>(at), piece.begin(), piece.end());
+                    break;
+                }
+                case 2:  // random bytes over a piece
+                    for (std::size_t i = at; i < std::min(bad.size(), at + len); ++i) bad[i] = static_cast<std::uint8_t>(rng());
+                    break;
+                default: break;  // bit flips only
+                }
+                const auto t0 = std::chrono::steady_clock::now();
+                dtv::h264::Decoder dec;
+                pictures += static_cast<int>(decodeClip(bad, dec, static_cast<unsigned>(r)).size());
+                slowest = std::max(slowest, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                ++copies;
+            }
+            // Its parameter sets, then pure noise.
+            std::vector<std::uint8_t> noise(100000);
+            for (std::size_t i = 0; i < noise.size(); ++i) noise[i] = static_cast<std::uint8_t>(rng());
+            const auto t0 = std::chrono::steady_clock::now();
+            dtv::h264::Decoder dec;
+            dec.decode(&es2[0], std::min<std::size_t>(es2.size(), 1000));
+            decodeClip(noise, dec, 4);
+            slowest = std::max(slowest, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        }
+        char line[200];
+        std::snprintf(line, sizeof line, "H.264: %d damaged copies of 8 Main / High clips decode without a crash (%d pictures, slowest %.3f s)",
+                      copies, pictures, slowest);
+        check(copies == kCopies * 8 && pictures > copies * 5 && slowest < kMaxSeconds, line);
     }
 }
 

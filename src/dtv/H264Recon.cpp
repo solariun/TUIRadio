@@ -25,6 +25,33 @@ inline int vAt(int m, int pos) {
     const int i = pos >> 2, j = pos & 3;
     return (i & 1) == 0 && (j & 1) == 0 ? kV[m][0] : (i & 1) && (j & 1) ? kV[m][1] : kV[m][2];
 }
+// normAdjust8x8 (8-318): v for the six position classes below.
+const int kV8[6][6] = {{20, 18, 32, 19, 25, 24}, {22, 19, 35, 21, 28, 26}, {26, 23, 42, 24, 33, 31},
+                       {28, 25, 45, 26, 35, 33}, {32, 28, 51, 30, 40, 38}, {36, 32, 58, 34, 46, 43}};
+inline int v8At(int m, int pos) {
+    const int i = pos >> 3, j = pos & 7;
+    if (i % 4 == 0 && j % 4 == 0) return kV8[m][0];
+    if (i % 2 == 1 && j % 2 == 1) return kV8[m][1];
+    if (i % 4 == 2 && j % 4 == 2) return kV8[m][2];
+    if ((i % 4 == 0 && j % 2 == 1) || (i % 2 == 1 && j % 4 == 0)) return kV8[m][3];
+    if ((i % 4 == 0 && j % 4 == 2) || (i % 4 == 2 && j % 4 == 0)) return kV8[m][4];
+    return kV8[m][5];
+}
+const int kQpPeriod = 6;
+// The shifts of 8.5.12.1 (4x4: qP / 6 against 4), 8.5.13.1 (8x8: against 6)
+// and 8.5.10 (Intra 16x16 DC: against 6).
+const int kShift4 = 4, kShift8 = 6, kShiftDc = 6, kChromaDcShift = 5;
+
+// A product of a stream's level and a scale, clamped: a damaged stream may
+// send any number, a valid one stays far inside (8.5.12.1).
+inline int clampScaled(long long v) {
+    return static_cast<int>(v < -kMaxScaled ? -kMaxScaled : v > kMaxScaled ? kMaxScaled : v);
+}
+inline int scaleShift(long long v, int qp, int shift) {
+    const int q6 = qp / kQpPeriod;
+    if (q6 >= shift) return clampScaled(v * (1ll << (q6 - shift)));
+    return clampScaled((v + (1ll << (shift - 1 - q6))) >> (shift - q6));
+}
 }  // namespace
 
 int chromaQp(int qp, int offset) {
@@ -32,7 +59,21 @@ int chromaQp(int qp, int offset) {
     return qpi < 30 ? qpi : kChromaQp[qpi - 30];
 }
 
-int scale4x4(int level, int pos, int qp) { return level * vAt(qp % 6, pos) * (1 << (qp / 6)); }
+void buildLevelScale(const std::uint8_t lists4[6][16], const std::uint8_t lists8[2][64], LevelScale& out) {
+    for (int m = 0; m < kQpPeriod; ++m) {
+        for (int l = 0; l < LevelScale::kLists4; ++l)
+            for (int k = 0; k < 16; ++k) out.s4[l][m][k] = lists4[l][k] * vAt(m, k);
+        for (int l = 0; l < LevelScale::kLists8; ++l)
+            for (int k = 0; k < 64; ++k) out.s8[l][m][k] = lists8[l][k] * v8At(m, k);
+    }
+}
+
+int dequant4(int level, int levelScale, int qp) {
+    return scaleShift(static_cast<long long>(level) * levelScale, qp, kShift4);
+}
+int dequant8(int level, int levelScale, int qp) {
+    return scaleShift(static_cast<long long>(level) * levelScale, qp, kShift8);
+}
 
 void dequantIdctAdd(int* d, std::uint8_t* dst, int stride) {
     int f[16];
@@ -54,7 +95,39 @@ void dequantIdctAdd(int* d, std::uint8_t* dst, int stride) {
     }
 }
 
-void lumaDcInverse(const int* c, int qp, int* dc) {
+namespace {
+// The one-dimensional 8-point inverse transform of 8.5.13.2, in place over
+// in[0], in[step], ... in[7 * step].
+void idct8Line(int* in, int step) {
+    const int d0 = in[0], d1 = in[step], d2 = in[2 * step], d3 = in[3 * step], d4 = in[4 * step], d5 = in[5 * step],
+              d6 = in[6 * step], d7 = in[7 * step];
+    const int a0 = d0 + d4, a4 = d0 - d4, a2 = (d2 >> 1) - d6, a6 = d2 + (d6 >> 1);
+    const int b0 = a0 + a6, b2 = a4 + a2, b4 = a4 - a2, b6 = a0 - a6;
+    const int a1 = -d3 + d5 - d7 - (d7 >> 1), a3 = d1 + d7 - d3 - (d3 >> 1);
+    const int a5 = -d1 + d7 + d5 + (d5 >> 1), a7 = d3 + d5 + d1 + (d1 >> 1);
+    const int b1 = a1 + (a7 >> 2), b7 = a7 - (a1 >> 2), b3 = a3 + (a5 >> 2), b5 = (a3 >> 2) - a5;
+    in[0] = b0 + b7;
+    in[step] = b2 + b5;
+    in[2 * step] = b4 + b3;
+    in[3 * step] = b6 + b1;
+    in[4 * step] = b6 - b1;
+    in[5 * step] = b4 - b3;
+    in[6 * step] = b2 - b5;
+    in[7 * step] = b0 - b7;
+}
+}  // namespace
+
+void idct8Add(int* d, std::uint8_t* dst, int stride) {
+    for (int i = 0; i < 8; ++i) idct8Line(d + 8 * i, 1);  // rows
+    for (int j = 0; j < 8; ++j) idct8Line(d + j, 8);      // columns
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            std::uint8_t& p = dst[i * stride + j];
+            p = clip1(p + ((d[8 * i + j] + 32) >> 6));
+        }
+}
+
+void lumaDcInverse(const int* c, int qp, int levelScale00, int* dc) {
     int f[16], g[16];
     for (int i = 0; i < 4; ++i) {
         const int* r = c + 4 * i;
@@ -71,15 +144,13 @@ void lumaDcInverse(const int* c, int qp, int* dc) {
         g[8 + j] = b - h;
         g[12 + j] = b + h;
     }
-    const int ls = 16 * kV[qp % 6][0], q6 = qp / 6;
-    for (int k = 0; k < 16; ++k)
-        dc[k] = qp >= 36 ? g[k] * ls * (1 << (q6 - 6)) : (g[k] * ls + (1 << (5 - q6))) >> (6 - q6);
+    for (int k = 0; k < 16; ++k) dc[k] = scaleShift(static_cast<long long>(g[k]) * levelScale00, qp, kShiftDc);
 }
 
-void chromaDcInverse(const int* c, int qpc, int* dc) {
+void chromaDcInverse(const int* c, int qpc, int levelScale00, int* dc) {
     const int f[4] = {c[0] + c[1] + c[2] + c[3], c[0] - c[1] + c[2] - c[3], c[0] + c[1] - c[2] - c[3], c[0] - c[1] - c[2] + c[3]};
-    const int ls = 16 * kV[qpc % 6][0];
-    for (int k = 0; k < 4; ++k) dc[k] = (f[k] * ls * (1 << (qpc / 6))) >> 5;
+    for (int k = 0; k < 4; ++k)
+        dc[k] = clampScaled((static_cast<long long>(f[k]) * levelScale00 * (1ll << (qpc / kQpPeriod))) >> kChromaDcShift);
 }
 
 // ---------------------------------------------------------------------------
@@ -143,6 +214,100 @@ void predIntra4x4(int mode, const std::uint8_t* s, int st, IntraEdges e, std::ui
                 else if (z < 5) v = (L(y + (x >> 1)) + 2 * L(y + (x >> 1) + 1) + L(y + (x >> 1) + 2) + 2) >> 2;
                 else if (z == 5) v = (L(2) + 3 * L(3) + 2) >> 2;
                 else v = L(3);
+                break;
+            }
+            default: break;
+            }
+            d[y * ds + x] = static_cast<std::uint8_t>(v);
+        }
+    }
+}
+
+// Intra 8x8 (8.3.2.2): the reference samples are filtered first.
+void predIntra8x8(int mode, const std::uint8_t* s, int st, IntraEdges e, std::uint8_t* d, int ds) {
+    const int kN = 8, kTop = 16;
+    int top[kTop], left[kN], corner = 128;  // p[x, -1], p[-1, y], p[-1, -1] as read
+    for (int x = 0; x < kTop; ++x) top[x] = 128;
+    for (int y = 0; y < kN; ++y) left[y] = e.left ? s[y * st - 1] : 128;
+    if (e.top) {
+        for (int x = 0; x < kN; ++x) top[x] = s[x - st];
+        for (int x = kN; x < kTop; ++x) top[x] = e.topRight ? s[x - st] : s[kN - 1 - st];
+    }
+    if (e.topLeft) corner = s[-1 - st];
+    // 8.3.2.2.1: the filtered p'.
+    int T[kTop], L[kN], C = corner;
+    if (e.top) {
+        T[0] = e.topLeft ? (corner + 2 * top[0] + top[1] + 2) >> 2 : (3 * top[0] + top[1] + 2) >> 2;
+        for (int x = 1; x < kTop - 1; ++x) T[x] = (top[x - 1] + 2 * top[x] + top[x + 1] + 2) >> 2;
+        T[kTop - 1] = (top[kTop - 2] + 3 * top[kTop - 1] + 2) >> 2;
+    } else {
+        for (int x = 0; x < kTop; ++x) T[x] = 128;
+    }
+    if (e.topLeft) {
+        if (e.top && e.left) C = (top[0] + 2 * corner + left[0] + 2) >> 2;
+        else if (e.top) C = (3 * corner + top[0] + 2) >> 2;
+        else if (e.left) C = (3 * corner + left[0] + 2) >> 2;
+    }
+    if (e.left) {
+        L[0] = e.topLeft ? (corner + 2 * left[0] + left[1] + 2) >> 2 : (3 * left[0] + left[1] + 2) >> 2;
+        for (int y = 1; y < kN - 1; ++y) L[y] = (left[y - 1] + 2 * left[y] + left[y + 1] + 2) >> 2;
+        L[kN - 1] = (left[kN - 2] + 3 * left[kN - 1] + 2) >> 2;
+    } else {
+        for (int y = 0; y < kN; ++y) L[y] = 128;
+    }
+    // p'[x, -1] for x = -1 .. 15 and p'[-1, y] for y = -1 .. 7.
+    auto P = [&](int x) { return x < 0 ? C : T[x]; };
+    auto Q = [&](int y) { return y < 0 ? C : L[y]; };
+    int dc = 128;
+    if (mode == 2) {
+        int sT = 0, sL = 0;
+        for (int i = 0; i < kN; ++i) {
+            sT += T[i];
+            sL += L[i];
+        }
+        dc = e.top && e.left ? (sT + sL + 8) >> 4 : e.left ? (sL + 4) >> 3 : e.top ? (sT + 4) >> 3 : 128;
+    }
+    for (int y = 0; y < kN; ++y) {
+        for (int x = 0; x < kN; ++x) {
+            int v = 128;
+            switch (mode) {
+            case 0: v = T[x]; break;
+            case 1: v = L[y]; break;
+            case 2: v = dc; break;
+            case 3:
+                v = (x == 7 && y == 7) ? (T[14] + 3 * T[15] + 2) >> 2 : (T[x + y] + 2 * T[x + y + 1] + T[x + y + 2] + 2) >> 2;
+                break;
+            case 4:
+                if (x > y) v = (P(x - y - 2) + 2 * P(x - y - 1) + P(x - y) + 2) >> 2;
+                else if (x < y) v = (Q(y - x - 2) + 2 * Q(y - x - 1) + Q(y - x) + 2) >> 2;
+                else v = (P(0) + 2 * C + Q(0) + 2) >> 2;
+                break;
+            case 5: {
+                const int z = 2 * x - y;
+                if (z >= 0 && !(z & 1)) v = (P(x - (y >> 1) - 1) + P(x - (y >> 1)) + 1) >> 1;
+                else if (z >= 0) v = (P(x - (y >> 1) - 2) + 2 * P(x - (y >> 1) - 1) + P(x - (y >> 1)) + 2) >> 2;
+                else if (z == -1) v = (Q(0) + 2 * C + P(0) + 2) >> 2;
+                else v = (Q(y - 2 * x - 1) + 2 * Q(y - 2 * x - 2) + Q(y - 2 * x - 3) + 2) >> 2;
+                break;
+            }
+            case 6: {
+                const int z = 2 * y - x;
+                if (z >= 0 && !(z & 1)) v = (Q(y - (x >> 1) - 1) + Q(y - (x >> 1)) + 1) >> 1;
+                else if (z >= 0) v = (Q(y - (x >> 1) - 2) + 2 * Q(y - (x >> 1) - 1) + Q(y - (x >> 1)) + 2) >> 2;
+                else if (z == -1) v = (Q(0) + 2 * C + P(0) + 2) >> 2;
+                else v = (P(x - 2 * y - 1) + 2 * P(x - 2 * y - 2) + P(x - 2 * y - 3) + 2) >> 2;
+                break;
+            }
+            case 7:
+                if (!(y & 1)) v = (T[x + (y >> 1)] + T[x + (y >> 1) + 1] + 1) >> 1;
+                else v = (T[x + (y >> 1)] + 2 * T[x + (y >> 1) + 1] + T[x + (y >> 1) + 2] + 2) >> 2;
+                break;
+            case 8: {
+                const int z = x + 2 * y;
+                if (z < 13 && !(z & 1)) v = (L[y + (x >> 1)] + L[y + (x >> 1) + 1] + 1) >> 1;
+                else if (z < 13) v = (L[y + (x >> 1)] + 2 * L[y + (x >> 1) + 1] + L[y + (x >> 1) + 2] + 2) >> 2;
+                else if (z == 13) v = (L[6] + 3 * L[7] + 2) >> 2;
+                else v = L[7];
                 break;
             }
             default: break;
@@ -289,13 +454,55 @@ void mcChroma(const std::vector<std::uint8_t>& plane, int cw, int ch, int x0, in
 // ---------------------------------------------------------------------------
 namespace {
 
-// bS for the edge between 4x4 blocks bp (of p) and bq (of q).
-int strength(const Mb& p, int bp, const Mb& q, int bq, bool mbEdge) {
+const int kMvLimit = 4;  // quarter samples (8.7.2.1, frames)
+
+bool mvFar(const std::int16_t* a, const std::int16_t* b) {
+    return std::abs(a[0] - b[0]) >= kMvLimit || std::abs(a[1] - b[1]) >= kMvLimit;
+}
+
+// Which 4x4 blocks lie in a transform block with non-zero coefficients (bit
+// = raster index): with the 8x8 transform, the whole 8x8 block counts.
+unsigned codedMask(const Mb& m) {
+    unsigned mask = 0;
+    for (int blk = 0; blk < 16; ++blk)
+        if (m.nz[blk]) mask |= 1u << blk;
+    if (!m.t8) return mask;
+    const unsigned kQuad = 0x33;  // the four 4x4 blocks of the top-left 8x8
+    unsigned all = 0;
+    for (int b8 = 0; b8 < 4; ++b8) {
+        const unsigned quad = kQuad << (8 * (b8 >> 1) + 2 * (b8 & 1));
+        if (mask & quad) all |= quad;
+    }
+    return all;
+}
+
+// bS for the edge between 4x4 blocks bp (of p) and bq (of q), 8.7.2.1;
+// codedP / codedQ from codedMask.
+int strength(const Mb& p, int bp, unsigned codedP, const Mb& q, int bq, unsigned codedQ, bool mbEdge) {
     if (p.intra || q.intra) return mbEdge ? 4 : 3;
-    if (p.nz[bp] || q.nz[bq]) return 2;
-    if (p.refPic[bp] != q.refPic[bq]) return 1;
-    if (std::abs(p.mv[bp][0] - q.mv[bq][0]) >= 4 || std::abs(p.mv[bp][1] - q.mv[bq][1]) >= 4) return 1;
-    return 0;
+    if (((codedP >> bp) | (codedQ >> bq)) & 1) return 2;
+    // Different reference pictures or a different number of motion
+    // vectors: 1.  The pictures count, not the lists or indices.
+    const Frame* p0 = p.refPic[0][bp];
+    const Frame* p1 = p.refPic[1][bp];
+    const Frame* q0 = q.refPic[0][bq];
+    const Frame* q1 = q.refPic[1][bq];
+    if (!((p0 == q0 && p1 == q1) || (p0 == q1 && p1 == q0))) return 1;
+    const std::int16_t* mp0 = p.mv[0][bp];
+    const std::int16_t* mp1 = p.mv[1][bp];
+    const std::int16_t* mq0 = q.mv[0][bq];
+    const std::int16_t* mq1 = q.mv[1][bq];
+    if (!p0 || !p1) {  // one motion vector each, for the same picture
+        const std::int16_t* a = p0 ? mp0 : mp1;
+        const std::int16_t* b = q0 ? mq0 : mq1;
+        return mvFar(a, b) ? 1 : 0;
+    }
+    if (p0 != p1) {  // two different pictures: compare the vectors for the same one
+        if (p0 == q0) return mvFar(mp0, mq0) || mvFar(mp1, mq1) ? 1 : 0;
+        return mvFar(mp0, mq1) || mvFar(mp1, mq0) ? 1 : 0;
+    }
+    // Both vectors for one picture: 1 only if neither pairing matches.
+    return (mvFar(mp0, mq0) || mvFar(mp1, mq1)) && (mvFar(mp0, mq1) || mvFar(mp1, mq0)) ? 1 : 0;
 }
 
 // Filters one line across an edge: s points at q0, step to q1 (p0 at -step).
@@ -347,7 +554,7 @@ void filterLine(std::uint8_t* s, int step, int bS, int alpha, int beta, int inde
 
 }  // namespace
 
-void deblockPicture(Frame& f, const std::vector<Mb>& mbs, int mbW, int mbH, int) {
+void deblockPicture(Frame& f, const std::vector<Mb>& mbs, int mbW, int mbH) {
     const int W = f.W, CW = f.W / 2;
     for (int my = 0; my < mbH; ++my) {
         for (int mx = 0; mx < mbW; ++mx) {
@@ -357,23 +564,28 @@ void deblockPicture(Frame& f, const std::vector<Mb>& mbs, int mbW, int mbH, int)
             const Mb* top = my > 0 ? &mbs[static_cast<std::size_t>((my - 1) * mbW + mx)] : 0;
             if (left && (left->slice < 0 || (q.dbIdc == 2 && left->slice != q.slice))) left = 0;
             if (top && (top->slice < 0 || (q.dbIdc == 2 && top->slice != q.slice))) top = 0;
+            const unsigned codedQ = codedMask(q);
             for (int dir = 0; dir < 2; ++dir) {  // 0: vertical edges, 1: horizontal edges
                 const Mb* nb = dir == 0 ? left : top;
+                const unsigned codedP = nb ? codedMask(*nb) : 0;
                 int bs[4][4];  // [edge][block along it]
                 for (int e = 0; e < 4; ++e) {
                     for (int k = 0; k < 4; ++k) {
                         const int bq = dir == 0 ? 4 * k + e : 4 * e + k;
                         if (e == 0) {
-                            bs[e][k] = nb ? strength(*nb, dir == 0 ? 4 * k + 3 : 12 + k, q, bq, true) : 0;
+                            bs[e][k] = nb ? strength(*nb, dir == 0 ? 4 * k + 3 : 12 + k, codedP, q, bq, codedQ, true) : 0;
+                        } else if (q.t8 && (e & 1)) {
+                            bs[e][k] = 0;  // no 4x4 edges inside an 8x8 transform block
                         } else {
                             const int bp = dir == 0 ? bq - 1 : bq - 4;
-                            bs[e][k] = strength(q, bp, q, bq, false);
+                            bs[e][k] = strength(q, bp, codedQ, q, bq, codedQ, false);
                         }
                     }
                 }
                 // Luma.
                 for (int e = 0; e < 4; ++e) {
                     if (e == 0 && !nb) continue;
+                    if (q.t8 && (e & 1)) continue;  // no 4x4 edges inside an 8x8 transform block
                     const int qpav = ((e == 0 ? nb->qp : q.qp) + q.qp + 1) >> 1;
                     const int iA = clip3(0, 51, qpav + q.dbA), iB = clip3(0, 51, qpav + q.dbB);
                     const int alpha = kAlpha[iA], beta = kBeta[iB];
