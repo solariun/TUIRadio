@@ -117,6 +117,7 @@
 #include "SafeText.h"
 #include "ServerRadio.h"
 #include "WorldMap.h"
+#include "Emergency.h"
 
 namespace app {
 
@@ -131,6 +132,19 @@ const int kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
 const dsp::Mode kModes[] = {dsp::Mode::WFM, dsp::Mode::NFM, dsp::Mode::AM,  dsp::Mode::SAM, dsp::Mode::USB,
                             dsp::Mode::LSB, dsp::Mode::CW,  dsp::Mode::DSB, dsp::Mode::RAW};
 const int kModeCount = 9;
+// The emergency panel (D61, spec 6p).
+const int kEmergencyBigLines = 3;          // rows of big received text (3 cell rows each)
+const int kEmergencyClockScale = 2;        // the UTC clock's BigText scale
+const int kEmergencyKeys = 9;              // channels on the keys 1-9
+const std::size_t kEmergencyRxKeep = 4096; // received text kept for the big view (bytes)
+const std::size_t kEmergencyLogLines = 500;
+const int kEmergencyBigCols = 2;           // BigText Font3x5 + Quadrants: columns a character
+const size_t kEmergencyHzCols = 11;        // "446.006.250"
+const size_t kEmergencyModeCols = 3;       // "USB"
+// The toolbar's items, in order (toolbar.activate() takes these).
+const int kToolbarDevice = 1;
+const int kToolbarDecoder = 2;
+const int kToolbarFilters = 8;
 // A TV decoder that hears nothing this long on the channel it opened on scans
 // every channel for the user (once).
 // The spectrum and waterfall strip over a full view (p): its rows, the
@@ -333,6 +347,42 @@ struct Ui::Impl {
     std::string js8ShownCall;
     bool js8Screen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Js8 && js8Full; }
     void updateJs8();
+    // The emergency panel (D61, spec 6p): the body's place while shown.
+    // The session starts when it first opens and runs until quit: the log,
+    // the received lines and the forms go on when the panel is left.
+    bool emgShown = false;
+    bool emgSession = false;
+    bool emgFormOpen = false;      // the ICS-213 form in the big text's place
+    Panel emgPanel, emgChannelsPanel, emgRxPanel;
+    BigText emgClock, emgRec;
+    BigText emgBig[kEmergencyBigLines];
+    gfx::ui::Label emgInfo, emgRxStatus, emgKeys;
+    Button emgRegion;              // the region: a click cycles it
+    ListBox emgChannels;
+    TextView emgLog;
+    Form emgForm;
+    emergency::Ics213 emgIcs;
+    std::vector<emergency::Channel> emgList;  // the region's channels, as shown
+    int emgListRegion = -1;                   // the region emgList was made for
+    emergency::WrapScanner emgWrap;
+    emergency::RateLimit emgForms{emergency::kMaxFormsPerWindow, emergency::kFormWindowSeconds};
+    emergency::LineGatherer emgLines;
+    std::string emgRx;             // received text for the big view (newest kEmergencyRxKeep bytes)
+    bool emgLogFailed = false;     // said once
+    void toggleEmergency();
+    void openEmergency();
+    void closeEmergency();
+    void emergencyTune(int index);
+    // text: as shown (printable); raw: the decoder's own bytes (the wrap checksum).
+    void emergencyFeed(const std::string& text, const std::string& raw);
+    bool ics213Edited() const;
+    void emergencyLog(const std::string& tag, const std::string& text, bool good = true);
+    void fillEmergency();
+    void updateEmergency(const Theme& t);
+    void openIcs213();
+    void closeIcs213();
+    void saveIcs213();
+    void cycleEmergencyRegion();
     // ISDB-T / DVB-T2 TV (p): the picture, with the programme and the signal beside
     // it, in place of the spectrum and waterfall while the decoder runs.
     Panel tvPanel;
@@ -742,6 +792,8 @@ struct Ui::Impl {
     void ask(const std::string& title, const std::string& label, const std::string& initial,
              std::function<void(const std::string&)> action, const std::string& hint = std::string());
     void toggleRecording();
+    // The sound (or the baseband, iq) into folder; path = the file.
+    bool startRecording(bool iq, const std::string& folder, std::string& path);
     void toggleTsRecording();
     // The tuning step: the list's, or the bandwidth itself after [match]
     // (until another step is chosen).
@@ -1001,22 +1053,26 @@ void Ui::Impl::toggleRecording() {
         say(iq ? "baseband recording stopped" : "recording stopped");
         return;
     }
-    const std::string folder = recFolder.empty() ? std::string(".") : recFolder;
+    std::string path;
+    startRecording(setRecType == 1, recFolder.empty() ? std::string(".") : recFolder, path);
+}
+
+bool Ui::Impl::startRecording(bool iq, const std::string& folder, std::string& path) {
     if (!isDirectory(folder)) {
         showMessage("Recording", "The Recorder's folder \"" + printable(folder, false, 120) +
                                      "\" is not a folder that exists (Settings, Recorder).");
-        return;
+        return false;
     }
     std::time_t now = std::time(0);
     std::tm local;
     std::memset(&local, 0, sizeof local);
     localtime_r(&now, &local);
-    const bool iq = setRecType == 1;
     const std::string base = folder + "/" + recordingName(recTemplate, iq ? "baseband" : "audio", radio.settings().frequency, local);
-    std::string error, path;
+    std::string error;
     const bool ok = iq ? radio.startBasebandRecording(base, error, true, &path) : radio.startRecording(base, error, true, &path);
     if (!ok) showMessage("Recording", error);
     else say(std::string(iq ? "recording the baseband to " : "recording to ") + printable(path, false, 160));
+    return ok;
 }
 
 // Record TS (Decoder menu, ISDB-T / DVB-T2): the whole multiplex as the
@@ -1360,7 +1416,7 @@ void Ui::Impl::askFrequency() {
 
 // The decoder menu opens under its toolbar button (also from d and the
 // decoder panel's title).
-void Ui::Impl::openDecoderMenu() { toolbar.activate(1); }
+void Ui::Impl::openDecoderMenu() { toolbar.activate(kToolbarDecoder); }
 
 // ----------------------------------------------------------------- devices --
 
@@ -1541,12 +1597,245 @@ void Ui::Impl::logHere() {
         e.station = station;
         e.notes = text;
         std::string error;
+        if (emgSession) emergencyLog("NOTE", formatShort(s.frequency) + " " + e.mode + ": " + text);
         if (!Store::appendLog(e, error)) app.message("Log", error);
         else {
             if (listTabs.selected == 2) fillList();
             say("logged " + formatShort(s.frequency));
         }
     }, "station " + (station.empty() ? std::string("-") : station) + "; written to " + Store::logPath());
+}
+
+// ---------------------------------------------------------------- emergency --
+// The emergency panel (D61, spec 6p).  Nothing here draws: Emergency.* holds
+// the logic, the widgets show it.
+
+namespace {
+
+// "14.300.000": MHz, kHz and Hz, dots between (the log and the list).
+std::string emergencyHz(double hz) {
+    const long long h = static_cast<long long>(hz + 0.5);
+    char b[32];
+    std::snprintf(b, sizeof b, "%lld.%03lld.%03lld", h / 1000000, (h / 1000) % 1000, h % 1000);
+    return b;
+}
+
+std::string utcClock(std::time_t t, const char* format) {
+    std::tm tm;
+    char b[32] = "";
+    if (gmtime_r(&t, &tm)) std::strftime(b, sizeof b, format, &tm);
+    return b;
+}
+
+}  // namespace
+
+void Ui::Impl::toggleEmergency() {
+    if (emgShown) closeEmergency();
+    else openEmergency();
+}
+
+void Ui::Impl::openEmergency() {
+    if (!emgSession) {
+        emgSession = true;
+        const std::string loc = store.get("locator");
+        emergencyLog("OPEN", "TUIRadio emergency session; locator " + (loc.empty() ? std::string("unset") : loc) + "; log " +
+                                 emergency::logPath(std::time(0)));
+    }
+    emgShown = true;
+    emgListRegion = -1;  // (made again: the locator may have changed)
+    fillEmergency();
+    if (!radio.recording() && !radio.basebandRecording()) {
+        // The Recorder's folder when one was chosen, else the emergency folder.
+        const std::string folder = recFolder.empty() || recFolder == "." ? emergency::directory() : recFolder;
+        std::string path;
+        if (startRecording(false, folder, path)) emergencyLog("REC", path);
+    }
+    app.clearFocus();
+    say("EMERGENCY: 1-9 tune a channel, A what is this?, L note, M ICS-213; E or Esc back (the log and recording go on)");
+}
+
+void Ui::Impl::closeEmergency() {
+    if (emgFormOpen) closeIcs213();
+    emgShown = false;
+    app.clearFocus();
+    say("emergency panel closed: the log" + std::string(radio.recording() ? " and the recording go on" : " goes on") + " (E opens it again)");
+}
+
+void Ui::Impl::fillEmergency() {
+    const int region = emergency::regionFor(store.get("emergency_region"), store.get("locator"));
+    if (region == emgListRegion) return;
+    emgListRegion = region;
+    emgList = emergency::channels(region);
+    emgChannels.items.clear();
+    for (size_t i = 0; i < emgList.size(); ++i) {
+        const emergency::Channel& c = emgList[i];
+        const std::string key = i < static_cast<size_t>(kEmergencyKeys) ? std::to_string(i + 1) : std::string(" ");
+        std::string hz = emergencyHz(c.hz), mode = dsp::modeName(c.mode);
+        hz.insert(0, hz.size() < kEmergencyHzCols ? kEmergencyHzCols - hz.size() : 0, ' ');
+        mode.resize(std::max<size_t>(mode.size(), kEmergencyModeCols), ' ');
+        ListBox::Item it = {key + " " + hz + " " + mode + " " + c.what,
+                            std::string(), false, app.theme().text};
+        emgChannels.items.push_back(it);
+    }
+    emgChannels.selected = -1;
+}
+
+void Ui::Impl::cycleEmergencyRegion() {
+    const int next = (emergency::regionChoiceIndex(store.get("emergency_region")) + 1) % emergency::kRegionChoiceCount;
+    store.set("emergency_region", emergency::kRegionChoices[next]);
+    fillEmergency();
+    say("emergency channels: " + emergency::regionName(emgListRegion) + (next == 0 ? " (Auto, from the locator)" : ""));
+}
+
+void Ui::Impl::emergencyTune(int index) {
+    if (index < 0 || index >= static_cast<int>(emgList.size())) return;
+    const emergency::Channel c = emgList[static_cast<size_t>(index)];
+    stopScan();
+    dec::Kind kind = dec::Kind::Cw;
+    const bool wantDecoder = c.decoder[0] && dec::parseKind(c.decoder, kind);
+    if (snap.decoderOn && !(wantDecoder && snap.decoderKind == kind)) stopDecoder();
+    if (radio.settings().dataMode) setData(false);
+    setMode(c.mode);  // (the mode's default filter)
+    tune(c.hz, false);
+    radio.setSquelch(-200);  // fully open: hear the weakest call
+    syncControls();
+    if (wantDecoder && !(snap.decoderOn && snap.decoderKind == kind)) startDecoder(kind);
+    // A new channel: a block half heard on the old one must not join its text.
+    emgWrap.reset();
+    std::vector<std::string> rest;
+    emgLines.flush(pcNow(), rest, true);
+    for (size_t i = 0; i < rest.size(); ++i) emergencyLog("RX", rest[i]);
+    emgChannels.selected = index;
+    emergencyLog("TUNE", emergencyHz(c.hz) + " " + dsp::modeName(c.mode) + " " + c.what);
+}
+
+void Ui::Impl::emergencyLog(const std::string& tag, const std::string& text, bool good) {
+    const std::time_t now = std::time(0);
+    std::string error;
+    if (!emergency::appendLog(tag, text, now, error) && !emgLogFailed) {
+        emgLogFailed = true;  // (said once; the panel's log still shows it)
+        showMessage("Emergency log", error);
+    }
+    const std::string line = utcClock(now, "%H:%M:%S") + " " + tag + (text.empty() ? std::string() : " " + dec::safeText(text));
+    if (tag == "FORM") emgLog.appendLine(line, good ? app.theme().good : app.theme().bad);
+    else emgLog.appendLine(line);
+}
+
+void Ui::Impl::emergencyFeed(const std::string& text, const std::string& raw) {
+    if (!emgSession || (text.empty() && raw.empty())) return;
+    const std::string kind = snap.decoderOn ? dec::kindName(snap.decoderKind) : std::string("RX");
+    std::vector<std::string> lines;
+    emgLines.feed(text, pcNow(), lines);
+    for (size_t i = 0; i < lines.size(); ++i) emergencyLog("RX", kind + ": " + lines[i]);
+    emgRx += dec::safeText(text, true);
+    if (emgRx.size() > kEmergencyRxKeep) {
+        size_t cut = emgRx.size() - kEmergencyRxKeep;
+        while (cut < emgRx.size() && (static_cast<unsigned char>(emgRx[cut]) & 0xC0) == 0x80) ++cut;  // a whole character
+        emgRx.erase(0, cut);
+    }
+    std::vector<emergency::WrapBlock> blocks;
+    emgWrap.feed(raw, blocks);
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        const emergency::WrapBlock& b = blocks[i];
+        if (!b.hasSum || b.body.empty()) continue;  // noise, not a form
+        if (!emgForms.allow(pcNow())) continue;     // a flood: counted, logged below
+        const std::string name = dec::safeName(b.name.empty() ? std::string("form") : b.name);
+        std::string path, error;
+        if (!emergency::saveForm(b.ok ? name : name + "-damaged", b.body, std::time(0), path, error)) {
+            emergencyLog("FORM", "not saved: " + error, false);
+            continue;
+        }
+        emergencyLog("FORM", std::string(b.ok ? "\xE2\x9C\x94 " : "\xE2\x9C\x96 damaged (checksum) ") + name +
+                                 (b.compressed ? " compressed (open it in flmsg)" : "") + " -> " + path,
+                     b.ok);
+        say(std::string(b.ok ? "form received: " : "damaged form received: ") + name + " (saved to " + printable(path, false, 120) + ")");
+    }
+    if (const int dropped = emgForms.takeDropped())
+        emergencyLog("FORM", fmt("%.0f more forms this minute not saved (too many)", dropped), false);
+}
+
+void Ui::Impl::updateEmergency(const Theme& t) {
+    std::vector<std::string> lines;
+    emgLines.flush(pcNow(), lines);
+    const std::string kind = snap.decoderOn ? dec::kindName(snap.decoderKind) : std::string("RX");
+    for (size_t i = 0; i < lines.size(); ++i) emergencyLog("RX", kind + ": " + lines[i]);
+    if (!emgShown) return;
+    fillEmergency();
+    const std::time_t now = std::time(0);
+    emgClock.setText(utcClock(now, "%H:%M:%S") + " UTC");
+    emgClock.useColor = true;
+    emgClock.color = t.text;
+    const bool rec = radio.recording() || radio.basebandRecording();
+    emgRec.setText(rec ? "REC" : "rec off");
+    emgRec.useColor = true;
+    emgRec.color = rec ? t.bad : t.dim;
+    const std::string loc = store.get("locator");
+    const int choice = emergency::regionChoiceIndex(store.get("emergency_region"));
+    emgInfo.setText(utcClock(now, "%Y-%m-%d") + " \xC2\xB7 " + (loc.empty() ? std::string("locator unset (Tools, Setup)") : printable(loc, false, 12)) +
+                    " \xC2\xB7 " + emergency::regionName(emgListRegion) + (rec ? " \xC2\xB7 \xE2\x97\x8F REC" : " \xC2\xB7 not recording (R)"));
+    static const char* const choiceNames[emergency::kRegionChoiceCount] = {"Auto", "Region 1", "Region 2", "Region 3", "All"};
+    emgRegion.setLabel(std::string("Region: ") + choiceNames[choice]);
+    // The selected channel follows the dial.
+    const double dial = radio.settings().frequency;
+    int at = -1;
+    for (size_t i = 0; i < emgList.size() && at < 0; ++i)
+        if (std::fabs(emgList[i].hz - dial) < 1) at = static_cast<int>(i);
+    if (at != emgChannels.selected) emgChannels.selected = at;
+    // The newest received text, wrapped to the panel, in big letters.
+    const int cols = std::max(1, (emgRxPanel.bounds.width - 2) / kEmergencyBigCols - 1);
+    std::vector<std::string> rows;
+    std::string cur;
+    for (size_t i = 0; i < emgRx.size(); ++i) {
+        const char ch = emgRx[i];
+        if (ch == '\n') {
+            if (!cur.empty()) rows.push_back(cur);
+            cur.clear();
+            continue;
+        }
+        if ((static_cast<unsigned char>(ch) & 0xC0) != 0x80 && columns(cur) >= cols) {
+            rows.push_back(cur);
+            cur.clear();
+        }
+        cur += ch;
+    }
+    if (!cur.empty()) rows.push_back(cur);
+    const size_t first = rows.size() > static_cast<size_t>(kEmergencyBigLines) ? rows.size() - kEmergencyBigLines : 0;
+    for (int i = 0; i < kEmergencyBigLines; ++i) {
+        const size_t r = first + static_cast<size_t>(i);
+        emgBig[i].setText(r < rows.size() ? rows[r] : std::string());
+    }
+    if (rows.empty()) emgBig[0].setText("listening...");
+    emgRxStatus.setText(" " + (snap.decoderOn ? std::string(dec::kindTitle(snap.decoderKind)) : std::string("no decoder (A: what is this?)")) +
+                        " \xC2\xB7 " + emergencyHz(dial) + " " + dsp::modeName(radio.settings().mode) +
+                        fmt(" \xC2\xB7 S/N %.0f dB", snap.channelDbfs - snap.noiseDbfs));
+}
+
+void Ui::Impl::openIcs213() {
+    emgIcs = emergency::ics213Now(std::time(0));
+    emgForm.refresh();
+    emgFormOpen = true;
+    emgForm.focusFirst();
+}
+
+bool Ui::Impl::ics213Edited() const {
+    return !(emgIcs.incident.empty() && emgIcs.to.empty() && emgIcs.from.empty() && emgIcs.subject.empty() && emgIcs.message.empty() &&
+             emgIcs.approvedBy.empty() && emgIcs.reply.empty());
+}
+
+void Ui::Impl::closeIcs213() {
+    emgFormOpen = false;
+    app.clearFocus();
+}
+
+void Ui::Impl::saveIcs213() {
+    std::string path, error;
+    if (!emergency::saveForm("ICS213.txt", emergency::ics213Text(emgIcs), std::time(0), path, error)) {
+        showMessage("ICS-213", error);
+        return;
+    }
+    emergencyLog("ICS213", printable(emgIcs.subject, false, 60) + " -> " + path);
+    say("ICS-213 saved to " + printable(path, false, 160));
+    closeIcs213();
 }
 
 // Snapshot: the spectrum and the recent waterfall as one PNG, with a strip
@@ -2379,6 +2668,41 @@ void Ui::Impl::build() {
     tvIq.title = "constellation";
     tvIq.setRange(1.5).setAxes(true);
     // JS8: band activity, call activity, messages
+    // The emergency panel (D61).
+    emgPanel.title = "EMERGENCY";
+    emgChannelsPanel.title = "Channels: 1-9 or a click";
+    emgRxPanel.title = "Received";
+    emgLog.title = "Log (UTC)";  // (its own frame)
+    emgClock.font = Font::Font3x5;
+    emgClock.mode = PixelMode::Quadrants;
+    emgClock.scale = kEmergencyClockScale;
+    emgRec.font = Font::Font3x5;
+    emgRec.mode = PixelMode::Quadrants;
+    emgRec.scale = kEmergencyClockScale;
+    emgRec.align = Align::Right;
+    for (int i = 0; i < kEmergencyBigLines; ++i) {
+        emgBig[i].font = Font::Font3x5;
+        emgBig[i].mode = PixelMode::Quadrants;
+    }
+    emgChannels.border = false;
+    emgChannels.onSelect = [this](int i) { emergencyTune(i); };
+    emgChannels.onActivate = [this](int i) { emergencyTune(i); };
+    emgLog.setMarkup(false);
+    emgLog.setMaxLines(kEmergencyLogLines);
+    emgLog.setPlaceholder("every tune, received line, note and form, with the UTC time");
+    emgRegion.onPress = [this]() { cycleEmergencyRegion(); };
+    emgKeys.text = " 1-9 tune \xC2\xB7 A what is this? \xC2\xB7 L note \xC2\xB7 M ICS-213 \xC2\xB7 R record \xC2\xB7 E / Esc back (the log and recording go on)";
+    emgForm.text("Incident", &emgIcs.incident)
+        .text("To", &emgIcs.to)
+        .text("From", &emgIcs.from)
+        .text("Subject", &emgIcs.subject)
+        .text("Date", &emgIcs.date)
+        .text("Time", &emgIcs.time)
+        .text("Message", &emgIcs.message)
+        .text("Approved by", &emgIcs.approvedBy)
+        .text("Reply", &emgIcs.reply)
+        .button("Save", [this]() { saveIcs213(); })
+        .button("Cancel", [this]() { closeIcs213(); });
     js8Panel.title = "JS8";
     restoreSplit(js8Split, "split_js8", 0.6);
     js8Split.onBorder = true;   // (on band activity's bottom border)
@@ -3169,9 +3493,44 @@ void Ui::Impl::buildLayout() {
                       .when(110, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(40)))
                       .when(90, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(34)))
                       .otherwise(narrow);
+    // The emergency panel (D61): in the body's place while shown.  The
+    // clock and REC light on top; the channels beside the big received text
+    // (or the ICS-213 form) and the log; the keys at the bottom.
+    Layout emgBigText = column();
+    for (int i = 0; i < kEmergencyBigLines; ++i) emgBigText.add(emgBig[i], fixed(3));
+    emgBigText.add(spacer(), flex());
+    auto emgRxArea = [this, emgBigText]() {
+        return framed(emgRxPanel, column()
+                                      .add(stack().add(emgBigText).add(Layout(emgForm)).page([this]() { return emgFormOpen ? 1 : 0; }), flex())
+                                      .add(emgRxStatus, fixed(1)));
+    };
+    Layout emergencyArea = framed(emgPanel, column()
+                                                .add(row()
+                                                         .add(emgClock, fit())
+                                                         .add(spacer(), fixed(3))
+                                                         .add(column()
+                                                                  .add(spacer(), fixed(1))
+                                                                  .add(emgInfo, fixed(1))
+                                                                  .add(spacer(), fixed(1))
+                                                                  .add(row().add(emgRegion, fit()).add(spacer(), flex()), fixed(1)),
+                                                              flex())
+                                                         .add(emgRec, fit())
+                                                         .add(spacer(), fixed(1)),
+                                                     fixed(6))
+                                                .add(responsive()
+                                                         .when(110, row()
+                                                                        .add(framed(emgChannelsPanel, Layout(emgChannels)), percent(38).atLeast(46).atMost(60))
+                                                                        .add(spacer(), fixed(1))
+                                                                        .add(column().add(emgRxArea(), flex(3)).add(Layout(emgLog), flex(2)), flex()))
+                                                         .otherwise(column()
+                                                                        .add(framed(emgChannelsPanel, Layout(emgChannels)), flex(2))
+                                                                        .add(emgRxArea(), flex(3))
+                                                                        .add(Layout(emgLog), flex(2))),
+                                                     flex())
+                                                .add(emgKeys, fixed(1)));
     rootLayout = column()
                      .add(top, fit())
-                     .add(body, flex())
+                     .add(stack().add(body).add(emergencyArea).page([this]() { return emgShown ? 1 : 0; }), flex())
                      .add(Layout(rdsLabel).padding(0, 1, 0, 1), fixed(1))
                      .add(status, fixed(1));
     app.setLayout(rootLayout);
@@ -3185,6 +3544,25 @@ void Ui::Impl::buildLayout() {
 void Ui::Impl::registerActions() {
     using namespace terminal;
     Actions& a = app.actions();
+    // ---- emergency (D61): first, so that its keys win while the panel is shown
+    a.add("emergency", "EMERGENCY", [this]() { toggleEmergency(); })
+        .key('E')
+        .group("Emergency")
+        .checked([this]() { return emgShown; })
+        .help("the emergency panel: emergency channels on 1-9, big text, a UTC log, recording on");
+    for (int k = 1; k <= kEmergencyKeys; ++k)
+        a.add("emergency.ch" + std::to_string(k), "Emergency channel " + std::to_string(k), [this, k]() { emergencyTune(k - 1); })
+            .key(static_cast<int>('0' + k))
+            .group("Emergency")
+            .enabled([this]() { return emgShown && !emgFormOpen; });
+    a.add("emergency.ics213", "ICS-213 message", [this]() { openIcs213(); })
+        .key('M')
+        .group("Emergency")
+        .enabled([this]() { return emgShown && !emgFormOpen; })
+        .help("emergency panel: copy a message into an ICS-213 form (saved as a text file)");
+    a.add("emergency.region", "Emergency region", [this]() { cycleEmergencyRegion(); })
+        .group("Emergency")
+        .help("the emergency channels' region: Auto (from the locator), Region 1, 2, 3, All");
     // ---- tuning
     a.add("tune.up", "Up one step", [this]() {
          if (app.focused() == &list) {  // the side list: Left/Right change its tab
@@ -3393,7 +3771,7 @@ void Ui::Impl::registerActions() {
     a.add("filter.limiter", "Limiter", [this]() { setFilter(5); })
         .enabled([this]() { return !radio.settings().dataMode; }).group("Filters").checked([this]() { return radio.settings().limiter; });
     a.add("filter.off", "All off", [this]() { setFilter(6); }).group("Filters");
-    a.add("filter.menu", "Filters", [this]() { toolbar.activate(7); }).key('F').group("Filters").help("the clean-up filters menu");
+    a.add("filter.menu", "Filters", [this]() { toolbar.activate(kToolbarFilters); }).key('F').group("Filters").help("the clean-up filters menu");
     // ---- decoders
     std::vector<std::string> decoderIds;
     std::vector<dec::Kind> kinds = dec::allKinds();
@@ -3669,10 +4047,15 @@ void Ui::Impl::registerActions() {
     // Focus keys (keyboard only: the mouse clicks what it wants).
     app.bindKey(KeyTab, [this]() { app.focusNext(false); });
     app.bindKey(KeyEscape, [this]() {
-        if (scanKind != ScanOff) stopScan();
+        if (emgFormOpen) {
+            // A message copied by hand is not thrown away by one key.
+            if (ics213Edited()) app.confirm("ICS-213", "Discard this message?", [this]() { closeIcs213(); }, "Discard", "Keep");
+            else closeIcs213();
+        } else if (emgShown) closeEmergency();
+        else if (scanKind != ScanOff) stopScan();
         else app.clearFocus();
     });
-    a.add("device.menu", "Device", [this]() { toolbar.activate(0); }).key('I').group("Tools").help("the receiver: sticks, boards, servers");
+    a.add("device.menu", "Device", [this]() { toolbar.activate(kToolbarDevice); }).key('I').group("Tools").help("the receiver: sticks, boards, servers");
     a.add("net.servers", "Network servers...", [this]() { openServers(); })
         .group("Tools")
         .help("the TUIRadio servers on the network (announced every 2 s): pick one to receive from it");
@@ -3681,8 +4064,10 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return share && share->running(); })
         .help("serve this receiver to the network (rtl_tcp, port 1234), announced every 2 s");
     // The toolbar: the menus and buttons, from the same actions.  Its item
-    // order matters to toolbar.activate(): 0 Device, 1 Decoder, 7 Filters.
-    toolbar.menu("Device", [this](Menu& m) { fillDeviceMenu(m); })
+    // order matters to toolbar.activate(): kToolbarDevice, kToolbarDecoder,
+    // kToolbarFilters.  EMERGENCY first, always red (D61).
+    toolbar.alert("emergency", "EMERGENCY")
+        .menu("Device", [this](Menu& m) { fillDeviceMenu(m); })
         .menu("Decoder", decoderIds)
         .action("auto")
         .action("view.waterfall")   // (lit while the band waterfall is on)
@@ -3698,12 +4083,11 @@ void Ui::Impl::registerActions() {
         .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
         // Everything used now and then in one menu; the buttons are the
         // everyday ones.
-        .menu("Tools", {"view.settings", "setup", "view.theme", "-", "label", "log", "calibrate", "clock.set", "survey", "-", "replay", "iq.save",
+        .menu("Tools", {"emergency", "emergency.ics213", "emergency.region", "-", "view.settings", "setup", "view.theme", "-", "label", "log", "calibrate", "clock.set", "survey", "-", "replay", "iq.save",
                         "picture.save", "snapshot"})
         .action("scan.band", "Scan")
         .action("radio.record", "Record")
-        .action("app.help", "Help")
-        .action("app.quit");
+        .action("app.quit");  // (Help: F1, h, ?, View; its button made room for EMERGENCY, D61)
     // The frequency display: a click types a new one, the wheel tunes.
     app.onUnhandled = [this](const Event& e) {
         if (e.type == EventType::Mouse && freqText.bounds.contains(e.x, e.y)) {
@@ -6345,11 +6729,21 @@ void Ui::Impl::update() {
 
     updateAudio();
     updateToneRows(t);
+    if (emgSession) updateEmergency(t);
 
+    // The emergency session hears the decoder even with the decoder panel
+    // hidden (the text then also waits in the panel, as it would have).
+    if (emgSession && !decoderShown && snap.decoderOn) {
+        std::string text, raw;
+        radio.takeDecoderText(text, &raw);
+        emergencyFeed(text, raw);
+        if (!text.empty()) decText.append(text);
+    }
     // Decoder panel.
     if (decoderShown) {
-        std::string text;
-        radio.takeDecoderText(text);
+        std::string text, raw;
+        radio.takeDecoderText(text, emgSession ? &raw : 0);
+        emergencyFeed(text, raw);
         if (decoderPage == PageServices) {
             if (!text.empty()) decServiceText.append(text);
             services = radio.decoderServices();

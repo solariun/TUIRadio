@@ -393,6 +393,8 @@ std::string usage() {
            "  +/- volume  space mute  g/G gain (a auto)  s/S squelch  z/Z zoom\n"
            "  [ ] waterfall floor  { } waterfall range  t theme  c colors  R record  q quit\n"
            "  d decoder  M memory  l label  L log  n/N scan band/memories  K calibrate\n"
+           "  E EMERGENCY panel: 1-9 emergency channels, A what is this?, L note,\n"
+           "    M ICS-213 form, E/Esc back (a UTC log and recording run by themselves)\n"
            "  Mouse: click the spectrum or waterfall to tune, wheel to step.\n";
 }
 

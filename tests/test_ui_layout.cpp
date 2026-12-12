@@ -294,9 +294,15 @@ int main() {
         check(screen.row(6).find("Device \xE2\x96\xBE") != std::string::npos &&
                   screen.row(6).find("Device \xE2\x96\xBE") < screen.row(6).find("Decoder \xE2\x96\xBE"),
               "the Device menu comes first in the toolbar", screen.row(6));
-        check(screen.at(0, 6).bg == screen.at(159, 6).bg && screen.at(0, 6).bg == screen.at(screen.row(6).find("Device"), 6).bg &&
-                  !(screen.at(0, 6).bg == screen.at(0, 5).bg),
-              "toolbar: one colour side to side, as a menu bar");
+        // (its first item, EMERGENCY, is red on purpose: D61; the bar is measured past it)
+        const int gapX = static_cast<int>(screen.row(6).find("EMERGENCY")) + 10;
+        const gfx::Rgb red = screen.at(1, 6).bg;
+        check(screen.at(gapX, 6).bg == screen.at(159, 6).bg && screen.at(gapX, 6).bg == screen.at(screen.row(6).find("Device"), 6).bg &&
+                  !(screen.at(gapX, 6).bg == screen.at(gapX, 5).bg) && !(red == screen.at(gapX, 6).bg) && red.r > red.g && red.r > red.b,
+              "toolbar: one colour side to side, as a menu bar; EMERGENCY first, red",
+              std::to_string(red.r) + "," + std::to_string(red.g) + "," + std::to_string(red.b));
+        check(screen.row(7).find("Quit") == std::string::npos && screen.row(6).find("Quit") != std::string::npos,
+              "toolbar: one row at 160 columns, EMERGENCY included", screen.row(6));
         screen.key(gfx::terminal::KeyEscape);  // (the first-run welcome message)
         check(store.get("device").empty(), "the demo band is not saved as the receiver to open at start (D42)");
         const bool clicked = screen.clickText("Device \xE2\x96\xBE");
@@ -397,6 +403,8 @@ int main() {
                     found = screen.contains(a.currentLabel());
                     screen.key(gfx::terminal::KeyEscape);
                 }
+                // The emergency panel's channel keys: its channel list's rows are their mouse (D61).
+                if (!found && a.id.compare(0, 12, "emergency.ch") == 0) found = true;
                 // The mode keys 1-7 are the mode buttons in the header.
                 if (!found && a.id.compare(0, 5, "mode.") == 0) found = screen.row(1).find(a.label) != std::string::npos;
                 if (!found) missing.push_back(a.id);

@@ -314,7 +314,9 @@ public:
                                                   const std::string& band) const;
     void resetDecoder();
     // New decoded text / Hell columns since the last call (UI thread).
-    void takeDecoderText(std::string& out);
+    // raw (optional): the same text as the decoder gave it, unfiltered (the
+    // emergency panel's flmsg checksum needs every byte; never shown).
+    void takeDecoderText(std::string& out, std::string* raw = 0);
     void takeDecoderColumns(std::vector<std::vector<float> >& out);
     void takeDecoderLines(std::vector<dec::PictureLine>& out);  // FAX, SSTV
 

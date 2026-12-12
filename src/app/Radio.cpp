@@ -1002,13 +1002,14 @@ void Radio::resetDecoder() {
     decoderReset_ = true;
 }
 
-void Radio::takeDecoderText(std::string& out) {
+void Radio::takeDecoderText(std::string& out, std::string* raw) {
     std::string text;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         text.swap(decText_);
     }
     out += printable(text, true);  // decoded from the air: line breaks only
+    if (raw) *raw += text;
 }
 
 void Radio::takeDecoderLines(std::vector<dec::PictureLine>& out) {

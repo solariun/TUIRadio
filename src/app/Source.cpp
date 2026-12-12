@@ -74,6 +74,7 @@
 #include "../decoders/PictureEncoders.h"
 #include "../decoders/TimeEncoders.h"
 #include "../decoders/PskEncoders.h"
+#include "Emergency.h"
 #include "../dsp/Filters.h"
 #include "../dsp/Receiver.h"
 #include "../audio/AudioFile.h"
@@ -779,6 +780,15 @@ void addDecoderStations(dsp::DemoSource& demo) {
     dec::synthPsk("TUIRADIO PSK63 test: the quick brown fox jumps over the lazy dog\n", 62.5, r, a);
     append(a, silence(3, r));
     demo.addAudioStation(7042500 - 1000, a, r, -40, dsp::Mode::USB, "PSK63");
+    // Emergency (D61): PSK125 on the 20 m centre of activity, a short
+    // ICS-213 wrapped as flmsg wraps it (the emergency panel saves it).
+    a.clear();
+    dec::synthPsk("CQ EMCOMM de TUIRADIO\n" +
+                      app::emergency::wrap("ics213-demo.k2s", "<flmsg>4.0.20\n<ics213>\n:inc:FLOOD\n:to:EOC\n:fm:SHELTER 3\n:sb:WATER\n:mg:NEED 200 L WATER AT SCHOOL\n") +
+                      "\n",
+                  125, r, a);
+    append(a, silence(3, r));
+    demo.addAudioStation(14300000, a, r, -40, dsp::Mode::USB, "PSK125 EMCOMM");
     a.clear();
     dec::synthHell("TUIRADIO HELL 73", r, a);
     append(a, silence(2, r));
