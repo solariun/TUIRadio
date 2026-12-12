@@ -90,6 +90,21 @@ struct Js8Activity {
     std::string text;           // the latest text there (at most ~300 characters, the newest kept)
 };
 
+// One line of takeText(), with what it is (for colouring it and placing a
+// label at its offset, TUIRadio D58).
+struct Js8Line {
+    Js8Line() : time(0), periodSeconds(0), offset(0), frame(false), cq(false), toMe(false) {}
+    std::string text;           // the line as takeText() gives it, without its '\n'
+    std::string body;           // the frame's or message's text alone
+    double time;                // the period's start (UTC seconds)
+    double periodSeconds;       // its submode's period
+    double offset;              // audio frequency of tone 0, Hz
+    std::string from;           // the sender ("" when not known)
+    bool frame;                 // a frame's line (else a completed message's)
+    bool cq;                    // CQ or heartbeat (or to @ALLCALL / @HB)
+    bool toMe;                  // directed to your call (or one of your groups)
+};
+
 struct Js8View {
     Js8View() : frames(0), messagesTotal(0), now(0) {}
     std::vector<Js8Activity> activity;   // by offset
@@ -138,6 +153,10 @@ public:
     // A frame as if heard (tests, the demo band): runs it through the
     // message assembly.
     void addHeard(const Js8Heard& h);
+    // takeText()'s lines since the last call, described (appended to out;
+    // at most the newest kMaxTextLines are waiting).
+    void takeTextLines(std::vector<Js8Line>& out);
+    static const std::size_t kMaxTextLines = 1000;
 
 private:
     struct Ring {
@@ -157,6 +176,8 @@ private:
     void publish();
     double nowUtc() const;
     void lineFor(const Js8Heard& h);
+    void keepLine(const Js8Line& l);
+    bool mine(const std::string& to) const;   // your call or one of your groups
     void absorb(const Js8Heard& h);   // addHeard without publishing
 
     unsigned mask_;
@@ -190,6 +211,7 @@ private:
     std::deque<Js8Heard> recent_;
     unsigned frames_, messagesTotal_;
     std::string out_;
+    std::deque<Js8Line> lines_;
     std::shared_ptr<const Js8View> view_;
     double lastMs_;
     unsigned lastNew_;

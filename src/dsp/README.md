@@ -10,6 +10,7 @@ simulated band. No dependencies beyond the C++11 standard library.
 | `dsp::DemoSource` | a band of simulated stations as u8 IQ (FM with RDS, AM, SSB, CW, NFM), plus `addAudioStation` for any audio as an SSB signal; `setWorkers(n)` shares the stations among helper threads (20 MS/s has ~50 in view), the samples the same with any n |
 | `dsp::convertU8` | the stick's unsigned bytes to complex samples |
 | `dsp::AudioAnalyzer` (`AudioAnalyzer.h`) | the sound being played, measured: L/R RMS and peak (dBFS), the audio spectrum (Hann FFT, a full-scale sine's bin = 0 dB) and a triggered waveform, for any moment of the last seconds (allow for the sound card's queue) |
+| `dsp::ToneWaterfall` (`ToneWaterfall.h`) | the rows of a fine audio waterfall (TUIRadio's tone waterfall, D58): a row each 0.1 s (`kToneHopSeconds`), each bin the peak of the hop's 8192-point Hann FFTs (`kToneFftSize`, windows half a window apart), dBFS, bins up to `setTopHz`; at most `kMaxToneRows` wait for `take()` |
 
 Everything public is in **`dsp/Receiver.h`**; the other headers are internals
 (`Fft.h` is shared with libtuiradio-decoders).

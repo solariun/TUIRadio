@@ -139,6 +139,7 @@ struct FtxDecode {
     bool hasDistance;        // home set and a locator known
     int km, bearing;         // rounded, as the browser shows them
     bool toMe;               // the callee is setMyCall()'s call
+    std::string line;        // the line takeText() gives for it ('\n' at its end)
 };
 
 // A listed dial frequency (the browser's FTX_BANDS).

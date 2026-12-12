@@ -46,7 +46,9 @@
 #include "../dsp/Filters.h"
 #include "../dsp/Receiver.h"
 #include "../dsp/SignalMonitor.h"
+#include "../dsp/ToneWaterfall.h"
 #include "Source.h"
+#include "ToneDecodes.h"
 
 namespace dec {
 struct TvInfo;  // decoders/IsdbtTv.h
@@ -272,6 +274,17 @@ public:
     // The played sound's spectrum (fftSize points), waveform (scopeSamples)
     // and levels, as heard now (any thread).
     void audioView(int fftSize, int scopeSamples, AudioView& out) const;
+    // The tone waterfall (D58): while on, every block sent to the sound card
+    // also makes its rows (dsp::ToneWaterfall: an FFT each 0.1 s, bins up to
+    // topHz), stamped with the computer's clock (seconds); off forgets them.
+    void setToneWaterfall(bool on, double topHz);
+    void takeToneRows(std::vector<dsp::ToneRow>& out);
+    // FT8 / FT4 decodes and JS8 lines since the last call, classified and
+    // labelled (ToneDecodes.h), made printable; at most kMaxToneDecodes wait.
+    void takeToneDecodes(std::vector<ToneDecode>& out);
+    // (Tests: a decode as if the decoder had made it.)
+    void injectToneDecode(const ToneDecode& d);
+    static const std::size_t kMaxToneDecodes = 1000;
     // Centre the stick exactly on the dial (DAB: the 1.5 MHz ensemble must
     // fit in the span) instead of a quarter span away.
     void setCenterOnDial(bool on);
@@ -521,6 +534,12 @@ private:
     void tapAudio(const float* stereo, std::size_t frames);
     mutable std::mutex audioTapMutex_;
     dsp::AudioAnalyzer audioTap_;
+    // The tone waterfall's rows (D58), made in tapAudio while toneOn_.
+    std::atomic<bool> toneOn_;
+    std::mutex toneMutex_;
+    dsp::ToneWaterfall tone_;
+    std::deque<ToneDecode> toneDecodes_;           // waiting for the UI (mutex_)
+    void keepToneDecode(const ToneDecode& d);      // mutex_ held
 
     // AUTO and the monitor (guarded by analysisMutex_, used by the DSP thread).
     mutable std::mutex analysisMutex_;

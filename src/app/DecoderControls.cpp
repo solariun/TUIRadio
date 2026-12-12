@@ -361,11 +361,7 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
             break;
         case dec::Kind::Js8:
             if (dec::Js8Decoder* x = dynamic_cast<dec::Js8Decoder*>(&d)) {
-                static const char* const kKeys[4] = {"js8_normal", "js8_fast", "js8_turbo", "js8_slow"};
-                unsigned mask = 0;
-                for (int i = 0; i < 4; ++i)
-                    if (get(v, kKeys[i]) != kOff) mask |= 1u << i;   // (Auto: on)
-                x->setSubmodes(mask);
+                x->setSubmodes(js8Submodes(v));
                 if (get(v, "js8_deep") > 0) x->setDeep(get(v, "js8_deep") == kOn);
                 if (get(v, "js8_lo") > 0 && get(v, "js8_hi") > get(v, "js8_lo")) x->setBand(get(v, "js8_lo"), get(v, "js8_hi"));
                 std::map<std::string, std::string>::const_iterator call = v.texts.find("js8_mycall");
@@ -547,6 +543,14 @@ double clampDecoderValue(dec::Kind kind, const std::string& key, double value) {
             return std::max(lo, std::min(static_cast<double>(c[i].max), v));
         }
     return value;
+}
+
+unsigned js8Submodes(const DecoderValues& v) {
+    static const char* const kKeys[dec::js8::kSubmodes] = {"js8_normal", "js8_fast", "js8_turbo", "js8_slow"};
+    unsigned mask = 0;
+    for (int i = 0; i < dec::js8::kSubmodes; ++i)
+        if (get(v, kKeys[i]) != kOff) mask |= 1u << i;   // (Auto: on)
+    return mask;
 }
 
 }  // namespace app

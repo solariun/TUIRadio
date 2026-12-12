@@ -28,6 +28,17 @@
 //  squelch off, 12 dB over the noise floor) stops the scan there, and it
 //  carries on 2 s after the signal goes.  Any tuning key stops it.
 //
+//  The tone waterfall (D58, spec §6o)
+//  ----------------------------------
+//  With FT8, FT4, JS8 or MTX: the sound's waterfall under the band view
+//  (rows from Radio, made where the sound is, ten a second), the decoders'
+//  callers on it, a line at each slot.  The toolbar's Tones button (y)
+//  shows or hides it (and Waterfall, Y, the band waterfall).  Normal view: its two bars keep fractions (bar 2 the
+//  decoder panel's share, bar 1 the band view's share of what is left), so
+//  the band view and the tone waterfall grow and shrink alike.  Big panel:
+//  its bars keep sizes in rows; syncToneBars() turns a drag into rows and
+//  sets the fractions from the rows before each frame.
+//
 //  Calibration
 //  -----------
 //  K, on a station whose frequency is known exactly (FM broadcast in WFM,
@@ -125,6 +136,33 @@ const int kModeCount = 9;
 // The spectrum and waterfall strip over a full view (p): its rows, the
 // spectrum's share.
 const int kStripRows = 9, kStripSpectrumRows = 4;
+
+// The decoder panel's share of the radio area (every decoder's default).
+const double kDecoderPanelPercent = 33.4;
+// The tone waterfall (D58, §6o).  Normal view: fractions (the decoder
+// panel as usual, the tone waterfall a share of the band view's rows); big
+// panel: rows.  Each part keeps at least its minimum.
+const int kAudioPanelRows = 6;            // the audio panel never resizes
+const double kDefaultToneShare = 0.3;     // normal view: the tone waterfall's share of the band view and itself
+const int kDefaultBigToneRows = 10;       // big panel: the tone waterfall at its bottom
+const int kMinToneRows = 3;               // the scale and two rows of tones
+const int kMinBandRows = 6;               // the band spectrum and waterfall
+const int kMinToneDecoderRows = 5;        // a frame and three lines
+const int kMinStripRows = kStripSpectrumRows + 2;
+const int kMinBigViewRows = 6;            // the map, the dashboard, JS8
+// The big view's rows kept before the tone waterfall's (a short window takes
+// rows from the tone waterfall first): the dashboard's frame, two rows of
+// filters, the summary (5) and its two charts (3 each).
+const int kBigViewRows = 14;
+const int kMaxStoredRows = 1000;          // a stored size beyond this is not believed
+const int kToneTitleColumns = 7;          // as the band waterfall's left margin (the spectrum's y labels)
+const int kBarRows = 1;                   // a bar between two panes
+// Its colours: the floor follows the rows' own noise (their 20th percentile,
+// as the band waterfall's), moved as the WF floor slider is moved.
+const double kNoisePercentile = 0.2;
+const double kNoiseFollow = 0.05;         // per row: a calm floor
+const double kFloorBelowNoiseDb = 3;
+const size_t kMaxToneTimes = 1024;        // row times kept (more than any picture's rows)
 
 // Converters (Offset mode, D56): none, custom (signed: < 0 an LNB), the
 // usual HF upconverters, and the Ku LNB QO-100 receivers use.
@@ -424,6 +462,60 @@ struct Ui::Impl {
     // messages.  Their places are kept in the store.
     Splitter sideSplit, js8Split;
     void restoreSplit(Splitter& s, const char* key, double fallback);
+    // The tone waterfall (D58, §6o): FT8, FT4, JS8 and MTX's sound, 0 Hz to
+    // the audio panel's span, its rows made by Radio at a fixed hop.  Normal
+    // view: under the band waterfall, the audio panel under it, then the
+    // decoder panel; big panel (FTx map / dashboard, JS8): at its bottom.
+    Waterfall toneWaterfall;
+    gfx::ui::Label toneTitle;
+    std::deque<double> toneTimes;     // each row's time (true UTC), newest first
+    dec::Kind toneKind = dec::Kind::Cw;
+    bool toneWasOn = false;
+    double toneSpan = 0;
+    double toneNoise = 0, bandNoise = 0;
+    bool haveToneNoise = false, haveBandNoise = false;
+    long long toneSlot = 0;
+    bool haveToneSlot = false;
+    bool showTones = true;   // the toolbar's Tones button (y)
+    bool showBandWaterfall = true;   // the toolbar's Waterfall button (Y): the band waterfall
+    bool toneDecoder() const {
+        return snap.decoderOn &&
+               (snap.decoderKind == dec::Kind::Ft8 || snap.decoderKind == dec::Kind::Ft4 || snap.decoderKind == dec::Kind::Js8 ||
+                snap.decoderKind == dec::Kind::Mtx);
+    }
+    bool toneOn() const { return showTones && decoderShown && toneDecoder(); }
+    // FT8, FT4, JS8: the decoder panel's lines coloured by what they say.
+    bool colourLines() const {
+        return snap.decoderOn && (snap.decoderKind == dec::Kind::Ft8 || snap.decoderKind == dec::Kind::Ft4 || snap.decoderKind == dec::Kind::Js8);
+    }
+    bool bigTonePage() const { return ftxMapScreen() || ftxDashScreen() || js8Screen(); }
+    bool toneNormal() const { return toneOn() && !bigTonePage(); }
+    double toneSlotSeconds() const;   // 0: no slot lines
+    Rgb decodeColour(DecodeClass c, const Theme& t) const;
+    void updateToneRows(const Theme& t);
+    void labelTone(const ToneDecode& d, Rgb colour);
+    // Its bars.  Normal view (fractions, kept in the store after a drag):
+    // bar 1 between the band view and the tone waterfall, bar 2 above the
+    // decoder panel (the band view and the tone waterfall share what it
+    // leaves, in the same proportion; the audio panel keeps its 6 rows).
+    // Big panel (sizes kept in rows: the fraction is set from the rows
+    // before each layout and turned back into rows after a drag): the band
+    // strip's lower edge, the tone waterfall's upper edge.
+    Splitter toneBandSplit, toneDecSplit, stripSplit, bigToneSplit;
+    // The big panel's sizes asked for (dragged, kept in the store) and the
+    // sizes given (within what the window has room for; a small window does
+    // not change what was asked for).
+    int stripRows = kStripRows, bigToneRows = kDefaultBigToneRows;
+    int stripRowsNow = 0, bigToneRowsNow = 0;
+    double stripSet = -1, bigToneSet = -1;   // fractions as last set
+    bool toneBarsMoved = false;   // a drag ended: save the sizes
+    Layout rootLayout;            // measured before the bars are set
+    // The audio panel under the tone waterfall: v, and room for it (a
+    // small window drops it first, as the usual screen does).
+    bool toneAudioFits = true;
+    bool toneAudioShown() const { return showAudio && toneAudioFits; }
+    void restoreRows(int& rows, const char* key, int fallback, int least);
+    void syncToneBars();
     // The Settings panel (as SDR++'s side bar): Source, Radio, Display and
     // Recorder sections of one Graphicx Form.  The sliders and toggles of
     // the old Controls panel live in it; new options are bound variables
@@ -2289,6 +2381,28 @@ void Ui::Impl::build() {
     sideSplit.onBorder = true;
     sideSplit.minFirst = 8;
     sideSplit.minSecond = 10;
+    // The tone waterfall: a scale on top, the theme's colours (as the band
+    // waterfall), its bars' sizes from the store.
+    toneWaterfall.showScale = true;
+    toneWaterfall.formatScale = [](double hz) {
+        const double kKilo = 1000;
+        char b[16];
+        if (hz < kKilo) std::snprintf(b, sizeof b, "%.0f", hz);
+        else std::snprintf(b, sizeof b, "%gk", std::floor(hz / kKilo * 10 + 0.5) / 10);
+        return std::string(b);
+    };
+    toneTitle.text = "Tones";
+    toneTitle.tooltip = "the decoder's audio, 0 Hz to the audio panel's span: callsigns at their tones, a line at each slot";
+    showTones = store.get("tone_waterfall", "1") == "1";
+    showBandWaterfall = store.get("band_waterfall", "1") == "1";
+    restoreSplit(toneDecSplit, "split_tone_decoder", 1 - kDecoderPanelPercent / 100);
+    restoreSplit(toneBandSplit, "split_tone_band", 1 - kDefaultToneShare);
+    restoreRows(stripRows, "tone_strip_rows", kStripRows, kMinStripRows);
+    restoreRows(bigToneRows, "tone_big_rows", kDefaultBigToneRows, kMinToneRows);
+    {
+        Splitter* bars[] = {&stripSplit, &bigToneSplit};
+        for (size_t i = 0; i < sizeof bars / sizeof bars[0]; ++i) bars[i]->onChange = [this](double) { toneBarsMoved = true; };
+    }
     js8Panel.onTitleClick = [this]() { openDecoderMenu(); };
     js8Activity.title = "band activity";
     js8Activity.addColumn("Offset", 6, Align::Right);
@@ -2554,6 +2668,184 @@ void Ui::Impl::restoreSplit(Splitter& s, const char* key, double fallback) {
     s.onChange = [this, k](double v) { store.setNumber(k, v); };
 }
 
+// A size in rows from the store (key), else `fallback`; saved by syncToneBars().
+void Ui::Impl::restoreRows(int& rows, const char* key, int fallback, int least) {
+    const double r = store.getNumber(key, fallback);
+    rows = r >= least && r <= kMaxStoredRows ? static_cast<int>(r) : fallback;
+}
+
+namespace {
+
+// A split's room for its two panes (its area less the bar's row).
+int roomOf(const Splitter& s) { return std::max(0, s.area().height - (s.onBorder ? 0 : kBarRows)); }
+// The rows its first (or second) pane has now.
+int paneRows(const Splitter& s, bool first) {
+    const int room = roomOf(s), a = s.firstLength(room);
+    return first ? a : room - a;
+}
+// The fraction that gives its first (or second) pane `rows`.
+double fractionFor(const Splitter& s, int rows, bool first) {
+    const int room = roomOf(s);
+    if (room <= 0) return s.fraction;
+    return static_cast<double>(first ? rows : room - rows) / room;
+}
+int clampRows(int v, int least, int most) { return std::max(least, std::min(most, v)); }
+
+}  // namespace
+
+// The tone waterfall's slot lines: FT8 15 s, FT4 7.5 s, JS8 the period of
+// its first submode on (Normal 15 s unless switched off), MTX none.
+double Ui::Impl::toneSlotSeconds() const {
+    switch (snap.decoderKind) {
+        case dec::Kind::Ft8: return dec::ftx::protocolInfo(dec::ftx::Protocol::Ft8).slotSeconds;
+        case dec::Kind::Ft4: return dec::ftx::protocolInfo(dec::ftx::Protocol::Ft4).slotSeconds;
+        case dec::Kind::Js8: {
+            const unsigned mask = js8Submodes(decValues);
+            for (int m = 0; m < dec::js8::kSubmodes; ++m)
+                if (mask & (1u << m)) return dec::js8::submodeInfo(static_cast<dec::js8::Submode>(m)).period;
+            return 0;
+        }
+        default: return 0;
+    }
+}
+
+// A decode's colour (D58): a CQ the theme's good, a call to you bad, a
+// goodbye dim, anything else the text colour.
+Rgb Ui::Impl::decodeColour(DecodeClass c, const Theme& t) const {
+    switch (c) {
+        case DecodeClass::Cq: return t.good;
+        case DecodeClass::ToMe: return t.bad;
+        case DecodeClass::Bye: return t.dim;
+        default: return t.text;
+    }
+}
+
+// The rows Radio made since the last frame, onto the tone waterfall: 0 Hz to
+// the audio panel's span, the band waterfall's colours and range, a line on
+// the first row of each slot.
+void Ui::Impl::updateToneRows(const Theme& t) {
+    const bool on = toneOn();
+    if (!on || toneKind != snap.decoderKind) {   // off, or another decoder: start clean
+        if (toneWasOn) {
+            radio.setToneWaterfall(false, 0);
+            toneWaterfall.clear();
+            toneTimes.clear();
+            haveToneNoise = haveToneSlot = false;
+            toneSpan = 0;
+        }
+        toneWasOn = false;
+        toneKind = snap.decoderKind;
+        if (!on) return;
+    }
+    const double span = audioSpan();
+    if (!toneWasOn || span != toneSpan) radio.setToneWaterfall(true, span);
+    if (toneWasOn && span != toneSpan) {   // a new width: old rows would not line up
+        toneWaterfall.clear();
+        toneTimes.clear();
+    }
+    toneWasOn = true;
+    toneSpan = span;
+    toneWaterfall.scaleMin = 0;
+    toneWaterfall.scaleMax = span;
+    toneWaterfall.scaleTicks = audioSpectrum.xTicks;   // (the audio panel's round steps)
+    toneWaterfall.useThemeMap = mapIndex < 0;
+    if (mapIndex >= 0) toneWaterfall.map = maps[static_cast<size_t>(mapIndex)];
+    std::vector<dsp::ToneRow> rows;
+    radio.takeToneRows(rows);
+    const double slot = toneSlotSeconds();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const dsp::ToneRow& r = rows[i];
+        if (r.binHz <= 0 || r.db.empty()) continue;
+        const size_t n = std::min(r.db.size(), static_cast<size_t>(span / r.binHz) + 1);
+        std::vector<float> values(r.db.begin(), r.db.begin() + static_cast<long>(n));
+        std::vector<float> sorted(values);
+        const size_t at = static_cast<size_t>(sorted.size() * kNoisePercentile);
+        std::nth_element(sorted.begin(), sorted.begin() + static_cast<long>(at), sorted.end());
+        toneNoise = haveToneNoise ? toneNoise + kNoiseFollow * (sorted[at] - toneNoise) : sorted[at];
+        haveToneNoise = true;
+        // The WF floor slider moved away from the band's noise moves this
+        // floor as much; the WF range slider is the range.
+        const double moved = haveBandNoise ? wfFloor.value - (bandNoise - kFloorBelowNoiseDb) : 0;
+        toneWaterfall.low = toneNoise - kFloorBelowNoiseDb + moved;
+        toneWaterfall.high = toneWaterfall.low + wfRange.value;
+        toneWaterfall.addRow(values);
+        const double when = clock.now(r.time);   // (decodes' slots are in true UTC)
+        toneTimes.push_front(when);
+        while (toneTimes.size() > kMaxToneTimes) toneTimes.pop_back();
+        if (slot > 0) {
+            const long long k = static_cast<long long>(std::floor(when / slot));
+            if (haveToneSlot && k != toneSlot) toneWaterfall.markRow(t.dim);
+            toneSlot = k;
+            haveToneSlot = true;
+        }
+    }
+}
+
+// A decode's label on the tone waterfall: at its audio frequency, on the
+// row of its slot's end (the newest row made by then), in its line's colour.
+void Ui::Impl::labelTone(const ToneDecode& d, Rgb colour) {
+    if (d.label.empty() || d.slotEnd <= 0 || toneSpan <= 0 || toneTimes.empty()) return;
+    if (!(d.hz >= 0 && d.hz <= toneSpan)) return;
+    size_t ago = 0;
+    while (ago < toneTimes.size() && toneTimes[ago] > d.slotEnd) ++ago;
+    if (ago >= toneTimes.size()) return;   // before the first row kept
+    toneWaterfall.labelRow(d.hz / toneSpan, d.label, colour, static_cast<int>(ago));
+}
+
+// The bars of the tone waterfall (D58), before each frame.  Normal view:
+// the fractions stay as dragged; only the least sizes are set (and whether
+// the audio panel fits).  Big panel: a drag since the last frame becomes
+// rows, the layout is measured, and each fraction is set again from the rows.
+void Ui::Impl::syncToneBars() {
+    const bool normal = toneNormal(), big = toneOn() && bigTonePage();
+    if (!normal && !big) return;
+    // 1. drags (the areas are the last frame's, as the drag's)
+    if (big && stripSet >= 0 && stripSplit.fraction != stripSet && roomOf(stripSplit) > 0) {
+        const int now = paneRows(stripSplit, true);
+        if (now != stripRowsNow) stripRows = now;   // (the tone waterfall keeps the rows it asked for)
+    }
+    if (big && bigToneSet >= 0 && bigToneSplit.fraction != bigToneSet && roomOf(bigToneSplit) > 0) {
+        const int now = paneRows(bigToneSplit, false);
+        if (now != bigToneRowsNow) bigToneRows = now;
+    }
+    // 2. the areas as they are now (window size, toolbar, panels)
+    rootLayout.apply(app.screen());
+    // 3. the rows given (within bounds), the fractions from them
+    if (normal && roomOf(toneDecSplit) > 0) {
+        // (a small window drops the audio panel first; bar 2 stops where the
+        // band view and the tone waterfall are at their least, bar 1 at either's)
+        toneAudioFits = roomOf(toneDecSplit) >= kMinBandRows + kBarRows + kMinToneRows + kAudioPanelRows + kMinToneDecoderRows;
+        toneDecSplit.minFirst = kMinBandRows + kBarRows + kMinToneRows + (toneAudioShown() ? kAudioPanelRows : 0);
+        toneDecSplit.minSecond = kMinToneDecoderRows;
+        toneBandSplit.minFirst = kMinBandRows;
+        toneBandSplit.minSecond = kMinToneRows;
+    }
+    if (big && roomOf(stripSplit) > 0) {
+        const int room = roomOf(stripSplit);
+        // (a short window: the tone waterfall gives rows first, down to its least,
+        // then the strip, down to its least, then the view)
+        const int stripTop = std::max(kMinStripRows, room - kBarRows - kBigViewRows - kMinToneRows);
+        const int strip = clampRows(stripRows, kMinStripRows, std::min(stripTop, room - kBarRows - kMinBigViewRows - kMinToneRows));
+        const int room1 = room - strip - kBarRows;
+        const int view = std::max(kMinBigViewRows, std::min(kBigViewRows, room1 - kMinToneRows));
+        const int tone = clampRows(bigToneRows, kMinToneRows, room1 - view);
+        stripSet = stripSplit.fraction = fractionFor(stripSplit, strip, true);
+        stripSplit.minFirst = kMinStripRows;
+        stripSplit.minSecond = kBarRows + view + tone;
+        bigToneSplit.minFirst = view;
+        bigToneSplit.minSecond = kMinToneRows;
+        bigToneSet = bigToneSplit.fraction = room1 > 0 ? static_cast<double>(room1 - tone) / room1 : bigToneSplit.fraction;
+        stripRowsNow = strip;
+        bigToneRowsNow = tone;
+    }
+    // 4. a drag ended: kept
+    if (toneBarsMoved) {
+        toneBarsMoved = false;
+        store.setNumber("tone_strip_rows", stripRows);
+        store.setNumber("tone_big_rows", bigToneRows);
+    }
+}
+
 void Ui::Impl::buildLayout() {
     Layout leds = row().gap(1);
     Led* all[] = {&ledStereo, &ledRds, &ledSquelch, &ledOverload, &ledRecord, &ledMute, &ledScan, &ledDecoder};
@@ -2595,18 +2887,23 @@ void Ui::Impl::buildLayout() {
                                                    .add(toolbar, fit())
                                                    .add(controlBar, fit()));
     // The audio panel: 6 rows when the spectrum and waterfall keep 12.
-    Layout audio = row()
-                       .add(audioSpectrum, flex())
-                       .add(spacer(), fixed(1))
-                       .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44))
+    auto audioRow = [this]() {
+        return row()
+            .add(audioSpectrum, flex())
+            .add(spacer(), fixed(1))
+            .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44));
+    };
+    Layout audio = audioRow()
                        .showIf([this]() {
                            const Rect sc = app.screen();
                            const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - (freqText.digitHeight > 3 ? 1 : 0) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the row under a tall dial; the control bar)
                            const int decH = decoderShown ? std::max(5, mainH / 3) : 0;
                            return showAudio && mainH - decH >= 18;
                        });
-    // The decoder panel: the page for the decoder's kind of output.
-    Layout decoderArea = stack()
+    // The decoder panel: the page for the decoder's kind of output (made
+    // twice: the screen as before, and the tone waterfall's normal view).
+    auto decoderAreaOf = [this]() {
+        return stack()
                              .add(row()
                                       .add(decText, flex())
                                       .add(framed(ft8Panel, Layout(ft8Map)).showIf([this]() {
@@ -2645,6 +2942,8 @@ void Ui::Impl::buildLayout() {
                                                   flex())))
                              .page([this]() { return static_cast<int>(decoderPage); })
                              .showIf([this]() { return decoderShown && !pictureScreen(); });  // (m: the fax / SSTV picture up, big)
+    };
+    Layout decoderArea = decoderAreaOf();
     // The FT8 / FT4 dashboard (p), under the spectrum and waterfall strip.
     Layout ftxFilters1 = row()
                              .add(ftxDistance, fit())
@@ -2693,28 +2992,56 @@ void Ui::Impl::buildLayout() {
     // switches between the full view and the radio's.  (The same widgets as
     // the radio's view: a layout places only the page shown.)
     auto strip = [this]() {
-        return column().add(spectrum, fixed(kStripSpectrumRows)).add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex());
+        // (the band waterfall hidden: the spectrum takes the strip)
+        return stack()
+            .add(column().add(spectrum, fixed(kStripSpectrumRows)).add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex()))
+            .add(Layout(spectrum))
+            .page([this]() { return showBandWaterfall ? 0 : 1; });
     };
-    Layout radioArea = column()
-                           .add(stack()
-                                    .add(column()
-                                             .add(spectrum, flex(2))
-                                             .add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex(3)))  // under the plot area
-                                    .add(column().add(strip(), fixed(kStripRows)).add(ftxDashArea, flex()))
-                                    .add(column()
-                                             .add(strip(), fixed(kStripRows))
-                                             .add(overlay()
+    auto bandView = [this]() {
+        // (the band waterfall under the plot area; hidden: the spectrum takes its rows)
+        return column()
+            .add(spectrum, flex(2))
+            .add(row().add(spacer(), fixed(7)).add(waterfall, flex()).showIf([this]() { return showBandWaterfall; }), flex(3));
+    };
+    // The tone waterfall (D58): its title where the band waterfall has its
+    // margin, so both start at the same column.
+    auto toneArea = [this]() {
+        return row().add(column().add(toneTitle, fixed(1)).add(spacer(), flex()), fixed(kToneTitleColumns)).add(toneWaterfall, flex());
+    };
+    // The big panel with the tone waterfall (FTx map / dashboard, JS8): the
+    // band strip, the big view, the tone waterfall at the bottom; the two
+    // bars between them are dragged.  Tones off: the strip over the view.
+    auto bigPage = [this, strip, toneArea](const Layout& view) {
+        return stack()
+            .add(column().add(strip(), fixed(kStripRows)).add(view, flex()))
+            .add(split(stripSplit, strip(), split(bigToneSplit, view, toneArea())))
+            .page([this]() { return toneOn() ? 1 : 0; });
+    };
+    Layout radioToday = column()
+                            .add(stack()
+                                     .add(bandView())
+                                     .add(bigPage(ftxDashArea))
+                                     .add(bigPage(overlay()
                                                       .add(framed(ft8Panel, Layout(ft8Map)))
                                                       .add(column()  // the colour legend, top left inside the frame
                                                                .add(spacer(), fixed(1))
                                                                .add(row().add(spacer(), fixed(1)).add(ftxLegend, fixed(ftxLegendWidth)).add(spacer(), flex()), fixed(1))
-                                                               .add(spacer(), flex())),
-                                                  flex()))
-                                    .add(column().add(strip(), fixed(kStripRows)).add(decPicture, flex()))
-                                    .page([this]() { return pictureScreen() ? 3 : ftxMapScreen() ? 2 : ftxDashScreen() ? 1 : 0; }),
-                                flex(5))
-                           .add(audio, fixed(6))
-                           .add(decoderArea, percent(33.4).atLeast(5));
+                                                               .add(spacer(), flex()))))
+                                     .add(column().add(strip(), fixed(kStripRows)).add(decPicture, flex()))
+                                     .page([this]() { return pictureScreen() ? 3 : ftxMapScreen() ? 2 : ftxDashScreen() ? 1 : 0; }),
+                                 flex(5))
+                            .add(audio, fixed(6))
+                            .add(decoderArea, percent(kDecoderPanelPercent).atLeast(kMinToneDecoderRows));
+    // FT8, FT4, JS8, MTX (D58): the band view, bar 1, the tone waterfall,
+    // the audio panel (6 rows), bar 2, the decoder panel.  Bar 2 moves the
+    // audio panel; the band view and the tone waterfall share the rest.
+    Layout radioTone = split(toneDecSplit,
+                             column()
+                                 .add(split(toneBandSplit, bandView(), toneArea()), flex())
+                                 .add(audioRow().showIf([this]() { return toneAudioShown(); }), fixed(kAudioPanelRows)),
+                             decoderAreaOf());
+    Layout radioArea = stack().add(radioToday).add(radioTone).page([this]() { return toneNormal() ? 1 : 0; });
     // ADS-B (p): the flight map with the table and the events beside it
     // (under it in narrow windows), in place of the spectrum and waterfall.
     // Wide: the map over the table and the events, the dashboard (card,
@@ -2781,7 +3108,7 @@ void Ui::Impl::buildLayout() {
                           .add(radioArea)
                           .add(column().add(strip(), fixed(kStripRows)).add(adsbArea, flex()))
                           .add(column().add(strip(), fixed(kStripRows)).add(tvArea, flex()))
-                          .add(column().add(strip(), fixed(kStripRows)).add(js8Area, flex()))
+                          .add(bigPage(js8Area))
                           .page([this]() { return adsbScreen() ? 1 : tvScreen() ? 2 : js8Screen() ? 3 : 0; });
     // The side bar: the lists, and the Settings panel (a Graphicx Form with
     // sections; the old Controls sliders are in it).
@@ -2801,11 +3128,12 @@ void Ui::Impl::buildLayout() {
                       .when(110, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(40)))
                       .when(90, row().add(mainArea, flex()).add(spacer(), fixed(1)).add(side, fixed(34)))
                       .otherwise(narrow);
-    app.setLayout(column()
-                      .add(top, fit())
-                      .add(body, flex())
-                      .add(Layout(rdsLabel).padding(0, 1, 0, 1), fixed(1))
-                      .add(status, fixed(1)));
+    rootLayout = column()
+                     .add(top, fit())
+                     .add(body, flex())
+                     .add(Layout(rdsLabel).padding(0, 1, 0, 1), fixed(1))
+                     .add(status, fixed(1));
+    app.setLayout(rootLayout);
 }
 
 // ----------------------------------------------------------------- actions --
@@ -3024,7 +3352,7 @@ void Ui::Impl::registerActions() {
     a.add("filter.limiter", "Limiter", [this]() { setFilter(5); })
         .enabled([this]() { return !radio.settings().dataMode; }).group("Filters").checked([this]() { return radio.settings().limiter; });
     a.add("filter.off", "All off", [this]() { setFilter(6); }).group("Filters");
-    a.add("filter.menu", "Filters", [this]() { toolbar.activate(5); }).key('F').group("Filters").help("the clean-up filters menu");
+    a.add("filter.menu", "Filters", [this]() { toolbar.activate(7); }).key('F').group("Filters").help("the clean-up filters menu");
     // ---- decoders
     std::vector<std::string> decoderIds;
     std::vector<dec::Kind> kinds = dec::allKinds();
@@ -3140,6 +3468,25 @@ void Ui::Impl::registerActions() {
     a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
     a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
     a.add("auto", "AUTO", [this]() { startAuto(); }).key('A').group("Decoders").help("AUTO: work out what the signal is and set everything for it");
+    a.add("view.waterfall", "Waterfall", [this]() {
+         showBandWaterfall = !showBandWaterfall;
+         store.set("band_waterfall", showBandWaterfall ? "1" : "0");
+         say(showBandWaterfall ? "band waterfall on" : "band waterfall off: the spectrum takes its rows");
+     })
+        .key('Y')
+        .group("View")
+        .checked([this]() { return showBandWaterfall; })
+        .help("the band waterfall (under the spectrum): shown or hidden");
+    a.add("view.tones", "Tones", [this]() {
+         showTones = !showTones;
+         store.set("tone_waterfall", showTones ? "1" : "0");
+         say(showTones ? "tone waterfall on" : "tone waterfall off");
+     })
+        .key('y')
+        .group("View")
+        .checked([this]() { return toneOn(); })   // (lit: on screen)
+        .enabled([this]() { return toneDecoder(); })
+        .help("the tone waterfall (FT8, FT4, JS8, MTX): shown or hidden");
     // ---- view
     a.add("view.peak", "Peak hold", [this]() {
          peakHold = !peakHold;
@@ -3294,17 +3641,19 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return share && share->running(); })
         .help("serve this receiver to the network (rtl_tcp, port 1234), announced every 2 s");
     // The toolbar: the menus and buttons, from the same actions.  Its item
-    // order matters to toolbar.activate(): 0 Device, 1 Decoder, 5 Filters.
+    // order matters to toolbar.activate(): 0 Device, 1 Decoder, 7 Filters.
     toolbar.menu("Device", [this](Menu& m) { fillDeviceMenu(m); })
         .menu("Decoder", decoderIds)
         .action("auto")
+        .action("view.waterfall")   // (lit while the band waterfall is on)
+        .action("view.tones")       // (lit while the tone waterfall is on)
         .menu("Tune", {"tune.up", "tune.down", "tune.up10", "tune.down10", "tune.mhzUp", "tune.mhzDown", "-", "tune.stepUp", "tune.stepDown",
                        "-", "tune.type", "mode.next", "mode.data", "station.next", "station.prev"})
         .menu("Radio", {"radio.mute", "radio.volUp", "radio.volDown", "-", "radio.sqlUp", "radio.sqlDown", "radio.wider", "radio.narrower", "-",
                         "radio.gainUp", "radio.gainDown", "radio.autoGain"})
         .menu("Filters", {"filter.blanker", "filter.nr", "filter.hum", "filter.notch", "filter.voice", "filter.limiter", "-", "filter.off"})
         .menu("Monitor", {"monitor.watch", "monitor.list", "monitor.follow", "mem.delete", "monitor.csv"})
-        .menu("View", {"view.peak", "view.avg", "view.dc", "view.alerts", "view.audio", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
+        .menu("View", {"view.peak", "view.avg", "view.dc", "view.alerts", "view.audio", "view.waterfall", "view.tones", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
                        "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help"})
         .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
         // Everything used now and then in one menu; the buttons are the
@@ -5860,11 +6209,14 @@ void Ui::Impl::update() {
                 const std::vector<dsp::SpectrumAlert>& fresh = extras.lastAlerts();
                 if (alerts && !fresh.empty()) say("new signal at " + formatShort(fresh.back().hz) + fmt(" (%.0f dB)", fresh.back().level));
             }
-            if (autoFloor && framesSinceStart > 10) {
+            if ((autoFloor && framesSinceStart > 10) || toneOn()) {
                 std::vector<float> sorted(view);
                 std::nth_element(sorted.begin(), sorted.begin() + static_cast<long>(sorted.size() / 5), sorted.end());
                 double p20 = sorted[sorted.size() / 5];
-                wfFloor.value = wfFloor.value + 0.05 * ((p20 - 3) - wfFloor.value);
+                if (autoFloor && framesSinceStart > 10) wfFloor.value = wfFloor.value + 0.05 * ((p20 - 3) - wfFloor.value);
+                // (the band's noise, for the tone waterfall's floor: the slider moved from it moves both)
+                bandNoise = haveBandNoise ? bandNoise + kNoiseFollow * (p20 - bandNoise) : p20;
+                haveBandNoise = true;
             }
             waterfall.low = wfFloor.value;
             waterfall.high = wfFloor.value + wfRange.value;
@@ -5952,6 +6304,7 @@ void Ui::Impl::update() {
     }
 
     updateAudio();
+    updateToneRows(t);
 
     // Decoder panel.
     if (decoderShown) {
@@ -6012,6 +6365,17 @@ void Ui::Impl::update() {
                 }
             }
             decSlide.visible = !decSlide.image.empty();
+        } else if (colourLines()) {
+            // FT8, FT4, JS8 (D58): the same lines, each in the colour of what
+            // it says (a colour, not markup: the text is shown as it came),
+            // and the caller on the tone waterfall.
+            std::vector<ToneDecode> decodes;
+            radio.takeToneDecodes(decodes);
+            for (size_t i = 0; i < decodes.size(); ++i) {
+                const Rgb c = decodeColour(decodes[i].cls, t);
+                decText.appendLine(decodes[i].line, c);
+                if (toneOn()) labelTone(decodes[i], c);
+            }
         } else if (!text.empty()) {
             (decoderPage == PageVara ? varaText : decText).append(text);
             if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) adsbLog.append(text);
@@ -6120,6 +6484,7 @@ void Ui::Impl::update() {
                                             : "scanning memories (N stops)",
                        t.accentText, t.warn);
     status.addRight("F1 help  Enter freq  d decoder  M memory  b lists  q quit");
+    syncToneBars();
 }
 
 // --------------------------------------------------------------------- Ui --

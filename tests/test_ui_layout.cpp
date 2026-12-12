@@ -222,23 +222,29 @@ bool clickArrow(gfx::ui::TestScreen& screen, const std::string& label, bool righ
 
 // Clicks the check box ("[ ]" / "[x]") on the row of the Settings panel's
 // field called `label`.  false when it is not on screen.
+// A Settings field's control: the first row where `label` has a "[" after
+// it (a toolbar button of the same name has none).
 bool clickField(gfx::ui::TestScreen& screen, const std::string& label) {
-    int x, y;
-    if (!screen.find(label, x, y)) return false;
-    const std::string rowText = screen.row(y);
-    int col = 0;
-    for (std::size_t i = 0; i < rowText.size();) {
-        std::size_t len = 1;
-        const unsigned char c = static_cast<unsigned char>(rowText[i]);
-        if (c >= 0xF0) len = 4;
-        else if (c >= 0xE0) len = 3;
-        else if (c >= 0xC0) len = 2;
-        if (col > x + static_cast<int>(label.size()) && rowText[i] == '[') {
-            screen.click(col + 1, y);
-            return true;
+    for (int y = 0; y < screen.rows(); ++y) {
+        const std::string rowText = screen.row(y);
+        const std::size_t at = rowText.find(label);
+        if (at == std::string::npos) continue;
+        int col = 0;
+        bool past = false;
+        for (std::size_t i = 0; i < rowText.size();) {
+            std::size_t len = 1;
+            const unsigned char c = static_cast<unsigned char>(rowText[i]);
+            if (c >= 0xF0) len = 4;
+            else if (c >= 0xE0) len = 3;
+            else if (c >= 0xC0) len = 2;
+            if (i >= at + label.size()) past = true;
+            if (past && rowText[i] == '[') {
+                screen.click(col + 1, y);
+                return true;
+            }
+            i += len;
+            ++col;
         }
-        i += len;
-        ++col;
     }
     return false;
 }
@@ -638,9 +644,14 @@ int main() {
             // P: the dashboard in place of the spectrum, the decoder panel's map kept
             ui.app().trigger("ftx.dashboard");
             run(ui, screen, 1.5);
-            check(screen.contains("FT8 dashboard") && screen.contains("Most heard:") && screen.contains("Distance") &&
-                      screen.contains("Sort") && screen.contains("stations by distance"),
-                  "FT8 dashboard: filters, summary, charts", screen.text());
+            check(screen.contains("FT8 dashboard") && screen.contains("Most heard:") && screen.contains("Distance") && screen.contains("Sort"),
+                  "FT8 dashboard: filters, summary", screen.text());
+            // (since D58 the tone waterfall shares the room: at 50 rows the charts have none left; 60 rows give them theirs)
+            screen.resize(160, 60);
+            run(ui, screen, 0.5);
+            check(screen.contains("FT8 dashboard") && screen.contains("stations by distance"), "FT8 dashboard: charts (160 x 60)", screen.text());
+            screen.resize(160, 50);
+            run(ui, screen, 0.5);
             check(screen.contains("FT8 map"), "FT8 dashboard: the decoder panel's map still there");
             check(store.get("ftx_dash", "") == "1", "FT8 dashboard: remembered");
             bool listed = false;

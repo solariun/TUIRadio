@@ -106,6 +106,7 @@ void Js8Decoder::reset() {
     lastNew_ = 0;
     bestSnr_ = -99;
     out_.clear();
+    lines_.clear();
     publish();
 }
 
@@ -301,9 +302,37 @@ void Js8Decoder::lineFor(const Js8Heard& h) {
     char b[64];
     std::snprintf(b, sizeof b, "%s %c %+3d %+4.1f %4.0f  ", hhmmss(h.time).c_str(), js8::submodeInfo(h.submode).letter, h.snr, h.dt,
                   h.offset);
-    out_ += b;
-    out_ += safeText(trim(h.frame.text));
+    Js8Line l;
+    l.body = safeText(trim(h.frame.text));
+    l.text = b + l.body;
+    l.time = h.time;
+    l.periodSeconds = js8::submodeInfo(h.submode).period;
+    l.offset = h.offset;
+    l.from = isCall(h.frame.from) ? h.frame.from : std::string();
+    l.frame = true;
+    l.cq = h.frame.isHeartbeat || h.frame.isCq || h.frame.to == "@ALLCALL" || h.frame.to == "@HB";
+    l.toMe = mine(h.frame.to);
+    out_ += l.text;
     out_ += '\n';
+    keepLine(l);
+}
+
+bool Js8Decoder::mine(const std::string& to) const {
+    if (to.empty()) return false;
+    if (!myCall_.empty() && to == myCall_) return true;
+    for (std::size_t g = 0; g < myGroups_.size(); ++g)
+        if (to == myGroups_[g]) return true;
+    return false;
+}
+
+void Js8Decoder::keepLine(const Js8Line& l) {
+    lines_.push_back(l);
+    while (lines_.size() > kMaxTextLines) lines_.pop_front();
+}
+
+void Js8Decoder::takeTextLines(std::vector<Js8Line>& out) {
+    out.insert(out.end(), lines_.begin(), lines_.end());
+    lines_.clear();
 }
 
 void Js8Decoder::addHeard(const Js8Heard& h) {
@@ -409,20 +438,29 @@ void Js8Decoder::absorb(const Js8Heard& h) {
         // (the first frame's text starts with its sender, "K1ABC: ", as JS8Call shows it)
         if (!msg.from.empty() && msg.text.compare(0, msg.from.size() + 2, msg.from + ": ") == 0) msg.text = trim(msg.text.substr(msg.from.size() + 2));
         if (msg.text.empty()) continue;
-        msg.toMe = !myCall_.empty() && msg.to == myCall_;
-        for (std::size_t g = 0; g < myGroups_.size() && !msg.toMe; ++g) msg.toMe = msg.to == myGroups_[g];
+        msg.toMe = mine(msg.to);
         messages_.push_back(msg);
         ++messagesTotal_;
         while (messages_.size() > kMaxMessages) messages_.pop_front();
         if (isCall(msg.from)) stations_[msg.from].lastText = msg.text;
         if (msg.frames > 1 || !msg.complete) {
-            out_ += "  \xE2\x87\x92 ";   // ⇒
-            out_ += msg.from.empty() ? "?" : msg.from;
-            if (!msg.to.empty()) out_ += " \xE2\x86\x92 " + msg.to;   // →
-            out_ += ": " + msg.text;
-            if (!msg.complete) out_ += " \xE2\x80\xA6";   // … (its last frame not heard)
-            if (msg.toMe) out_ += "  \xE2\x98\x85";        // ★
+            Js8Line l;
+            l.text = "  \xE2\x87\x92 ";   // ⇒
+            l.text += msg.from.empty() ? "?" : msg.from;
+            if (!msg.to.empty()) l.text += " \xE2\x86\x92 " + msg.to;   // →
+            l.text += ": " + msg.text;
+            if (!msg.complete) l.text += " \xE2\x80\xA6";   // … (its last frame not heard)
+            if (msg.toMe) l.text += "  \xE2\x98\x85";        // ★
+            l.body = msg.text;
+            l.time = msg.time;
+            l.periodSeconds = js8::submodeInfo(msg.submode).period;
+            l.offset = msg.offset;
+            l.from = msg.from;
+            l.cq = msg.to == "@ALLCALL" || msg.to == "@HB";
+            l.toMe = msg.toMe;
+            out_ += l.text;
             out_ += '\n';
+            keepLine(l);
         }
     }
 }

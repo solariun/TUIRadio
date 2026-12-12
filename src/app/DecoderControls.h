@@ -73,6 +73,8 @@ std::function<void(dec::Decoder&)> decoderButton(dec::Kind kind, const std::stri
 std::vector<AudioMarker> audioMarkers(dec::Kind kind, const DecoderValues& v, const dec::Status& status);
 // A dragged marker's new value, kept within its control's range.
 double clampDecoderValue(dec::Kind kind, const std::string& key, double value);
+// JS8's submodes switched on (bit 1 << js8::Submode; Auto counts as on).
+unsigned js8Submodes(const DecoderValues& v);
 
 }  // namespace app
 

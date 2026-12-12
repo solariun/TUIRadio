@@ -449,10 +449,11 @@ void FtxDecoder::addDecode(const ftx::RawDecode& r, double t0, std::vector<doubl
         d.toMe = to == myCall_;
     }
     bestSnr_ = std::max(bestSnr_, d.snr);
+    d.line = line(d);
     list_.push_back(d);
     fresh_.push_back(d);
     if (fresh_.size() > kMaxList) fresh_.erase(fresh_.begin());
-    out_ += line(d);
+    out_ += d.line;
     dts.push_back(dt);
 }
 

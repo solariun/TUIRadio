@@ -185,6 +185,7 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       centerOnDial_(false),
       upconverter_(0),
       ftxPending_(false),
+      toneOn_(false),
       autoListening_(false),
       autoReady_(false),
       historyPos_(0),
@@ -1193,8 +1194,46 @@ void Radio::writeWav(const std::vector<float>& audio) {
 // ------------------------------------------------------------ audio panel --
 
 void Radio::tapAudio(const float* stereo, std::size_t frames) {
-    std::lock_guard<std::mutex> lock(audioTapMutex_);
-    audioTap_.push(stereo, frames, audio_->rate());
+    {
+        std::lock_guard<std::mutex> lock(audioTapMutex_);
+        audioTap_.push(stereo, frames, audio_->rate());
+    }
+    if (toneOn_) {   // (its own lock: the FFT does not hold up the audio panel)
+        const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        std::lock_guard<std::mutex> lock(toneMutex_);
+        tone_.push(stereo, frames, audio_->rate(), now);
+    }
+}
+
+void Radio::setToneWaterfall(bool on, double topHz) {
+    std::lock_guard<std::mutex> lock(toneMutex_);
+    tone_.setTopHz(topHz);
+    if (on != toneOn_) tone_.reset();
+    toneOn_ = on;
+}
+
+void Radio::takeToneRows(std::vector<dsp::ToneRow>& out) {
+    std::lock_guard<std::mutex> lock(toneMutex_);
+    tone_.take(out);
+}
+
+void Radio::keepToneDecode(const ToneDecode& d) {
+    toneDecodes_.push_back(d);
+    while (toneDecodes_.size() > kMaxToneDecodes) toneDecodes_.pop_front();
+}
+
+void Radio::injectToneDecode(const ToneDecode& d) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    keepToneDecode(d);
+}
+
+void Radio::takeToneDecodes(std::vector<ToneDecode>& out) {
+    std::deque<ToneDecode> got;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        got.swap(toneDecodes_);
+    }
+    for (size_t i = 0; i < got.size(); ++i) out.push_back(safeToneDecode(got[i]));   // decoded from the air
 }
 
 void Radio::audioView(int fftSize, int scopeSamples, AudioView& out) const {
@@ -1705,8 +1744,11 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
         }
         if (dec::Js8Decoder* j = dynamic_cast<dec::Js8Decoder*>(decoder_.get())) {
             std::shared_ptr<const dec::Js8View> v = j->view();
+            std::vector<dec::Js8Line> js8Lines;
+            j->takeTextLines(js8Lines);
             std::lock_guard<std::mutex> lock(mutex_);
             js8_ = v;
+            for (size_t i = 0; i < js8Lines.size(); ++i) keepToneDecode(js8ToneDecode(js8Lines[i]));
         }
         if (dec::AdsbDecoder* a = dynamic_cast<dec::AdsbDecoder*>(decoder_.get())) {
             const double now = steadySeconds();
@@ -1856,6 +1898,7 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
         for (size_t i = 0; i < ftxDecodes.size(); ++i) {
             const dec::FtxDecode& d = ftxDecodes[i];
             if (!d.caller.empty()) heard_.note(d.slotTime, job.dial, d.proto, d.caller, d.gridFromEarlier ? "" : d.grid, d.snr);
+            keepToneDecode(ftxToneDecode(d));
         }
         for (size_t i = 0; i < wsprDecodes.size(); ++i)
             heard_.note(wsprDecodes[i].slotStart, job.dial, "WSPR", wsprDecodes[i].call, wsprDecodes[i].grid, wsprDecodes[i].snrDb);
