@@ -178,6 +178,7 @@ int headless(app::Radio& radio, const app::Options& o) {
                         second, snap.channelDbfs, snap.noiseDbfs, snap.sampleRateMeasured / 1e6, snap.dspLoad * 100,
                         snap.audioQueued * 1000, snap.audioUnderruns, snap.samplesDropped, snap.stereoPilot ? "  STEREO" : "",
                         snap.overload ? "  OVERLOAD" : "");
+            if (snap.rateShort) std::printf("  SHORT %.2f/%.2f", snap.sampleRateMeasured / 1e6, snap.sampleRate / 1e6);
             if (!std::isnan(snap.carrierHz))
                 std::printf("  carrier %+.1f Hz (%+.2f ppm)", snap.carrierHz, -snap.carrierHz / radio.settings().frequency * 1e6);
             if (snap.decoderBlocksDropped) std::printf("  decoder behind %u", snap.decoderBlocksDropped);

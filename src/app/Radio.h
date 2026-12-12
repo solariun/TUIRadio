@@ -145,6 +145,7 @@ struct Snapshot {
     double dspLoad;               // DSP thread busy fraction (0..1 of one core)
     double sampleRateMeasured;    // samples/s actually arriving
     bool overload;                // IQ samples hitting the rails (lower the gain)
+    bool rateShort;               // the receiver delivers under kShortRatio of the rate asked (D59)
     // The receiver link (Radio::watchLoop): down = no samples, being
     // reopened every Radio::kRetrySeconds.
     bool sourceDown;
@@ -425,6 +426,10 @@ private:
     // or stopped sending samples, every kRetrySeconds (guarded by mutex_).
 public:
     static const int kRetrySeconds = 5;
+    // A 1 s window is short under this share of the rate in use; this many
+    // short windows in a row set Snapshot::rateShort (D59).
+    static constexpr double kShortRatio = 0.95;
+    static const int kShortWindows = 3;
     // The interval (default kRetrySeconds; tests use less).  Before start().
     void setRetrySeconds(double s) { retrySeconds_ = s > 0.05 ? s : 0.05; }
 private:

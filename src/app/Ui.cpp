@@ -716,6 +716,7 @@ struct Ui::Impl {
     // The Device menu: the receivers on the bus now, then network ones.
     std::vector<DeviceChoice> deviceChoices;
     bool sawSourceDown = false;       // the receiver link, as last shown
+    bool sawRateShort = false;        // a rate asked but not delivered (D59), as last said
     unsigned sawReconnects = 0;
     void fillDeviceMenu(Menu& m);
     // The network (Server.h): this receiver shared, and the servers found.
@@ -6458,12 +6459,21 @@ void Ui::Impl::update() {
         sawReconnects = snap.reconnects;
         say("receiver back: " + radio.sourceName());
     }
+    if (snap.rateShort != sawRateShort) {
+        sawRateShort = snap.rateShort;
+        if (snap.rateShort)
+            say(fmt("the receiver delivers %.2f", snap.sampleRateMeasured / 1e6) +
+                fmt(" of the %.2f MS/s asked: choose a lower rate", snap.sampleRate / 1e6));
+    }
     if (snap.sourceDown)
         status.addLeft(fmt("RECEIVER LOST - retry in %.0f s", std::ceil(snap.retryIn)), t.accentText, t.bad);
     status.addLeft(radio.sourceName(), t.accentText, t.accent);
     if (share && share->running())
         status.addLeft("SHARED :" + std::to_string(share->port()) + " " + clientsText(share->clients()), t.accentText, t.good);
-    status.addLeft(fmt("%.3f MS/s", snap.sampleRate / 1e6));
+    if (snap.rateShort)
+        status.addLeft(fmt("RATE %.2f", snap.sampleRateMeasured / 1e6) + fmt("/%.2f MS/s", snap.sampleRate / 1e6), t.accentText, t.warn);
+    else
+        status.addLeft(fmt("%.3f MS/s", snap.sampleRate / 1e6));
     status.addLeft(fmt("DSP %3.0f%%", snap.dspLoad * 100));
     status.addLeft("audio " + radio.audioName() + fmt(" %3.0f ms", snap.audioQueued * 1000) +
                    (snap.audioUnderruns ? fmt(" gaps %.0f", static_cast<double>(snap.audioUnderruns)) : std::string()));

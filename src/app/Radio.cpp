@@ -125,6 +125,7 @@ Snapshot::Snapshot()
       dspLoad(0),
       sampleRateMeasured(0),
       overload(false),
+      rateShort(false),
       sourceDown(false),
       retryIn(0),
       reconnects(0),
@@ -1943,6 +1944,10 @@ void Radio::loopOnce() {
     std::vector<float> audio;
     double busy = 0, windowStart = 0;
     double windowSamples = 0;
+    unsigned windowDropped = source_->queue().dropped();  // (a window with drops is the DSP's fault, not the receiver's)
+    bool windowSkipped = false;                           // (blocks not counted: the DSP was off)
+    int shortWindows = 0;
+    double windowRate = 0;  // (the rate at the window's start: a window across a rate change is not judged)
     Clock::time_point t0 = Clock::now();
     unsigned rails = 0, railsTotal = 0;
     // The receiver's DC offset (a spike at the centre of the span, strongest
@@ -1985,7 +1990,10 @@ void Radio::loopOnce() {
             std::lock_guard<std::mutex> lock(tapMutex_);
             if (tap_ && !transceiver) tap_(&block[0], block.size(), source_->sampleRate());  // (the network server copies it into its clients' queues)
         }
-        if (!dspEnabled_) continue;
+        if (!dspEnabled_) {
+            windowSkipped = true;
+            continue;
+        }
         Clock::time_point begin = Clock::now();
         double center;  // this block's centre (center_ is written by the interface thread)
         bool iqCorrection = true, invertIq = false;
@@ -2221,6 +2229,17 @@ void Radio::loopOnce() {
             snap_.dspLoad = busy / (now - windowStart);
             snap_.sampleRateMeasured = windowSamples / (now - windowStart);
             snap_.overload = railsTotal > 0 && rails * 1000 > railsTotal;  // > 0.1% at the rails
+            // A receiver that delivers less than asked (D59): judged only on
+            // whole windows, without queue drops and at an unchanged rate.
+            const unsigned dropped = source_->queue().dropped();
+            if (dropped == windowDropped && !windowSkipped && rate > 0 && rate == windowRate) {
+                if (snap_.sampleRateMeasured < kShortRatio * rate) ++shortWindows;
+                else shortWindows = 0;
+                snap_.rateShort = shortWindows >= kShortWindows;
+            }
+            windowDropped = dropped;
+            windowSkipped = false;
+            windowRate = rate;
             busy = 0;
             windowSamples = 0;
             windowStart = now;

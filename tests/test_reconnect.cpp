@@ -150,6 +150,64 @@ bool waitFor(double seconds, F cond) {
 
 }  // namespace
 
+// A receiver asked for 2.048 MS/s that delivers a share of it, paced by the
+// clock (P47: the FC0013 stick asked for 3.2 MS/s delivers 2.22).
+class PacedShareSource : public app::Source {
+public:
+    explicit PacedShareSource(double share) : share_(share), running_(false) {}
+    ~PacedShareSource() { stop(); }
+    bool start(std::string&) {
+        running_ = true;
+        thread_ = std::thread([this]() {
+            const std::size_t samples = 8192;
+            std::vector<std::uint8_t> block(samples * 2, 128);
+            const std::chrono::duration<double> every(samples / (kRate * share_));
+            std::chrono::steady_clock::time_point next = std::chrono::steady_clock::now();
+            while (running_) {
+                queue_.push(&block[0], block.size());
+                next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(every);
+                std::this_thread::sleep_until(next);
+            }
+        });
+        return true;
+    }
+    void stop() {
+        running_ = false;
+        if (thread_.joinable()) thread_.join();
+    }
+    std::string name() const { return "paced"; }
+    double sampleRate() const { return kRate; }
+    bool setSampleRate(double) { return true; }
+    double centerFrequency() const { return 100e6; }
+    bool setCenterFrequency(double) { return true; }
+    bool setGain(double) { return true; }
+    std::vector<double> gains() const { return std::vector<double>(); }
+
+private:
+    static constexpr double kRate = 2048000;
+    double share_;
+    std::atomic<bool> running_;
+    std::thread thread_;
+};
+constexpr double PacedShareSource::kRate;
+
+// D59: watched for the given seconds; true if rateShort was ever set.
+bool everShort(double share, int seconds, double& measured) {
+    app::RadioSettings s;
+    std::string error;
+    app::Radio radio(std::unique_ptr<app::Source>(new PacedShareSource(share)), audio::AudioOutput::createNull());
+    if (!radio.start(s, error)) return false;
+    bool seen = false;
+    for (int i = 0; i < seconds * 10; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const app::Snapshot sn = snapOf(radio);
+        seen = seen || sn.rateShort;
+        measured = sn.sampleRateMeasured;
+    }
+    radio.stop();
+    return seen;
+}
+
 int main() {
     check(app::Radio::kRetrySeconds == 5, "the default retry interval is 5 s");
     // Every driver is under the same rule; only what cannot fail is not.
@@ -330,6 +388,14 @@ int main() {
     }
     check(flat, "the DC offset is removed: no spike at the centre of the spectrum (" + std::to_string(spike) + " dB)");
     dcRadio.stop();
+
+    // D59 / P47: a receiver that delivers less than asked is reported.
+    {
+        double got = 0;
+        check(everShort(0.69, 5, got), "a receiver delivering 69 % of 2.048 MS/s is reported short (" + std::to_string(got / 1e6) + " MS/s)");
+        check(!everShort(1.0, 5, got), "one delivering all of it is not (" + std::to_string(got / 1e6) + " MS/s)");
+        check(app::Radio::kShortWindows == 3 && app::Radio::kShortRatio == 0.95, "short: 3 windows under 95 %");
+    }
 
     std::printf("%d checks, %d failed\n", g_pass + g_fail, g_fail);
     return g_fail ? 1 : 0;
