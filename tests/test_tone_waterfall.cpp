@@ -417,18 +417,25 @@ void testInterface(bool dump) {
         run(ui, screen, 1.0);
         screen.key(gfx::terminal::KeyEscape);   // (the first-run welcome)
         run(ui, screen, 0.3);
-        check(toneCount(screen) == 0, "no decoder: no tone waterfall (the screen as before)");
+        check(toneCount(screen) == 1 && barRows(screen).size() == 1, "no decoder: the tone waterfall (on by default), bar 1 only (no decoder panel)", screen.text());
+        ui.app().trigger("view.tones");
+        run(ui, screen, 0.3);
+        check(toneCount(screen) == 0 && barRows(screen).empty(), "no decoder, Tones off: the screen as before");
+        ui.app().trigger("view.tones");
+        run(ui, screen, 0.3);
         ui.app().trigger("decoder.CW");
         run(ui, screen, 0.5);
-        check(toneCount(screen) == 0, "CW: no tone waterfall");
+        check(toneCount(screen) == 1 && barRows(screen).size() == 2, "CW: the tone waterfall too, both bars", screen.text());
         ui.app().trigger("decoder.off");
         run(ui, screen, 0.3);
 
         ui.app().trigger("decoder.CW");
+        ui.app().trigger("view.tones");   // (off: the usual screen's decoder panel, measured)
         run(ui, screen, 0.5);
         const int cwTop = rowOf(screen, "\xE2\x95\xAD\xE2\x94\x80 CW");   // "╭─ CW"
         const int cwDecRows = screen.rows() - 1 - cwTop;
-        check(cwTop > 0, "CW: its decoder panel", screen.text());
+        check(cwTop > 0, "CW, Tones off: its decoder panel", screen.text());
+        ui.app().trigger("view.tones");
         radio.tune(14.074e6);
         ui.app().trigger("decoder.FT8");
         run(ui, screen, 1.5);
@@ -724,7 +731,7 @@ void testInterface(bool dump) {
               "JS8, p: the normal view with the tone waterfall and both bars");
         ui.app().trigger("decoder.off");
         run(ui, screen, 0.3);
-        check(toneCount(screen) == 0, "decoder off: no tone waterfall");
+        check(toneCount(screen) == 1 && barRows(screen).size() == 1, "decoder off: the tone waterfall stays, bar 1 only");
     }
     radio.stop();
 }

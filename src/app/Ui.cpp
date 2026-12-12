@@ -30,7 +30,7 @@
 //
 //  The tone waterfall (D58, spec §6o)
 //  ----------------------------------
-//  With FT8, FT4, JS8 or MTX: the sound's waterfall under the band view
+//  With any decoder or none: the sound's waterfall under the band view
 //  (rows from Radio, made where the sound is, ten a second), the decoders'
 //  callers on it, a line at each slot.  The toolbar's Tones button (y)
 //  shows or hides it (and Waterfall, Y, the band waterfall).  Normal view: its two bars keep fractions (bar 2 the
@@ -478,12 +478,9 @@ struct Ui::Impl {
     bool haveToneSlot = false;
     bool showTones = true;   // the toolbar's Tones button (y)
     bool showBandWaterfall = true;   // the toolbar's Waterfall button (Y): the band waterfall
-    bool toneDecoder() const {
-        return snap.decoderOn &&
-               (snap.decoderKind == dec::Kind::Ft8 || snap.decoderKind == dec::Kind::Ft4 || snap.decoderKind == dec::Kind::Js8 ||
-                snap.decoderKind == dec::Kind::Mtx);
-    }
-    bool toneOn() const { return showTones && decoderShown && toneDecoder(); }
+    // Any decoder or none (the button on by default); not over the screens
+    // that replace the radio's (ADS-B, TV, a big picture).
+    bool toneOn() const { return showTones && !adsbScreen() && !tvScreen() && !pictureScreen(); }
     // FT8, FT4, JS8: the decoder panel's lines coloured by what they say.
     bool colourLines() const {
         return snap.decoderOn && (snap.decoderKind == dec::Kind::Ft8 || snap.decoderKind == dec::Kind::Ft4 || snap.decoderKind == dec::Kind::Js8);
@@ -2696,6 +2693,7 @@ int clampRows(int v, int least, int most) { return std::max(least, std::min(most
 // The tone waterfall's slot lines: FT8 15 s, FT4 7.5 s, JS8 the period of
 // its first submode on (Normal 15 s unless switched off), MTX none.
 double Ui::Impl::toneSlotSeconds() const {
+    if (!snap.decoderOn) return 0;   // (no decoder: no slots; the kind may be the last one's)
     switch (snap.decoderKind) {
         case dec::Kind::Ft8: return dec::ftx::protocolInfo(dec::ftx::Protocol::Ft8).slotSeconds;
         case dec::Kind::Ft4: return dec::ftx::protocolInfo(dec::ftx::Protocol::Ft4).slotSeconds;
@@ -3484,9 +3482,8 @@ void Ui::Impl::registerActions() {
      })
         .key('y')
         .group("View")
-        .checked([this]() { return toneOn(); })   // (lit: on screen)
-        .enabled([this]() { return toneDecoder(); })
-        .help("the tone waterfall (FT8, FT4, JS8, MTX): shown or hidden");
+        .checked([this]() { return showTones; })
+        .help("the tone waterfall (the sound, 0 Hz to the audio panel's span; any decoder or none): shown or hidden");
     // ---- view
     a.add("view.peak", "Peak hold", [this]() {
          peakHold = !peakHold;

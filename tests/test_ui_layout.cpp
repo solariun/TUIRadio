@@ -587,7 +587,9 @@ int main() {
             // The tone found, marked T on the audio spectrum (Auto colour); dragged: a tone by hand.
             int tx = -1, ty = -1;
             const gfx::ui::Surface& sf = ui.app().surface();
-            for (int yy = 0; yy < sf.height() && tx < 0; ++yy)
+            int fx = 0, fy = 0;
+            const int below = screen.find("Freq: ", fx, fy) ? fy + 1 : 0;   // (under the toolbar: its lit Tones button is no marker)
+            for (int yy = below; yy < sf.height() && tx < 0; ++yy)
                 for (int xx = 0; xx < sf.width() / 2; ++xx)
                     if (sf.at(xx, yy).ch == 'T' && (sf.at(xx, yy).bg == ui.app().theme().good || sf.at(xx, yy).bg == ui.app().theme().warn)) {
                         tx = xx;
