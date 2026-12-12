@@ -54,6 +54,10 @@ struct Channel {
 // the table's order (the most useful first).
 std::vector<Channel> channels(int region);
 
+// The receiver tunes lowHz..highHz: the channels it reaches first (table
+// order kept), then the rest; `reachable` = how many it reaches.
+std::vector<Channel> reachableFirst(const std::vector<Channel>& list, double lowHz, double highHz, std::size_t& reachable);
+
 // The region at a place (approximate: by longitude, see spec 6p).
 int regionOf(double latDeg, double lonDeg);
 

@@ -1337,7 +1337,8 @@ int main() {
                 return cells;
             };
             check(pictureCells() > 100, "p again: the TV picture");
-            check(stripAbove("TV 14") > 20, "the TV screen keeps the spectrum and waterfall as a strip above it", std::to_string(stripAbove("TV 14")) + " trace cells");
+            // (> 15: the band takes 3 of the strip's 4 parts, the sound the last, D61)
+            check(stripAbove("TV 14") > 15, "the TV screen keeps the spectrum and waterfall as a strip above it", std::to_string(stripAbove("TV 14")) + " trace cells");
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(pictureCells() < 20, "decoder off: the radio's view again");

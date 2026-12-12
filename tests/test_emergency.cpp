@@ -79,6 +79,16 @@ bool hasChannel(const std::vector<em::Channel>& c, double hz) {
 }
 
 void testChannels() {
+    {
+        // An HF + 6 m transceiver (IC-7300: up to 74.8 MHz): what it tunes first, the rest after.
+        std::size_t reach = 0;
+        const std::vector<em::Channel> all = em::channels(em::kRegion1);
+        const std::vector<em::Channel> r = em::reachableFirst(all, 24e3, 74.8e6, reach);
+        bool split = r.size() == all.size() && reach > 0 && reach < r.size();
+        for (std::size_t i = 0; i < r.size(); ++i) split = split && ((i < reach) == (r[i].hz <= 74.8e6));
+        check(split && r[0].hz == 14300000 && r[reach].hz == 145500000, "channels: a receiver's reach first (14.300), 145.500 after it",
+              std::to_string(reach) + " of " + std::to_string(r.size()));
+    }
     const std::vector<em::Channel> all = em::channels(0), r1 = em::channels(em::kRegion1), r2 = em::channels(em::kRegion2),
                                    r3 = em::channels(em::kRegion3);
     check(all.size() == em::channels(em::kAllRegions).size() && all.size() > r1.size(), "channels: all regions = the whole table");
@@ -268,6 +278,8 @@ void run(app::Ui& ui, gfx::ui::TestScreen& screen, double seconds) {
 
 bool sameRgb(const gfx::Rgb& a, const gfx::Rgb& b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
 
+const int kStripRowsSeen = 9;  // the band strip's rows (Ui's kStripRows)
+
 void testInterface(bool dump) {
     char dir[] = "/tmp/tuiradio-emgui-XXXXXX";
     if (!mkdtemp(dir)) return;
@@ -322,6 +334,21 @@ void testInterface(bool dump) {
                     if (x > screen.columns() - 30 && sameRgb(screen.at(x, y).bg, th.bad)) ++recInk;
                 }
             check(py > 0 && clockInk > 40 && recInk > 10, "panel: the big clock and the REC light are drawn", std::to_string(clockInk) + " " + std::to_string(recInk));
+            // The band strip over the panel, the sound's spectrum in its right quarter.
+            int kx = -1, ky = -1;
+            const bool sound = screen.find("2k", kx, ky);
+            check(sound && ky < py && ky >= py - kStripRowsSeen && kx >= screen.columns() * 3 / 4 - 2,
+                  "panel: the band strip on top, the sound in its right quarter", std::to_string(kx) + "," + std::to_string(ky) + " title row " + std::to_string(py));
+        }
+        // A channel picked stays marked (the row follows the dial).
+        screen.key('6');
+        run(ui, screen, 0.5);
+        {
+            int mx = -1, my = -1, ox = -1, oy = -1;
+            screen.find("156.800.000", mx, my);
+            screen.find("162.550.000", ox, oy);
+            check(std::abs(radio.settings().frequency - 156800000) < kTolHz && my > 0 && oy > 0 && !sameRgb(screen.at(mx, my).bg, screen.at(ox, oy).bg),
+                  "keys: 6 tunes 156.800 and its row is marked", std::to_string(radio.settings().frequency));
         }
         screen.key('1');
         run(ui, screen, 0.5);
@@ -379,6 +406,25 @@ void testInterface(bool dump) {
         screen.key(gfx::terminal::KeyEscape);
         run(ui, screen, 0.3);
         check(!screen.contains("Channels"), "leave: Esc too");
+        // Tones off, a window too short for the audio panel: the band view
+        // keeps the sound in its right quarter (the strip's form).
+        screen.key('y');
+        run(ui, screen, 0.3);
+        {
+            int kx = -1, ky = -1;
+            screen.find("2k", kx, ky);
+            check(kx >= 0 && kx < screen.columns() / 2, "minimal: tones off, room for it: the audio panel under the band", std::to_string(kx));
+            screen.resize(160, 30);
+            run(ui, screen, 0.3);
+            kx = ky = -1;
+            screen.find("2k", kx, ky);
+            // (the band view's quarter: the side lists keep the window's right)
+            check(kx > screen.columns() / 2, "minimal: tones off, a short window: the sound in the band view's right quarter",
+                  std::to_string(kx) + "\n" + screen.text());
+            screen.resize(160, 50);
+            screen.key('y');
+            run(ui, screen, 0.3);
+        }
     }
     radio.stop();
 }

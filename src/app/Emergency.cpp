@@ -191,6 +191,15 @@ std::vector<Channel> channels(int region) {
     return r;
 }
 
+std::vector<Channel> reachableFirst(const std::vector<Channel>& list, double lowHz, double highHz, std::size_t& reachable) {
+    std::vector<Channel> in, out;
+    for (std::size_t i = 0; i < list.size(); ++i)
+        (list[i].hz >= lowHz && list[i].hz <= highHz ? in : out).push_back(list[i]);
+    reachable = in.size();
+    in.insert(in.end(), out.begin(), out.end());
+    return in;
+}
+
 int regionOf(double lat, double lon) {
     if (lon < kRegion2EastLon) return kRegion2;
     if (lon < kRegion1EastLon) return kRegion1;

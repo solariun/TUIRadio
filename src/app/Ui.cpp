@@ -150,6 +150,13 @@ const int kToolbarFilters = 8;
 // The spectrum and waterfall strip over a full view (p): its rows, the
 // spectrum's share.
 const int kStripRows = 9, kStripSpectrumRows = 4;
+// The strip's sound spectrum on its right (tone waterfall not shown): 1 of 4 parts.
+const int kStripBandParts = 3, kStripAudioParts = 1;
+// Tones off: the audio panel under the band view needs this many rows for both.
+const int kTodayAudioMinRows = 18;
+// The emergency panel's strip on top only with room for the rest under it.
+const int kEmergencyStripMinRows = 40;
+const double kMinDialHz = 24e3;  // the lowest dial frequency (as the control bar)
 
 // The decoder panel's share of the radio area (every decoder's default).
 const double kDecoderPanelPercent = 33.4;
@@ -364,6 +371,8 @@ struct Ui::Impl {
     emergency::Ics213 emgIcs;
     std::vector<emergency::Channel> emgList;  // the region's channels, as shown
     int emgListRegion = -1;                   // the region emgList was made for
+    double emgListTop = -1;                   // ... and the receiver's top (Hz)
+    size_t emgReachable = 0;                  // emgList's first rows the receiver tunes
     emergency::WrapScanner emgWrap;
     emergency::RateLimit emgForms{emergency::kMaxFormsPerWindow, emergency::kFormWindowSeconds};
     emergency::LineGatherer emgLines;
@@ -569,6 +578,13 @@ struct Ui::Impl {
     // small window drops it first, as the usual screen does).
     bool toneAudioFits = true;
     bool toneAudioShown() const { return showAudio && toneAudioFits; }
+    // Tones off: room for the audio panel under the band view (18 rows).
+    bool todayAudioRoom();
+    // The strip (and a band view with no room for the audio panel) carries
+    // the sound's spectrum in its right quarter where no tone waterfall
+    // shows the sound (D61).
+    bool stripAudio() const { return showAudio && (emgShown || !toneOn()); }
+    bool todayStripPage() const { return pictureScreen() || ftxMapScreen() || ftxDashScreen(); }
     void restoreRows(int& rows, const char* key, int fallback, int least);
     void syncToneBars();
     // The Settings panel (as SDR++'s side bar): Source, Radio, Display and
@@ -1642,7 +1658,7 @@ void Ui::Impl::openEmergency() {
                                  emergency::logPath(std::time(0)));
     }
     emgShown = true;
-    emgListRegion = -1;  // (made again: the locator may have changed)
+    emgListRegion = -1;  // (made again: the locator or the receiver may have changed)
     fillEmergency();
     if (!radio.recording() && !radio.basebandRecording()) {
         // The Recorder's folder when one was chosen, else the emergency folder.
@@ -1663,18 +1679,23 @@ void Ui::Impl::closeEmergency() {
 
 void Ui::Impl::fillEmergency() {
     const int region = emergency::regionFor(store.get("emergency_region"), store.get("locator"));
-    if (region == emgListRegion) return;
+    const double top = radio.maxFrequency();
+    if (region == emgListRegion && top == emgListTop) return;
     emgListRegion = region;
-    emgList = emergency::channels(region);
+    emgListTop = top;
+    // The channels this receiver tunes first (the keys 1-9 are theirs); the
+    // rest dimmed at the bottom, to know they exist (D61).
+    emgList = emergency::reachableFirst(emergency::channels(region), kMinDialHz, top, emgReachable);
     emgChannels.items.clear();
     for (size_t i = 0; i < emgList.size(); ++i) {
         const emergency::Channel& c = emgList[i];
-        const std::string key = i < static_cast<size_t>(kEmergencyKeys) ? std::to_string(i + 1) : std::string(" ");
+        const bool reach = i < emgReachable;
+        const std::string key = reach && i < static_cast<size_t>(kEmergencyKeys) ? std::to_string(i + 1) : std::string(" ");
         std::string hz = emergencyHz(c.hz), mode = dsp::modeName(c.mode);
         hz.insert(0, hz.size() < kEmergencyHzCols ? kEmergencyHzCols - hz.size() : 0, ' ');
         mode.resize(std::max<size_t>(mode.size(), kEmergencyModeCols), ' ');
-        ListBox::Item it = {key + " " + hz + " " + mode + " " + c.what,
-                            std::string(), false, app.theme().text};
+        ListBox::Item it = {key + " " + hz + " " + mode + " " + c.what + (reach ? std::string() : std::string(" (beyond this receiver)")),
+                            std::string(), false, reach ? app.theme().text : app.theme().dim};
         emgChannels.items.push_back(it);
     }
     emgChannels.selected = -1;
@@ -1690,6 +1711,11 @@ void Ui::Impl::cycleEmergencyRegion() {
 void Ui::Impl::emergencyTune(int index) {
     if (index < 0 || index >= static_cast<int>(emgList.size())) return;
     const emergency::Channel c = emgList[static_cast<size_t>(index)];
+    if (static_cast<size_t>(index) >= emgReachable) {
+        // Tuning would stop at the receiver's edge: no row would be the dial.
+        say(emergencyHz(c.hz) + " " + c.what + ": beyond this receiver (it tunes up to " + emergencyHz(emgListTop) + ")");
+        return;
+    }
     stopScan();
     dec::Kind kind = dec::Kind::Cw;
     const bool wantDecoder = c.decoder[0] && dec::parseKind(c.decoder, kind);
@@ -3124,6 +3150,13 @@ void Ui::Impl::updateToneRows(const Theme& t) {
     }
 }
 
+bool Ui::Impl::todayAudioRoom() {
+    const Rect sc = app.screen();
+    const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - (freqText.digitHeight > 3 ? 1 : 0) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the row under a tall dial; the control bar)
+    const int decH = decoderShown ? (paneRows(todayDecSplit, false) > 0 ? paneRows(todayDecSplit, false) : std::max(5, mainH / 3)) : 0;   // (as dragged)
+    return mainH - decH >= kTodayAudioMinRows;
+}
+
 // A decode's label on the tone waterfall: at its audio frequency, on the
 // row of its slot's end (the newest row made by then), in its line's colour.
 void Ui::Impl::labelTone(const ToneDecode& d, Rgb colour) {
@@ -3256,13 +3289,8 @@ void Ui::Impl::buildLayout() {
             .add(spacer(), fixed(1))
             .add(column().add(audioLevels, fixed(2)).add(audioScope, flex()), percent(33).atMost(44));
     };
-    Layout audio = audioRow()
-                       .showIf([this]() {
-                           const Rect sc = app.screen();
-                           const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - (freqText.digitHeight > 3 ? 1 : 0) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the row under a tall dial; the control bar)
-                           const int decH = decoderShown ? (paneRows(todayDecSplit, false) > 0 ? paneRows(todayDecSplit, false) : std::max(5, mainH / 3)) : 0;   // (as dragged)
-                           return showAudio && mainH - decH >= 18;
-                       });
+    // (a strip page with the sound in its strip: not twice)
+    Layout audio = audioRow().showIf([this]() { return showAudio && todayAudioRoom() && !(todayStripPage() && stripAudio()); });
     // The decoder panel: the page for the decoder's kind of output (made
     // twice: the screen as before, and the tone waterfall's normal view).
     auto decoderAreaOf = [this]() {
@@ -3354,18 +3382,29 @@ void Ui::Impl::buildLayout() {
     // FT8 dashboard, the flight map, the TV), so the band stays in sight; p
     // switches between the full view and the radio's.  (The same widgets as
     // the radio's view: a layout places only the page shown.)
-    auto strip = [this]() {
-        // (the band waterfall hidden: the spectrum takes the strip)
-        return stack()
-            .add(column().add(spectrum, fixed(kStripSpectrumRows)).add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex()))
-            .add(Layout(spectrum))
-            .page([this]() { return showBandWaterfall ? 0 : 1; });
+    // The sound's spectrum on the right of the strip or the band view: [ band | sound ].
+    auto soundQuarter = [this](std::function<bool()> shown) {
+        return row().add(spacer(), fixed(1)).add(audioSpectrum, flex()).showIf(shown);
     };
-    auto bandView = [this]() {
+    auto strip = [this, soundQuarter]() {
+        // (the band waterfall hidden: the spectrum takes the strip)
+        return row()
+            .add(stack()
+                     .add(column().add(spectrum, fixed(kStripSpectrumRows)).add(row().add(spacer(), fixed(7)).add(waterfall, flex()), flex()))
+                     .add(Layout(spectrum))
+                     .page([this]() { return showBandWaterfall ? 0 : 1; }),
+                 flex(kStripBandParts))
+            .add(soundQuarter([this]() { return stripAudio(); }), flex(kStripAudioParts));
+    };
+    auto bandView = [this, soundQuarter]() {
         // (the band waterfall under the plot area; hidden: the spectrum takes its rows)
-        return column()
-            .add(spectrum, flex(2))
-            .add(row().add(spacer(), fixed(7)).add(waterfall, flex()).showIf([this]() { return showBandWaterfall; }), flex(3));
+        // Tones off and no room for the audio panel: the sound on the right, as the strip.
+        return row()
+            .add(column()
+                     .add(spectrum, flex(2))
+                     .add(row().add(spacer(), fixed(7)).add(waterfall, flex()).showIf([this]() { return showBandWaterfall; }), flex(3)),
+                 flex(kStripBandParts))
+            .add(soundQuarter([this]() { return showAudio && !toneNormal() && !todayAudioRoom(); }), flex(kStripAudioParts));
     };
     // The tone waterfall (D58): its title where the band waterfall has its
     // margin, so both start at the same column.
@@ -3504,7 +3543,7 @@ void Ui::Impl::buildLayout() {
                                       .add(stack().add(emgBigText).add(Layout(emgForm)).page([this]() { return emgFormOpen ? 1 : 0; }), flex())
                                       .add(emgRxStatus, fixed(1)));
     };
-    Layout emergencyArea = framed(emgPanel, column()
+    Layout emergencyPanel = framed(emgPanel, column()
                                                 .add(row()
                                                          .add(emgClock, fit())
                                                          .add(spacer(), fixed(3))
@@ -3528,6 +3567,11 @@ void Ui::Impl::buildLayout() {
                                                                         .add(Layout(emgLog), flex(2))),
                                                      flex())
                                                 .add(emgKeys, fixed(1)));
+    // The band strip over the panel (the sound in its right quarter), as over
+    // every big view; a short window, or the ICS-213 being typed, keeps the panel whole.
+    Layout emergencyArea = column()
+                               .add(strip().showIf([this]() { return !emgFormOpen && app.screen().height >= kEmergencyStripMinRows; }), fixed(kStripRows))
+                               .add(emergencyPanel, flex());
     rootLayout = column()
                      .add(top, fit())
                      .add(stack().add(body).add(emergencyArea).page([this]() { return emgShown ? 1 : 0; }), flex())
@@ -4125,7 +4169,6 @@ Rgb bandColour(const std::string& kind) {
     return rgb(128, 128, 128);
 }
 const double kBandBlend = 0.5;  // a band's colour halfway into the background
-const double kMinDialHz = 24e3;  // the lowest dial frequency (as the control bar)
 
 // A path the user typed: "~/" is their home.
 std::string userPath(const std::string& typed) {
