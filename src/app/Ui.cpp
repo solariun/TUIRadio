@@ -33,11 +33,11 @@
 //  With any decoder or none: the sound's waterfall under the band view
 //  (rows from Radio, made where the sound is, ten a second), the decoders'
 //  callers on it, a line at each slot.  The toolbar's Tones button (y)
-//  shows or hides it (and Waterfall, Y, the band waterfall).  Normal view: its two bars keep fractions (bar 2 the
-//  decoder panel's share, bar 1 the band view's share of what is left), so
-//  the band view and the tone waterfall grow and shrink alike.  Big panel:
-//  its bars keep sizes in rows; syncToneBars() turns a drag into rows and
-//  sets the fractions from the rows before each frame.
+//  shows or hides it (and Waterfall, Y, the band waterfall).  Normal
+//  view: bar 1 keeps the tone waterfall's rows, bar 2 the decoder panel's
+//  share; the band view takes the rest, so it alone grows and shrinks.
+//  Big panel: its bars keep sizes in rows.  syncToneBars() turns a drag
+//  into rows and sets the fractions from the rows before each frame.
 //
 //  Calibration
 //  -----------
@@ -143,7 +143,7 @@ const double kDecoderPanelPercent = 33.4;
 // panel as usual, the tone waterfall a share of the band view's rows); big
 // panel: rows.  Each part keeps at least its minimum.
 const int kAudioPanelRows = 6;            // the audio panel never resizes
-const double kDefaultToneShare = 0.3;     // normal view: the tone waterfall's share of the band view and itself
+const double kDefaultToneShare = 0.16;    // normal view: the tone waterfall's share of the band view and itself (Gustavo's screen)
 const int kDefaultBigToneRows = 10;       // big panel: the tone waterfall at its bottom
 const int kMinToneRows = 3;               // the scale and two rows of tones
 const int kMinBandRows = 6;               // the band spectrum and waterfall
@@ -492,19 +492,27 @@ struct Ui::Impl {
     void updateToneRows(const Theme& t);
     void labelTone(const ToneDecode& d, Rgb colour);
     // Its bars.  Normal view (fractions, kept in the store after a drag):
-    // bar 1 between the band view and the tone waterfall, bar 2 above the
-    // decoder panel (the band view and the tone waterfall share what it
-    // leaves, in the same proportion; the audio panel keeps its 6 rows).
+    // bar 1 between the band view and the tone waterfall (the tone
+    // waterfall's rows, kept), bar 2 above the decoder panel (its share,
+    // kept; only the band view gives or takes rows, down to its least: the
+    // tone waterfall and the audio panel keep theirs).
     // Big panel (sizes kept in rows: the fraction is set from the rows
     // before each layout and turned back into rows after a drag): the band
     // strip's lower edge, the tone waterfall's upper edge.
     Splitter toneBandSplit, toneDecSplit, stripSplit, bigToneSplit;
+    // Tones off: the decoder panel's bar (one size with toneDecSplit's: a
+    // drag on either moves both).
+    Splitter todayDecSplit;
     // The big panel's sizes asked for (dragged, kept in the store) and the
     // sizes given (within what the window has room for; a small window does
     // not change what was asked for).
     int stripRows = kStripRows, bigToneRows = kDefaultBigToneRows;
     int stripRowsNow = 0, bigToneRowsNow = 0;
     double stripSet = -1, bigToneSet = -1;   // fractions as last set
+    // Normal view: the tone waterfall's rows asked for (bar 1; < 0: none
+    // kept yet, kDefaultToneShare of the first room it is given).
+    int toneRows = -1, toneRowsNow = 0;
+    double toneBandSet = -1;
     bool toneBarsMoved = false;   // a drag ended: save the sizes
     Layout rootLayout;            // measured before the bars are set
     // The audio panel under the tone waterfall: v, and room for it (a
@@ -2394,11 +2402,23 @@ void Ui::Impl::build() {
     showTones = store.get("tone_waterfall", "1") == "1";
     showBandWaterfall = store.get("band_waterfall", "1") == "1";
     restoreSplit(toneDecSplit, "split_tone_decoder", 1 - kDecoderPanelPercent / 100);
-    restoreSplit(toneBandSplit, "split_tone_band", 1 - kDefaultToneShare);
+    toneRows = store.has("tone_rows") ? static_cast<int>(store.getNumber("tone_rows", -1)) : -1;
+    if (toneRows < kMinToneRows || toneRows > kMaxStoredRows) toneRows = -1;
+    todayDecSplit.fraction = toneDecSplit.fraction;
+    todayDecSplit.minFirst = kMinBandRows;
+    todayDecSplit.minSecond = kMinToneDecoderRows;
+    {
+        Splitter* both[] = {&toneDecSplit, &todayDecSplit};
+        for (size_t i = 0; i < 2; ++i)
+            both[i]->onChange = [this](double v) {
+                toneDecSplit.fraction = todayDecSplit.fraction = v;
+                store.setNumber("split_tone_decoder", v);
+            };
+    }
     restoreRows(stripRows, "tone_strip_rows", kStripRows, kMinStripRows);
     restoreRows(bigToneRows, "tone_big_rows", kDefaultBigToneRows, kMinToneRows);
     {
-        Splitter* bars[] = {&stripSplit, &bigToneSplit};
+        Splitter* bars[] = {&toneBandSplit, &stripSplit, &bigToneSplit};
         for (size_t i = 0; i < sizeof bars / sizeof bars[0]; ++i) bars[i]->onChange = [this](double) { toneBarsMoved = true; };
     }
     js8Panel.onTitleClick = [this]() { openDecoderMenu(); };
@@ -2791,14 +2811,20 @@ void Ui::Impl::labelTone(const ToneDecode& d, Rgb colour) {
     toneWaterfall.labelRow(d.hz / toneSpan, d.label, colour, static_cast<int>(ago));
 }
 
-// The bars of the tone waterfall (D58), before each frame.  Normal view:
-// the fractions stay as dragged; only the least sizes are set (and whether
-// the audio panel fits).  Big panel: a drag since the last frame becomes
-// rows, the layout is measured, and each fraction is set again from the rows.
+// The bars of the tone waterfall (D58), before each frame.  A drag since
+// the last frame becomes rows (normal view: bar 1, the tone waterfall's;
+// big panel: the strip's and the tone waterfall's), the layout is
+// measured, and each fraction is set again from the rows.  Normal view:
+// bar 2 keeps its fraction (the decoder panel's share) and the band view
+// takes what is left, so only the band view grows or shrinks with it.
 void Ui::Impl::syncToneBars() {
     const bool normal = toneNormal(), big = toneOn() && bigTonePage();
     if (!normal && !big) return;
     // 1. drags (the areas are the last frame's, as the drag's)
+    if (normal && toneBandSet >= 0 && toneBandSplit.fraction != toneBandSet && roomOf(toneBandSplit) > 0) {
+        const int now = paneRows(toneBandSplit, false);
+        if (now != toneRowsNow) toneRows = now;
+    }
     if (big && stripSet >= 0 && stripSplit.fraction != stripSet && roomOf(stripSplit) > 0) {
         const int now = paneRows(stripSplit, true);
         if (now != stripRowsNow) stripRows = now;   // (the tone waterfall keeps the rows it asked for)
@@ -2818,6 +2844,19 @@ void Ui::Impl::syncToneBars() {
         toneDecSplit.minSecond = kMinToneDecoderRows;
         toneBandSplit.minFirst = kMinBandRows;
         toneBandSplit.minSecond = kMinToneRows;
+        // the tone waterfall's rows (within bounds), the band view the rest
+        const int room1 = roomOf(toneBandSplit);
+        if (room1 > 0) {
+            if (toneRows < 0) toneRows = std::max(kMinToneRows, static_cast<int>(kDefaultToneShare * room1 + 0.5));
+            const int tone = clampRows(toneRows, kMinToneRows, std::max(kMinToneRows, room1 - kMinBandRows));
+            toneBandSet = toneBandSplit.fraction = fractionFor(toneBandSplit, tone, false);
+            toneRowsNow = tone;
+            // (bar 2 stops where the band view is at its least: the tone waterfall keeps its rows)
+            toneDecSplit.minFirst = kMinBandRows + kBarRows + tone + (toneAudioShown() ? kAudioPanelRows : 0);
+            // (that least may move bar 2, and so bar 1's room: measured again)
+            rootLayout.apply(app.screen());
+            if (roomOf(toneBandSplit) > 0) toneBandSet = toneBandSplit.fraction = fractionFor(toneBandSplit, tone, false);
+        }
     }
     if (big && roomOf(stripSplit) > 0) {
         const int room = roomOf(stripSplit);
@@ -2840,6 +2879,7 @@ void Ui::Impl::syncToneBars() {
     // 4. a drag ended: kept
     if (toneBarsMoved) {
         toneBarsMoved = false;
+        if (toneRows >= 0) store.setNumber("tone_rows", toneRows);
         store.setNumber("tone_strip_rows", stripRows);
         store.setNumber("tone_big_rows", bigToneRows);
     }
@@ -2896,7 +2936,7 @@ void Ui::Impl::buildLayout() {
                        .showIf([this]() {
                            const Rect sc = app.screen();
                            const int mainH = sc.height - 2 - std::max(3, freqText.digitHeight) - (freqText.digitHeight > 3 ? 1 : 0) - toolbar.preferredSize(sc.width, 0).height - (sc.width >= 120 ? 1 : 2);  // (the row under a tall dial; the control bar)
-                           const int decH = decoderShown ? std::max(5, mainH / 3) : 0;
+                           const int decH = decoderShown ? (paneRows(todayDecSplit, false) > 0 ? paneRows(todayDecSplit, false) : std::max(5, mainH / 3)) : 0;   // (as dragged)
                            return showAudio && mainH - decH >= 18;
                        });
     // The decoder panel: the page for the decoder's kind of output (made
@@ -3017,7 +3057,9 @@ void Ui::Impl::buildLayout() {
             .add(split(stripSplit, strip(), split(bigToneSplit, view, toneArea())))
             .page([this]() { return toneOn() ? 1 : 0; });
     };
-    Layout radioToday = column()
+    // Tones off: the band view (or a big page) and the audio panel, the
+    // decoder bar, the decoder panel (sized as bar 2 of the tone view).
+    Layout radioToday = split(todayDecSplit, column()
                             .add(stack()
                                      .add(bandView())
                                      .add(bigPage(ftxDashArea))
@@ -3030,8 +3072,8 @@ void Ui::Impl::buildLayout() {
                                      .add(column().add(strip(), fixed(kStripRows)).add(decPicture, flex()))
                                      .page([this]() { return pictureScreen() ? 3 : ftxMapScreen() ? 2 : ftxDashScreen() ? 1 : 0; }),
                                  flex(5))
-                            .add(audio, fixed(6))
-                            .add(decoderArea, percent(kDecoderPanelPercent).atLeast(kMinToneDecoderRows));
+                            .add(audio, fixed(kAudioPanelRows)),
+                            decoderArea);
     // FT8, FT4, JS8, MTX (D58): the band view, bar 1, the tone waterfall,
     // the audio panel (6 rows), bar 2, the decoder panel.  Bar 2 moves the
     // audio panel; the band view and the tone waterfall share the rest.
