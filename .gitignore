@@ -5,3 +5,5 @@ bin/
 
 # The interface's picture saves (FAX, SSTV, ...)
 tuiradio-*.png
+delivery/
+toolchains/

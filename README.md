@@ -370,6 +370,38 @@ too; it also fetches SpeedX's own submodules, which TUIRadio does not use.) Ever
   (libSystem, libc++, IOKit, CoreFoundation, AudioToolbox); nothing to install.
   `make check-static` shows the list.
 
+### Download, or build the release binaries yourself
+
+Each version tag (`v1.2.3`) gets ready-made binaries on its
+[GitHub release](https://github.com/solariun/TUIRadio/releases), built by CI
+(`.github/workflows/release.yml`, which runs only when a `v*` tag is pushed):
+
+| File | For |
+|---|---|
+| `tuiradio-linux-x86_64` | any 64-bit PC Linux, fully static |
+| `tuiradio-linux-arm64` | any 64-bit ARM Linux (Raspberry Pi 4/5 on a 64-bit system, ...), fully static |
+| `tuiradio-macos-universal` | macOS 11 or later, Apple silicon and Intel |
+| `SHA256SUMS` | `shasum -a 256 -c SHA256SUMS` checks the downloads |
+
+```bash
+chmod +x tuiradio-*
+xattr -d com.apple.quarantine tuiradio-macos-universal   # macOS, after a browser download (the binary is not notarised)
+```
+
+The same files from your own terminal (macOS: all three; Linux: both Linux ones):
+
+```bash
+./env.sh          # once: installs the compilers (macOS: GCC cross toolchains into toolchains/; apt on Debian/Ubuntu)
+make delivery     # delivery/tuiradio-* and delivery/SHA256SUMS
+```
+
+`make delivery` builds with `-O3 -DNDEBUG`, no debug information, strips each binary
+and refuses one that is not static (Linux) or links anything outside macOS (Mac).
+`make delivery DELIVERY_TARGETS=linux-arm64` builds just one (`macos-universal`,
+`macos-arm64`, `macos-x86_64`, `linux-x86_64`, `linux-arm64`); `./env.sh linux-arm64`
+installs just what that one needs. On a Mac the Linux binaries come from GCC cross
+compilers (glibc, as on the CI's Ubuntu runners), so the `getaddrinfo` note above applies.
+
 `make tools` builds `bin/rtl-probe`, `bin/hackrf-probe` and `bin/msi-probe` (find a stick or a
 board, stream 2 s, report the rate) and `bin/dvbt2-testfile` (a DVB-T2 multiplex with
 sound as an IQ file, to try the DVB-T2 decoder with no antenna:
