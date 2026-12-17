@@ -152,6 +152,9 @@ const int kToolbarFilters = 8;
 const int kStripRows = 9, kStripSpectrumRows = 4;
 // The strip's sound spectrum on its right (tone waterfall not shown): 1 of 4 parts.
 const int kStripBandParts = 3, kStripAudioParts = 1;
+// The sound's frequency axis: at most 8 divisions, a label every 6 columns at least ("1.5k" and a gap).
+const double kMaxAudioDivisions = 8.01;
+const int kAudioTickColumns = 6;
 // Tones off: the audio panel under the band view needs this many rows for both.
 const int kTodayAudioMinRows = 18;
 // The emergency panel's strip on top only with room for the rest under it.
@@ -167,7 +170,7 @@ const int kAudioPanelRows = 6;            // the audio panel never resizes
 const double kDefaultToneShare = 0.16;    // normal view: the tone waterfall's share of the band view and itself (Gustavo's screen)
 const int kDefaultBigToneRows = 10;       // big panel: the tone waterfall at its bottom
 const int kMinToneRows = 3;               // the scale and two rows of tones
-const int kMinBandRows = 6;               // the band spectrum and waterfall
+const int kMinBandRows = kStripRows;      // the band spectrum and waterfall: at least the strip (D72)
 const int kMinToneDecoderRows = 5;        // a frame and three lines
 const int kMinStripRows = kStripSpectrumRows + 2;
 const int kMinBigViewRows = 6;            // the map, the dashboard, JS8
@@ -290,6 +293,7 @@ struct Ui::Impl {
     Waterfall waterfall;
     // the audio panel: the played sound's spectrum, waveform and levels
     Plot audioSpectrum, audioScope;
+    int audioSpanTicks = 6;   // the sound's round grid divisions for its span (the tone waterfall's scale)
     LevelMeter audioLevels;  // L / R, dBFS
     // The decoder panel: one page per kind of output (Graphicx views).
     enum DecoderPage { PageText, PageStrip, PagePicture, PageServices, PageVara };
@@ -580,10 +584,13 @@ struct Ui::Impl {
     bool toneAudioShown() const { return showAudio && toneAudioFits; }
     // Tones off: room for the audio panel under the band view (18 rows).
     bool todayAudioRoom();
-    // The strip (and a band view with no room for the audio panel) carries
-    // the sound's spectrum in its right quarter where no tone waterfall
-    // shows the sound (D61).
-    bool stripAudio() const { return showAudio && (emgShown || !toneOn()); }
+    // The strip carries the sound's spectrum in its right quarter in every
+    // mode, Tones on or off (D61, D72): the DVB-T2 strip is the minimal view.
+    bool stripAudio() const { return showAudio; }
+    // The band view takes the strip's form (the sound on its right) when the
+    // audio panel is not under it: Tones off, no room for it; Tones on, no
+    // room for it under the tone waterfall (D72).
+    bool bandSoundRight() { return showAudio && (toneNormal() ? !toneAudioFits : !todayAudioRoom()); }
     bool todayStripPage() const { return pictureScreen() || ftxMapScreen() || ftxDashScreen(); }
     void restoreRows(int& rows, const char* key, int fallback, int least);
     void syncToneBars();
@@ -2209,16 +2216,25 @@ void Ui::Impl::updateAudio() {
     const double span = audioSpan();
     audioSpectrum.xMin = 0;
     audioSpectrum.xMax = span;
-    // Round grid steps (250 Hz ... 4 kHz), at most 8 divisions.
+    // Round grid steps (250 Hz ... 4 kHz), at most 8 divisions; the tone
+    // waterfall takes these.  The sound's own plot: also a label every
+    // kAudioTickColumns at least, so a strip's narrow quarter (D72) keeps
+    // its labels apart.
     {
         static const double steps[] = {250, 500, 1000, 2000, 4000};
-        double step = steps[4];
-        for (size_t i = 0; i < 5; ++i)
-            if (span / steps[i] <= 8.01) {
+        const size_t kSteps = sizeof(steps) / sizeof(steps[0]);
+        double step = steps[kSteps - 1];
+        for (size_t i = 0; i < kSteps; ++i)
+            if (span / steps[i] <= kMaxAudioDivisions) {
                 step = steps[i];
                 break;
             }
-        audioSpectrum.xTicks = std::max(1, static_cast<int>(span / step + 0.5));
+        audioSpanTicks = std::max(1, static_cast<int>(span / step + 0.5));
+        // (fewer labels: a divisor of the round divisions, so each stays a multiple of the step)
+        const int columns = audioSpectrum.plotArea().width;
+        int ticks = audioSpanTicks;
+        while (ticks > 1 && columns > 0 && (ticks * kAudioTickColumns > columns || audioSpanTicks % ticks != 0)) --ticks;
+        audioSpectrum.xTicks = ticks;
     }
     if (audioNow.rate > 0 && !audioNow.spectrum.empty()) {
         const double binHz = audioNow.rate / (2.0 * (audioNow.spectrum.size() - 1));
@@ -3116,7 +3132,7 @@ void Ui::Impl::updateToneRows(const Theme& t) {
     toneSpan = span;
     toneWaterfall.scaleMin = 0;
     toneWaterfall.scaleMax = span;
-    toneWaterfall.scaleTicks = audioSpectrum.xTicks;   // (the audio panel's round steps)
+    toneWaterfall.scaleTicks = audioSpanTicks;   // (the audio panel's round steps)
     toneWaterfall.useThemeMap = mapIndex < 0;
     if (mapIndex >= 0) toneWaterfall.map = maps[static_cast<size_t>(mapIndex)];
     std::vector<dsp::ToneRow> rows;
@@ -3398,13 +3414,13 @@ void Ui::Impl::buildLayout() {
     };
     auto bandView = [this, soundQuarter]() {
         // (the band waterfall under the plot area; hidden: the spectrum takes its rows)
-        // Tones off and no room for the audio panel: the sound on the right, as the strip.
+        // No audio panel under it (Tones on or off): the sound on the right, as the strip (D72).
         return row()
             .add(column()
-                     .add(spectrum, flex(2))
+                     .add(spectrum, flex(2).atLeast(kStripSpectrumRows))
                      .add(row().add(spacer(), fixed(7)).add(waterfall, flex()).showIf([this]() { return showBandWaterfall; }), flex(3)),
                  flex(kStripBandParts))
-            .add(soundQuarter([this]() { return showAudio && !toneNormal() && !todayAudioRoom(); }), flex(kStripAudioParts));
+            .add(soundQuarter([this]() { return bandSoundRight(); }), flex(kStripAudioParts));
     };
     // The tone waterfall (D58): its title where the band waterfall has its
     // margin, so both start at the same column.

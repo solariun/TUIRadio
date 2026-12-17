@@ -511,7 +511,7 @@ with its key.
 | z / Z | zoom the spectrum and waterfall in / out | the Zoom slider; *View ▾* |
 | [ ] { } | waterfall floor, waterfall range | the WF floor / range sliders; *View ▾* |
 | t, c | next theme, next waterfall colors | *Theme*; *View ▾* |
-| v | the audio panel (the sound's spectrum, waveform and L/R levels); where a band strip is shown with no tone waterfall (big views, the emergency panel, a short window with Tones off) the sound's spectrum sits in its right quarter instead | *View ▾* |
+| v | the audio panel (the sound's spectrum, waveform and L/R levels); every band strip (big views, the emergency panel, the TV, the flight map, the FT8 / FT4 dashboard and map, JS8) and a band view with no room for the audio panel under it (Tones on or off) carry the sound's spectrum in their right quarter instead: one minimal view everywhere, `[ spectrum + waterfall \| sound ]`, the spectrum never under 4 rows | *View ▾* |
 | y | the tone waterfall (the sound's own waterfall) on or off | the toolbar's **Tones**, *View ▾* |
 | E | the **emergency panel** (on / off) | the toolbar's red **EMERGENCY**, *Tools ▾* |
 | 1 … 9, M, Esc (in the emergency panel) | tune emergency channel 1 … 9; an ICS-213 message form; back to the normal screen (the log and recording go on) | click a channel; *Region* button; *Save* / *Cancel* on the form |

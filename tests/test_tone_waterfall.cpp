@@ -491,9 +491,10 @@ void testInterface(bool dump) {
             painted = !sameRgb(screen.at(x, tones + 1).bg, gfx::rgb(0, 0, 0)) || !sameRgb(screen.at(x, tones + 1).fg, gfx::rgb(0, 0, 0));
         check(painted, "rows drawn under the scale");
 
-        // ---- bar 2 up 6 rows: the decoder panel 6 taller; only the band view gives the rows (the tone waterfall and the audio panel keep theirs)
-        const int midX = 58;
-        screen.drag(midX, bar2, midX, bar2 - 6);
+        // ---- bar 2 up 4 rows: the decoder panel 4 taller; only the band view gives the rows (the tone waterfall and the audio panel keep theirs)
+        // (4: the band view's least is the strip's 9 rows, D72)
+        const int midX = 58, kUp = 4;
+        screen.drag(midX, bar2, midX, bar2 - kUp);
         run(ui, screen, 0.3);
         std::vector<int> b2 = barRows(screen);
         const int tones2 = toneRow(screen);
@@ -502,10 +503,10 @@ void testInterface(bool dump) {
             return;
         }
         const int band2 = b2[0] - specTop0, tone2 = b2[1] - tones2 - 6;
-        check(b2[1] == bar2 - 6 && rowOf(screen, kDecoderTitle) == b2[1] + 1, "bar 2 dragged up 6: the decoder panel 6 rows taller",
+        check(b2[1] == bar2 - kUp && rowOf(screen, kDecoderTitle) == b2[1] + 1, "bar 2 dragged up 4: the decoder panel 4 rows taller",
               std::to_string(b2[0]) + ", " + std::to_string(b2[1]));
-        check(band2 == bandRows - 6 && tone2 == toneRows && b2[0] == bar1 - 6,
-              "  the band view 6 rows shorter, the tone waterfall unchanged (bar 1 moved with it)",
+        check(band2 == bandRows - kUp && tone2 == toneRows && b2[0] == bar1 - kUp,
+              "  the band view 4 rows shorter, the tone waterfall unchanged (bar 1 moved with it)",
               std::to_string(bandRows) + "/" + std::to_string(toneRows) + " -> " + std::to_string(band2) + "/" + std::to_string(tone2));
         check(store.has("split_tone_decoder"), "  kept in the store (split_tone_decoder)");
         // ---- bar 2 dragged further up: stops where the band view is at its least (the tone waterfall keeps its rows)
@@ -711,7 +712,8 @@ void testInterface(bool dump) {
             if (bb.size() == 3) {
                 // (at 50 rows the map is short: the tone waterfall gives its rows first, then the strip)
                 const std::string kTitle = "\xE2\x95\xAD\xE2\x94\x80 FT8  ";   // the decoder panel's top border
-                const int toneGiven = rowOf(screen, kTitle) - kAudioRows - kBar - t;
+                // (no audio panel under it: the strip carries the sound, D72)
+                const int toneGiven = rowOf(screen, kTitle) - kBar - t;
                 const int stripGiven = bb[0] - rowOf(screen, "20m Ham Band");   // (the strip: the spectrum's title row to its bar)
                 check(toneGiven == 3 && stripGiven == 6, "m: 50 rows: the tone waterfall at its least (3), then the strip (6)",
                       std::to_string(toneGiven) + ", " + std::to_string(stripGiven));
@@ -724,9 +726,9 @@ void testInterface(bool dump) {
                 if (dump) std::printf("---- big panel (m), FT8, 160 x 80\n%s\n----\n", screen.text().c_str());
                 std::vector<int> b80 = barRows(screen);
                 const int t80 = toneRow(screen), map80 = rowOf(screen, "FT8 map");
-                check(b80.size() == 3 && rowOf(screen, kTitle) - kAudioRows - kBar - t80 == 10 && b80[0] - rowOf(screen, "20m Ham Band") == 9,
+                check(b80.size() == 3 && rowOf(screen, kTitle) - kBar - t80 == 10 && b80[0] - rowOf(screen, "20m Ham Band") == 9,
                       "m: 80 rows: the strip's 9 rows, the tone waterfall's 10",
-                      std::to_string(rowOf(screen, kTitle) - kAudioRows - kBar - t80));
+                      std::to_string(rowOf(screen, kTitle) - kBar - t80));
                 if (b80.size() == 3) {
                     screen.drag(58, b80[0], 58, b80[0] - 2);
                     run(ui, screen, 0.3);

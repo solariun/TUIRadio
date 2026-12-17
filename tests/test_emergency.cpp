@@ -279,6 +279,45 @@ void run(app::Ui& ui, gfx::ui::TestScreen& screen, double seconds) {
 bool sameRgb(const gfx::Rgb& a, const gfx::Rgb& b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
 
 const int kStripRowsSeen = 9;  // the band strip's rows (Ui's kStripRows)
+// D72: a window too short for the audio panel under the tone waterfall.
+const int kShortRows = 26;
+
+// The screen's rows (TestScreen::text(): one line a row).
+std::vector<std::string> rowsOf(gfx::ui::TestScreen& screen) {
+    std::vector<std::string> rows;
+    std::istringstream in(screen.text());
+    std::string line;
+    while (std::getline(in, line)) rows.push_back(line);
+    return rows;
+}
+
+// D72: the sound's spectrum on the right half, under the control bar (its
+// lowest dB label "-100"; the S-meter's "-100" is above the control bar).
+bool soundOnRight(gfx::ui::TestScreen& screen) {
+    int fx = -1, fy = -1;
+    if (!screen.find("Freq:", fx, fy)) return false;
+    const std::vector<std::string> rows = rowsOf(screen);
+    for (size_t y = static_cast<size_t>(fy) + 1; y < rows.size(); ++y) {
+        const size_t at = rows[y].find("-100", static_cast<size_t>(screen.columns() / 2));
+        if (at != std::string::npos) return true;
+    }
+    return false;
+}
+
+// D72: the band spectrum's dB labels at the left edge, between the control
+// bar and the tone waterfall: 4 rows keep 2 or more; squeezed to one, at most 1.
+int spectrumLabelRows(gfx::ui::TestScreen& screen) {
+    int fx = -1, fy = -1, tx = -1, ty = -1;
+    if (!screen.find("Freq:", fx, fy) || !screen.find("Tones  0", tx, ty)) return 0;
+    const std::vector<std::string> rows = rowsOf(screen);
+    int n = 0;
+    for (int y = fy + 1; y < ty && y < static_cast<int>(rows.size()); ++y) {
+        const std::string& r = rows[static_cast<size_t>(y)];
+        const size_t at = r.find_first_not_of(' ');
+        if (at != std::string::npos && at <= 4 && r[at] == '-' && at + 1 < r.size() && r[at + 1] >= '0' && r[at + 1] <= '9') ++n;
+    }
+    return n;
+}
 
 void testInterface(bool dump) {
     char dir[] = "/tmp/tuiradio-emgui-XXXXXX";
@@ -416,13 +455,37 @@ void testInterface(bool dump) {
             check(kx >= 0 && kx < screen.columns() / 2, "minimal: tones off, room for it: the audio panel under the band", std::to_string(kx));
             screen.resize(160, 30);
             run(ui, screen, 0.3);
-            kx = ky = -1;
-            screen.find("2k", kx, ky);
-            // (the band view's quarter: the side lists keep the window's right)
-            check(kx > screen.columns() / 2, "minimal: tones off, a short window: the sound in the band view's right quarter",
-                  std::to_string(kx) + "\n" + screen.text());
+            // (the band view's quarter: the side lists keep the window's right; its axis
+            // may show only 0 and the span, D72, so its "-100" is looked for)
+            check(soundOnRight(screen), "minimal: tones off, a short window: the sound in the band view's right quarter", screen.text());
             screen.resize(160, 50);
             screen.key('y');
+            run(ui, screen, 0.3);
+        }
+        // D72: Tones on, the minimal view is the DVB-T2 strip too.
+        {
+            check(!soundOnRight(screen), "minimal: tones on, room for it: the sound in the audio panel", screen.text());
+            screen.resize(160, kShortRows);
+            run(ui, screen, 0.5);
+            check(soundOnRight(screen), "minimal: tones on, a short window: the sound in the band view's right quarter", screen.text());
+            check(spectrumLabelRows(screen) >= 2, "minimal: tones on, a short window: the spectrum keeps its trace (4 rows)",
+                  std::to_string(spectrumLabelRows(screen)) + "\n" + screen.text());
+            screen.resize(160, 50);
+            run(ui, screen, 0.3);
+            const double back = radio.settings().frequency;
+            radio.tune(14074000);
+            ui.app().trigger("decoder.FT8");
+            run(ui, screen, 1.0);
+            ui.app().trigger("ftx.dashboard");
+            run(ui, screen, 1.0);
+            check(screen.contains("FT8 dashboard") && soundOnRight(screen), "minimal: FT8 dashboard, tones on: the strip carries the sound",
+                  screen.text());
+            // (the quarter's frequency axis: round labels kept apart, not "0 5001k1.5k..." nor "875")
+            check(!screen.contains("5001k") && !screen.contains("875 ") && !screen.contains("1.75k"),
+                  "minimal: the strip's sound axis, round labels with room between them", screen.text());
+            ui.app().trigger("ftx.dashboard");
+            ui.app().trigger("decoder.off");
+            radio.tune(back);
             run(ui, screen, 0.3);
         }
     }
