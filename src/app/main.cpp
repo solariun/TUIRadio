@@ -276,7 +276,7 @@ int serve(app::Radio& radio, const app::Options& o) {
     radio.setDspEnabled(false);
     app::SharedRadio share(radio);
     std::string error;
-    if (!share.start(o.serverPort, o.serverClients, o.serverName, o.serverBind, error)) {
+    if (!share.start(o.serverPort, o.serverClients, o.serverName, o.serverBind, o.serverBiasTee, error)) {
         std::fprintf(stderr, "tuiradio: %s\n", app::printable(error).c_str());
         return 1;
     }
@@ -284,6 +284,8 @@ int serve(app::Radio& radio, const app::Options& o) {
     std::printf("serving %s on port %d (%s), at most %d clients; announced on UDP %d every %.0f s. Ctrl-C stops.\n",
                 app::printable(radio.sourceName()).c_str(), o.serverPort, o.serverBind.empty() ? "every interface" : o.serverBind.c_str(),
                 o.serverClients, app::kDiscoveryPort, app::kBeaconSeconds);
+    std::printf(o.serverBiasTee ? "a client may switch the antenna power (bias-tee) on: --server-bias-tee\n"
+                                : "a client cannot switch the antenna power (bias-tee) on (--server-bias-tee allows it)\n");
     std::fflush(stdout);
     std::vector<std::string> before;
     double lastLine = 0, lastBytes = 0;

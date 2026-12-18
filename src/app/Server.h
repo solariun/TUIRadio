@@ -93,6 +93,7 @@ struct ServerControl {
     std::function<void(int)> setDirectSampling;  // 0 off, 1 I, 2 Q
     std::function<void(bool)> setAgc;
     std::function<ServerInfo()> info;           // device, frequency, rate, range
+    bool biasTeeOn = false;  // a client may turn the antenna power on (--server-bias-tee, D71); off always
 };
 
 // The status line's drop text for one round: "dropped 892 of 1250 (71.4 %),

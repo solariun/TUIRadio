@@ -11,7 +11,7 @@
 //  SharedRadio: a Radio served on the network (Server.h), with its beacon:
 //
 //      app::SharedRadio share(radio);
-//      share.start(1234, 4, "shack-pi", "", error);   // port, clients, name, bind
+//      share.start(1234, 4, "shack-pi", "", false, error);   // port, clients, name, bind, bias-tee on
 //      share.clients();  share.stop();
 //
 //  The clients' commands drive the Radio (a client's frequency becomes the
@@ -37,7 +37,9 @@ class SharedRadio {
 public:
     explicit SharedRadio(Radio& radio) : radio_(radio), planned_(0), streamRate_(0), decimation_(1) {}
     ~SharedRadio() { stop(); }
-    bool start(int port, int maxClients, const std::string& name, const std::string& bindAddress, std::string& error);
+    // biasTeeOn: a client may turn the antenna power on (--server-bias-tee, D71); off always.
+    bool start(int port, int maxClients, const std::string& name, const std::string& bindAddress, bool biasTeeOn,
+               std::string& error);
     void stop();
     bool running() const { return server_.running(); }
     int port() const { return server_.port(); }

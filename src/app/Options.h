@@ -74,6 +74,7 @@ struct Options {
     int serverClients = 4;       // --server-clients
     std::string serverName;      // --server-name ("" = the host's name)
     std::string serverBind;      // --server-bind ADDRESS ("" = every interface)
+    bool serverBiasTee = false;  // --server-bias-tee: a client may switch the antenna power on (D71; never saved)
 };
 
 // Sample rates any source may be asked for (each source narrows it).

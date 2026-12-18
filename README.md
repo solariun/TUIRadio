@@ -15,8 +15,8 @@ much of this code comes from (see *Credits*), but TUIRadio is its own program.
 
 ## Screenshots
 
-All pictures are the real interface on the demo band (`make screenshots` makes them
-again, offscreen, with no hardware).
+All pictures are the real interface on the demo band, on a 240 x 70 terminal (`make screenshots`
+makes them again, offscreen; a receiver plugged in is not listed, so no serial number shows).
 
 | | |
 |---|---|
@@ -752,6 +752,13 @@ It prints a line every 10 s (receiver, frequency, rate, clients, MB/s) and one w
 comes or goes, reopens the receiver when it is unplugged and plugged back, and stops on
 Ctrl-C (or SIGTERM: run it under systemd or launchd). `--server-bind ADDRESS` serves on one
 address only.
+
+**Antenna power over the network.** A client cannot switch the server's antenna power
+(bias-tee: 3.3–5 V DC on the connector) **on**: SDR++, GQRX and SDR# send their bias-T setting
+when they connect, and rtl_tcp has no password, so anyone on the network could put DC on
+whatever antenna the server has. A client's *off* is always honoured. `--server-bias-tee`
+lets clients switch it on; use it only when the server's antenna is built to be fed through
+the coax (an active GPS antenna, a mast-head amplifier). It is never saved.
 
 **From the interface:** *Device > Share this receiver on the network* serves the receiver you
 are using, as well as showing it (status bar: `SHARED :1234 · N clients`); it is shared

@@ -701,6 +701,7 @@ struct Ui::Impl {
     std::string gnssAppliedNmea, gnssAppliedEph;  // what the running GNSS uses
     void askGnssBias();
     void askBiasTee();                // D71: on only after the warning and Power on
+    std::vector<DeviceChoice> shownDevices() const;
     std::function<void(dec::Decoder&)> rttySetup() const;
     void applyRtty();                 // to the running decoder, its resets, the store
     // Auto + lock: the pair the decoder found, centred on 1500 Hz by moving the dial
@@ -1286,6 +1287,19 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
 
 // A decoder this receiver cannot feed (D49: Radio refused it): why, and a
 // receiver that can, if one is plugged in (asked), else what is needed.
+// The receivers to offer.  findDevices off (the interface tests, the
+// screenshots): no USB receiver listed but the one in use, whatever is plugged in.
+std::vector<DeviceChoice> Ui::Impl::shownDevices() const {
+    std::vector<DeviceChoice> v = availableDevices(radio.sourceId(), radio.sourceName());
+    if (options.findDevices) return v;
+    std::vector<DeviceChoice> shown;
+    for (size_t i = 0; i < v.size(); ++i) {
+        const bool usb = v[i].kind == DeviceChoice::Rtl || v[i].kind == DeviceChoice::HackRf || v[i].kind == DeviceChoice::Msi;
+        if (!usb || v[i].id == radio.sourceId()) shown.push_back(v[i]);
+    }
+    return shown;
+}
+
 void Ui::Impl::decoderRefused(dec::Kind kind, const std::string& reason) {
     if (decoderShown) stopDecoder();  // (the Radio did not start it: the panel closes too)
     const dec::InputSpec in = dec::inputFor(kind, radio.settings().frequency);
@@ -1484,7 +1498,7 @@ void Ui::Impl::openDecoderMenu() { toolbar.activate(kToolbarDecoder); }
 // ----------------------------------------------------------------- devices --
 
 void Ui::Impl::fillDeviceMenu(Menu& m) {
-    deviceChoices = availableDevices(radio.sourceId(), radio.sourceName());  // (scanned each time the menu opens: plugged in or out since)
+    deviceChoices = shownDevices();  // (scanned each time the menu opens: plugged in or out since)
     const std::string current = radio.sourceId();
     m.items.clear();
     for (size_t i = 0; i < deviceChoices.size(); ++i)
@@ -1534,7 +1548,7 @@ void Ui::Impl::toggleShare() {
     if (!share) share.reset(new SharedRadio(radio));
     std::string error;
     const int port = store.getInt("server_port", 1, 65535, kServerPort), clients = store.getInt("server_clients", 1, 32, 4);
-    if (!share->start(port, clients, store.get("server_name"), store.get("server_bind"), error)) {
+    if (!share->start(port, clients, store.get("server_name"), store.get("server_bind"), options.serverBiasTee, error)) {
         showMessage("Share this receiver", printable(error) + "\n\n(the port is set by server_port in settings.ini)");
         return;
     }
@@ -4310,7 +4324,7 @@ void Ui::Impl::buildSettings() {
     for (size_t i = 0; i < maps.size(); ++i) mapChoices.push_back(colormapName(maps[i]));
     const char* fmDisp[] = {"Top", "Bottom", "Off"};
     const char* planPos[] = {"Top", "Bottom"};
-    settingsDevices = availableDevices(radio.sourceId(), radio.sourceName());
+    settingsDevices = shownDevices();
     std::vector<std::string> devices;
     for (size_t i = 0; i < settingsDevices.size(); ++i) devices.push_back(settingsDevices[i].label);
     const double rate = snap.sampleRate > 0 ? snap.sampleRate : options.sampleRate;

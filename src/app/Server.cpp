@@ -467,7 +467,9 @@ void IqServer::acceptLoop() {
                     }
                     case 0x08: if (control_.setAgc) control_.setAgc(v != 0); break;
                     case 0x09: if (control_.setDirectSampling && v <= 2) control_.setDirectSampling(static_cast<int>(v)); break;
-                    case 0x0e: if (control_.setBiasTee) control_.setBiasTee(v != 0); break;
+                    case 0x0e:  // (D71: on only when the server's owner allowed it; off always)
+                        if (control_.setBiasTee && (v == 0 || control_.biasTeeOn)) control_.setBiasTee(v != 0);
+                        break;
                     default: break;  // (offset tuning, IF gains, gain by index ...: not needed)
                 }
             }

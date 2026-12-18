@@ -106,7 +106,10 @@ int main() {
     // ---- IqServer + TUIRadio's rtl_tcp client
     {
         std::atomic<double> center(0), rate(0), gain(-2);
+        const int kBiasUntouched = -1;
+        std::atomic<int> biasTee(kBiasUntouched);
         ServerControl c;
+        c.setBiasTee = [&biasTee](bool on) { biasTee = on ? 1 : 0; };
         c.setCenter = [&center](double v) { center = v; };
         c.setSampleRate = [&rate](double v) { rate = v; };
         c.setGain = [&gain](double v) { gain = v; };
@@ -146,6 +149,14 @@ int main() {
         client->setGain(app::kAutoGain);
         sleepMs(200);
         check(app::isAutoGain(gain), "automatic gain");
+        // D71: a client cannot put DC on the server's antenna; off is honoured
+        client->setBiasTee(true);
+        sleepMs(200);
+        const int refused = biasTee;
+        client->setBiasTee(false);
+        sleepMs(200);
+        check(refused == kBiasUntouched && biasTee == 0, "bias-tee: a client's on ignored by default, its off honoured (D71)",
+              std::to_string(refused) + " then " + std::to_string(biasTee.load()));
         // the IQ: a counting pattern, in order
         std::vector<std::uint8_t> block(16384);
         for (int b = 0; b < 40; ++b) {
@@ -172,6 +183,22 @@ int main() {
         client->stop();
         sleepMs(500);
         check(server.clients() == 0, "a client that leaves is gone");
+        server.stop();
+        // --server-bias-tee: the owner allows it
+        c.biasTeeOn = true;
+        biasTee = kBiasUntouched;
+        check(server.start(port, 1, c, error), "server: listening again, bias-tee allowed", error);
+        std::unique_ptr<Source> allowed = makeTcpSource("127.0.0.1:" + std::to_string(port), 6e9, 2.4e6, 433.92e6);
+        check(allowed->start(error), "client: connected", error);
+        sleepMs(300);
+        allowed->setBiasTee(true);
+        sleepMs(200);
+        const int on = biasTee;
+        allowed->setBiasTee(false);
+        sleepMs(200);
+        check(on == 1 && biasTee == 0, "bias-tee: with --server-bias-tee a client's on and off both reach the receiver",
+              std::to_string(on) + " then " + std::to_string(biasTee.load()));
+        allowed->stop();
         server.stop();
         check(!server.running(), "server stopped");
     }
@@ -336,7 +363,7 @@ int main() {
         check(radio.start(rs, error), "radio: the demo band", error);
         SharedRadio share(radio);
         const int port = 41393;
-        check(share.start(port, 2, "demo-share", "127.0.0.1", error), "shared on 127.0.0.1", error);
+        check(share.start(port, 2, "demo-share", "127.0.0.1", false, error), "shared on 127.0.0.1", error);
         std::unique_ptr<Source> client = makeTcpSource("127.0.0.1:" + std::to_string(port), 0, 2048000, 100.3e6);
         check(client->start(error), "a client connects to the shared radio", error);
         std::vector<std::uint8_t> part;

@@ -19,7 +19,8 @@
 
 namespace app {
 
-bool SharedRadio::start(int port, int maxClients, const std::string& name, const std::string& bindAddress, std::string& error) {
+bool SharedRadio::start(int port, int maxClients, const std::string& name, const std::string& bindAddress, bool biasTeeOn,
+                        std::string& error) {
     stop();
     name_ = name;
     Radio& r = radio_;
@@ -29,6 +30,7 @@ bool SharedRadio::start(int port, int maxClients, const std::string& name, const
     c.setGain = [&r](double dB) { r.setGain(dB); };
     c.setPpm = [&r](double ppm) { r.setPpm(ppm); };
     c.setBiasTee = [&r](bool on) { r.setBiasTee(on); };
+    c.biasTeeOn = biasTeeOn;
     c.setDirectSampling = [&r](int m) { r.setDirectSampling(m); };
     c.setAgc = [&r](bool on) { r.setRtlAgc(on); };
     const std::string myName = name;
