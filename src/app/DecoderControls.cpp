@@ -33,6 +33,7 @@
 #include "../decoders/Mtx.h"
 #include "../decoders/Js8.h"
 #include "../decoders/FreeDv.h"
+#include "../decoders/Gnss.h"
 #include "../decoders/Sstv.h"
 #include "../decoders/Time.h"
 #include "../decoders/Vdl2.h"
@@ -43,7 +44,7 @@ namespace app {
 namespace {
 
 // Choices whose values are On / Off (index 0 = Auto: the decoder's default).
-const double kOn = 1, kOff = 2;
+const double kOn = kChoiceOn, kOff = kChoiceOff;
 // NAVTEX / DSC: mark is this far above space (the standard shift).
 const double kNavtexShift = 170;
 // FAX: black and white this far each side of the centre; the default centre.
@@ -255,6 +256,13 @@ std::vector<DecoderControl> decoderControls(dec::Kind kind) {
         case dec::Kind::Dstar:
             c.push_back(onOff("dstar_raw", "Slow data in hex"));
             break;
+        case dec::Kind::Gnss:
+            c.push_back(onOff("gnss_deep", "Deep search (weak)"));
+            // R6q.20: applied by the interface (outside the decoder), not here
+            c.push_back(text("gnss_nmea", "NMEA output"));
+            c.push_back(text("gnss_eph", "RINEX orbits"));
+            c.push_back(onOff("gnss_setloc", "Fix as locator"));
+            break;
         case dec::Kind::Adsb:
             c.push_back(text("adsb_lat", "Receiver lat"));
             c.push_back(text("adsb_lon", "Receiver lon"));
@@ -441,6 +449,10 @@ void applyDecoderControls(dec::Kind kind, const DecoderValues& v, dec::Decoder& 
         case dec::Kind::Dstar:
             if (dec::DstarDecoder* x = dynamic_cast<dec::DstarDecoder*>(&d))
                 if (get(v, "dstar_raw") > 0) x->setSlowDataRaw(get(v, "dstar_raw") == kOn);
+            break;
+        case dec::Kind::Gnss:
+            if (dec::GnssDecoder* x = dynamic_cast<dec::GnssDecoder*>(&d))
+                if (get(v, "gnss_deep") > 0) x->setDeepSearch(get(v, "gnss_deep") == kOn);
             break;
         case dec::Kind::Adsb:
             if (dec::AdsbDecoder* x = dynamic_cast<dec::AdsbDecoder*>(&d)) {

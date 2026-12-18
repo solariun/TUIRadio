@@ -62,7 +62,7 @@ const std::size_t kMaxEntries = kMaxMemories;  // memories, labels, bands, setti
 const std::size_t kMaxText = 256;       // bytes of one name, label or value
 
 // The only files a backup may carry (and readConfigFile may read).
-const char* const kConfigFiles[] = {"settings.ini", "clock.txt"};
+const char* const kConfigFiles[] = {"settings.ini", "clock.txt", "gnss.ini"};
 
 bool isConfigFile(const std::string& name) {
     for (std::size_t i = 0; i < sizeof kConfigFiles / sizeof kConfigFiles[0]; ++i)

@@ -26,10 +26,13 @@
 //      dab.png           the DAB decoder's station list
 //      vara.png          the VARA HF decoder panel (timeline, text, tones, spectrogram)
 //      adsb.png          the ADS-B flight map, aircraft table and events
+//      gnss.png          the GNSS screen after a simulated cold start (the
+//                        demo has no GPS sky: gnss::SkySimulator, São Paulo)
 //      narrow.png        an 80 x 30 window (the bar on two rows)
 //
 //    make screenshots          (writes docs/img/*.png)
 //    bin/screenshots DIR       (anywhere)
+//    bin/screenshots DIR gnss  (only gnss.png)
 //
 //  How it fits in
 //  --------------
@@ -49,12 +52,15 @@
 #include <graphicx/png.h>
 #include <graphicx/testing.h>
 
+#include "app/GnssPanel.h"
 #include "app/Options.h"
 #include "app/Radio.h"
 #include "app/Source.h"
 #include "app/Store.h"
 #include "app/Ui.h"
 #include "audio/AudioOutput.h"
+#include "gnss/Receiver.h"
+#include "gnss/SkySimulator.h"
 
 namespace {
 
@@ -87,10 +93,72 @@ void shot(app::Ui& ui, const std::string& name, int x, int y, int w, int h) {
     }
 }
 
+// The GNSS screen: the panel alone, fed by the receiver on a simulated sky
+// (8 satellites, 45 dB-Hz, São Paulo) after a cold start.
+void gnssShot() {
+    using namespace gnss;
+    const double kDeg = kGpsPi / 180, kSeconds = 45;
+    const int kWeek = 2345, kBlock = 20480;
+    SimConfig c;
+    c.receiver.lat = -23.55052 * kDeg;
+    c.receiver.lon = -46.63331 * kDeg;
+    c.receiver.height = 762;
+    c.week = kWeek;
+    c.tow = 309510 - 3;
+    c.ppm = 1.5;
+    c.iono = SkySimulator::typicalIono();
+    c.utc.valid = true;
+    c.utc.leap = c.utc.leapFuture = 18;
+    c.utc.wnt = c.utc.wnlsf = kWeek % 256;
+    c.utc.dn = 1;
+    std::vector<Ephemeris> all = SkySimulator::constellation(kWeek, 309600);
+    c.almanacSource = all;
+    c.satellites = SkySimulator::visible(all, c, 8, 45);
+    // two weaker ones, so the bars differ
+    if (c.satellites.size() > 7) {
+        c.satellites[6].cn0 = 38;
+        c.satellites[7].cn0 = 41;
+    }
+    SkySimulator sky(c);
+    ReceiverOptions opt;
+    opt.threaded = false;
+    Receiver rx(opt);
+    std::vector<std::complex<float> > buf(kBlock);
+    for (long long done = 0; done < static_cast<long long>(kSeconds * opt.sampleRate); done += kBlock) {
+        sky.generate(&buf[0], buf.size());
+        rx.process(&buf[0], buf.size());
+    }
+    gfx::ui::App app(gfx::theme("amber"));
+    app::GnssPanel panel;
+    app.setLayout(panel.layout());
+    gfx::ui::TestScreen screen(app, 160, 46);
+    panel.update(*rx.view(), app.theme());
+    screen.advance(1.0 / 30);
+    panel.update(*rx.view(), app.theme());
+    screen.advance(1.0 / 30);
+    gfx::ui::ScreenshotOptions big;
+    big.cellWidth = 12;
+    big.cellHeight = 24;
+    const gfx::Image img = gfx::ui::screenshot(app.surface(), gfx::rect(0, 0, 160, 46), big);
+    std::string error;
+    const std::string path = g_dir + "/gnss.png";
+    if (gfx::savePng(path, img, error)) {
+        std::printf("saved %s (%dx%d)\n", path.c_str(), img.width(), img.height());
+        ++g_saved;
+    } else {
+        std::printf("FAILED %s: %s\n", path.c_str(), error.c_str());
+        ++g_failed;
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     g_dir = argc > 1 ? argv[1] : "docs/img";
+    if (argc > 2 && std::string(argv[2]) == "gnss") {  // (bin/screenshots DIR gnss: that picture only)
+        gnssShot();
+        return g_failed ? 1 : 0;
+    }
     char config[] = "/tmp/tuiradio-shots-XXXXXX";
     if (!mkdtemp(config)) return 1;
     setenv("TUIRADIO_CONFIG", config, 1);
@@ -200,6 +268,7 @@ int main(int argc, char** argv) {
         shot(ui, "trace-ascii", 0, 6, 120, 13);
     }
     radio.stop();
+    gnssShot();
     std::printf("%d pictures, %d failed\n", g_saved, g_failed);
     return g_failed ? 1 : 0;
 }

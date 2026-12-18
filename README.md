@@ -33,6 +33,10 @@ again, offscreen, with no hardware).
 
 **ADS-B:** aircraft on 1090 MHz placed live on the built-in world map (arrows by track, colour by altitude, trails, range rings round the receiver), a dashboard (the nearest or selected aircraft's card, the airspace in numbers, what passes near you next), the aircraft table and the events; here the demo band's six aircraft around Schiphol.
 
+![The GNSS screen: sky plot, C/N0 bars, satellite table, position panel, acquisition heatmap, tracking scopes, fixes and map](docs/img/gnss.png)
+
+**GNSS:** a GPS receiver of TUIRadio's own (no GNSS library): where each satellite is in the sky, how strong it comes in, what each tracking channel is doing, the last search's code × Doppler map, the prompt I/Q and early / prompt / late scopes, and the position with its locator, DOP, CEP and 2DRMS; here a simulated sky over São Paulo, 21 s after a cold start.
+
 ## What it does
 
 | | |
@@ -48,6 +52,7 @@ again, offscreen, with no hardware).
 | **AX.25 / APRS** | packet radio at 1200 Bd (VHF, e.g. APRS 144.800 / 144.390 MHz in NFM), 300 Bd (HF) and 9600 Bd: every frame with its path, and APRS positions (also Mic-E and compressed), weather, messages, status, objects, items and telemetry in plain words; built on [AX25Toolkit](https://github.com/solariun/AX25Toolkit) |
 | **Aviation** | ACARS (AM, 131.550 / 131.725 MHz …) and VDL2 (every channel 136.6–137 MHz at once): registrations, flights, labels, message text, aircraft countries |
 | **ADS-B / Mode S** | aircraft on 1090 MHz (`--decoder adsb`): every Mode S reply and ADS-B squitter (DF0/4/5/11/16/17/18/20/21), callsigns, positions (CPR, global and from the receiver), altitudes (25 ft and Gillham), speeds, tracks, vertical rates, squawks, emergencies; a **live flight map** (the world's coastlines, borders and lakes built in, from Natural Earth) with the aircraft as arrows, their trails, range rings and a scale, pan and zoom by mouse and keys; an aircraft table; see [ADS-B](#ads-b-flight-map) |
+| **GNSS (GPS)** | your position from the GPS satellites at 1575.42 MHz (`--decoder gnss`), all its own code: L1 C/A search, tracking, the navigation message, orbits, ionosphere and troposphere, a least-squares fix with integrity check; sky plot, signal bars, satellite table, scopes, position with Maidenhead locator, speed, heading, DOP, CEP / 2DRMS, TTFF, the map; warm and hot starts; NMEA out over a PTY or TCP (gpsd, chart plotters); the antenna power (bias-tee) for an active antenna, off until you switch it on; see [GNSS](#gnss-gps-position) |
 | **SpeedX** | Gustavo's open HF/VHF data protocol ([SpeedX](https://github.com/solariun/SpeedX), MIT; `--decoder speedx`), heard as a third station: every burst's header (source and destination stations, level, SNR, frequency offset), its codewords, the short bursts (ACKs, CALL / ACCEPT / RESET / BYE with callsigns), and the datagrams the link carries rebuilt from its slots (with IR-HARQ increments), AX.25 frames among them read as AX.25 / APRS; every profile: HF-2750 (USB, floor levels too), FM voice and FM data (an FM radio's audio), SDR-25/50/100 (the stick's IQ); see [SpeedX](#speedx) |
 | **MTX** | Gustavo's multi-tone data modem ([MTX](https://github.com/solariun/MTX), MIT; `--decoder mtx`): every frame heard (mode from 8-FSK to 1024-QAM, the sender, codewords decoded, SNR, frequency offset, clock error) and what it carries: the link report (who hears whom), AX.25 frames read as AX.25 / APRS, or the MTX on-air test pattern; profiles ssb (USB), nfm and wfm (an FM radio's audio); see [MTX](#mtx) |
 | **Ships** | AIS on both channels at once (dial 162.000 MHz): positions, names, call signs, destinations, ETAs, sizes; `!AIVDM` sentences |
@@ -236,6 +241,165 @@ frame within 10 s are needed). It is taken from *Settings > Decoder > Receiver l
 `feedAvr()` also reads dump1090's raw lines). How it works — the demodulator, CPR, Gillham
 altitudes, the map's format — is in [docs/ADS-B.md](docs/ADS-B.md).
 
+### GNSS (GPS position)
+
+**In plain words.** Every GPS satellite sends on 1575.42 MHz, about 20 dB *under* the noise:
+you cannot see it on the spectrum. Each one repeats its own 1023-chip code every millisecond,
+with a slow 50 bit/s message on top (where the satellite is, what time it is). TUIRadio finds
+each satellite by multiplying the samples by its code at every delay and Doppler, follows it,
+reads its message, measures how long its signal took to arrive, and from four or more of those
+works out where you are and what time it is.
+
+```mermaid
+flowchart LR
+  ANT["active antenna\n(bias-tee power)"] --> SDR["RTL-SDR / HackRF / MSi2500\n1575.42 MHz, 2.048 MS/s"]
+  SDR --> CUT["cut carriers\nand spurs"]
+  CUT --> FIND["search\n(code × Doppler)"]
+  FIND --> FOLLOW["follow\n(DLL, FLL, PLL)"]
+  FOLLOW --> READ["read the message\n(orbits, clock, time)"]
+  READ --> SOLVE["solve: position,\nspeed, time"]
+  SOLVE --> SCREEN["the GNSS screen"]
+  SOLVE --> NMEA["NMEA: PTY / TCP"]
+  SOLVE --> LOC["your locator\n(when asked)"]
+```
+
+**What you need.** An **active GPS antenna** (a puck with an LNA, powered up the coax) with
+a clear view of the sky; indoors it mostly will not work. A receiver that tunes 1575.42 MHz:
+
+| Receiver | GNSS | Antenna power |
+|---|---|---|
+| RTL-SDR with R820T / R820T2 / R828D (Blog V3, V4), E4000 | yes | the stick's bias-tee (Blog V3/V4) |
+| HackRF One | yes | its antenna port's 3.3 V |
+| MSi2500 / SDRplay RSP1 | yes | none: an inline bias-tee |
+| RTL-SDR with FC0012 / FC0013, ICOM transceivers | **no**: they stop below L1 (TUIRadio says so) | — |
+
+**Using it.** *Decoder ▾ > GNSS* (or `--decoder gnss`) tunes to 1575.42 MHz and shows the
+GNSS screen (**p** toggles it with the usual one).
+
+**Antenna power is off unless you switch it on.** An active GPS antenna needs 3.3–5 V up the
+coax (the header's **Bias-tee** toggle, *Settings > Decoder: GNSS > Antenna power*, or
+`--bias-tee`). It is not switched on by itself: on
+an antenna not built for it, one that is a DC short (a loop, a folded dipole, a whip with a coil
+to ground), the DC would go straight into it. The header says *antenna power off* while it is;
+when GNSS stops, the power goes back to what it was before. **Every switch that turns it on asks
+first** (the header's Bias-tee, the Settings field, and *Source > Bias T*): the warning below, then
+*Power on* / *Keep off*; turning it off is at once. Only `--bias-tee` does not ask (you typed it).
+
+The screen:
+
+* **Sky**: each satellite where it is (north up, zenith in the middle, rings at 30° and 60°,
+  the 10° mask dotted); filled when in a channel, hollow when only predicted. A click picks it.
+* **C/N0 dB-Hz**: one bar per channel, coloured by state (green: in the fix; accent: data read;
+  yellow: searching); the dotted line at 35 dB-Hz is about where a satellite stops being usable.
+* **Satellites**: PRN, state (SEARCH, PULL, TRACK, BIT, FRAME, EPH, USED, ALM), C/N0,
+  elevation, azimuth, Doppler, code phase, lock, residual.
+* **Position**: latitude, longitude, height, **locator**, speed, heading, DOP, CEP and 2DRMS
+  (the radius holding 50 % and ~95 % of fixes), UTC, GPS time, time to first fix, and your
+  stick's clock error in ppm (a free calibration). **Use as my position** makes the fix's
+  locator the station's (the map centre, distances, reports). **Deep search** is the
+  weak-signal receiver (below).
+* **Acquisition**: the last search as a picture (code phase across, Doppler up): a satellite
+  is the one bright spot. **Scopes**: the selected satellite's prompt I/Q (two dots when
+  locked: the data bits), early / prompt / late bars (equal E and L: centred on the code), and
+  the code loop's error. **Fixes**: the last fixes around their mean, with the CEP and 2DRMS
+  circles. **Map**: the fix and its trail.
+* The header says what the receiver does now, and *interference cut* when it found and
+  removed a carrier or a spur near L1 (one alone would otherwise look like a dozen satellites).
+
+Below 140 columns the parts are tabs (*Sky*, *Signals*, *Position*, *Map*).
+
+**First fix.** From nothing (cold start) a fix takes about 30–60 s under open sky: each
+satellite's orbit is sent every 30 s. What was learnt is kept in `gnss.ini` (orbits, the
+last fix, the stick's clock error), so the next start is warm or hot: a fix in about 10 s.
+
+**For other programs.** `--gnss-nmea pty` makes a pseudo-terminal that looks like a serial GPS
+(its path is printed: give it to gpsd or a chart plotter); `--gnss-nmea tcp:10110` serves the
+same sentences on 127.0.0.1 port 10110 (`tcp:0.0.0.0:10110` to the network, by choice). GGA,
+RMC, GSA, GSV, VTG and ZDA, once a second. `--gnss-set-locator` makes the first fix your
+locator. Headless works too:
+
+```bash
+tuiradio --decoder gnss --headless 600 --gnss-nmea tcp:10110 --gnss-set-locator
+```
+
+**Settings > Decoder: GNSS.** While GNSS runs, every option is in the Settings panel too, and
+can be changed without restarting (a value given on the command line shows there; editing it
+replaces it and is saved):
+
+| Field | Does | Command line |
+|---|---|---|
+| Deep search (weak) | the weak-signal receiver (below) | — |
+| NMEA output | `pty`, `tcp:PORT` or `tcp:ADDRESS:PORT`; empty: none | `--gnss-nmea` |
+| RINEX orbits | a navigation file for coarse time (below) | `--gnss-ephemeris` |
+| **[ Apply GNSS ]** | opens the NMEA output and reads the orbit file you typed | — |
+| Fix as locator | the next fix becomes your locator | `--gnss-set-locator` |
+| Antenna power | the bias-tee: asks first, with the warning below; never saved | `--bias-tee` |
+| **[ Use the fix ]** | the fix's locator becomes the station's now | — |
+
+```mermaid
+flowchart LR
+  C["Antenna power\nchecked"] --> Q{"warning:\nTurn it on?"}
+  Q -->|Keep off| OFF["off"]
+  Q -->|Power on| ON["on until GNSS stops,\nthen as it was"]
+```
+
+Under them: the antenna-power warning (3.3–5 V DC on the connector: only for an active GPS
+antenna or an amplifier built to be fed through the coax) and the rough place coarse time
+uses (your locator, from Setup or `--locator`).
+
+**Weak signals (Deep search).** A satellite is far under the noise even in the open; behind
+a wall, or on an antenna not built for 1575 MHz, it is weaker still. Deep search listens longer:
+
+```mermaid
+flowchart LR
+  A["1 s of sky"] --> B["10 ms coherent sums\nevery free channel's PRN\n+ a code nobody sends"]
+  B --> C["found only above\nthe noise floor"]
+  C --> D["frequency lock,\nbits by their flips"]
+  D --> E{"message read?"}
+  E -->|yes| F["normal fix"]
+  E -->|no| G["coarse-time fix:\ncodes + orbits"]
+```
+
+| On the simulator | Normal | Deep search |
+|---|---|---|
+| Finds a satellite at | ~36 dB-Hz | ~21 dB-Hz |
+| Keeps it at | ~30 dB-Hz | ~20 dB-Hz |
+| First fix (8 satellites, hot) | none at 27 dB-Hz | 7.6 s at 27 dB-Hz; 7.6 s at 23 dB-Hz (coarse time) |
+
+The coarse-time fix needs no message at all, only the codes, the satellites' orbits and a rough
+time and place. The orbits come from `gnss.ini` or from a RINEX navigation file you download
+elsewhere (an IGS daily *BRDC* file, version 2 or 3: TUIRadio downloads nothing); the time from
+the computer's clock; the place from the last fix or your `--locator`:
+
+```bash
+tuiradio --decoder gnss --gnss-ephemeris brdc3490.26n --locator GG66qk
+```
+
+The header then says *3D fix (coarse time…)*. On a HackRF, GNSS sets its gain stages for a weak
+signal (amp on, LNA 32, VGA 50 dB) and puts them back at the stop.
+
+**Is any satellite there? `gnss-probe`.** `make tools` builds `bin/gnss-probe`, which records a
+HackRF on L1 and searches the recording offline, PRN by PRN, with the receiver's own search:
+
+```bash
+bin/gnss-probe record sky.cu8 30
+bin/gnss-probe scan sky.cu8 --ms 2000 --coherent 10
+```
+
+It prints each PRN's margin over the threshold and over codes nobody sends (the real noise
+floor), its C/N0 if found, and the weakest signal that search could have found. `simulate`
+writes a simulated sky (and its orbits, `FILE.nav`) to check it against.
+
+**Recordings.** The Recorder set to *Baseband (IQ .cu8)* (Settings > Recorder; **R** records), or *Save IQ* (the last 20 s), keeps the stick's raw IQ; play it back with
+`--file NAME --center 1575.42M --rate 2048000 --decoder gnss`.
+
+**Limits.** GPS (and Japan's QZSS) in the fix; SBAS satellites are tracked and shown but their
+corrections are not applied; no Galileo or GLONASS yet. Single frequency, code only: about
+3–5 m (95 %) expected under open sky; a coarse-time fix is 10–20 m (no ionosphere
+correction). Every positioning number so far is from a simulated sky (spec E92–E96, E99); on
+a real HackRF with a VHF/UHF antenna indoors no satellite showed above ≈ 19 dB-Hz (spec E97–E98):
+a GPS antenna is still needed (spec P56). How it works, rule by rule, is spec §6q.
+
 ### SpeedX
 
 [SpeedX](https://github.com/solariun/SpeedX) is an open data protocol and modem for HF and
@@ -338,6 +502,7 @@ wfm), **Link frames in hex**. MTX has not been heard on the air by TUIRadio yet 
 | `~/.config/tuiradio/emergency/emergency-YYYYMMDD.log` | the emergency log (UTC): `2026-12-12 14:31:02Z TUNE 14.300.000 USB …`, `RX`, `NOTE`, `FORM`, `ICS213`, `REC`; appended a line at a time |
 | `~/.config/tuiradio/emergency/forms/` | forms received over the air (`YYYYMMDD-HHMMSS-name`, `-damaged` when the checksum fails) and ICS-213 messages copied by hand; never over another file. The emergency recording goes beside the log unless the Recorder has a folder |
 | `~/.config/tuiradio/clock.txt` | the clock correction, its source and history (the PC clock's drift) |
+| `~/.config/tuiradio/gnss.ini` | what the GNSS receiver learnt (orbits, almanac, ionosphere, UTC, the last fix, each stick's clock error): the next start is warm or hot; read as untrusted text |
 | `tuiradio-FAX-…png`, `tuiradio-SSTV-…png`, `tuiradio-DAB-…png`, `tuiradio-…wav` | pictures and recordings, in the directory tuiradio was started from |
 | `tuiradio-…cu8`, `tuiradio-snapshot-…png`, `tuiradio-monitor-…csv` | saved IQ (*Save IQ*), screen pictures (*Snapshot*), the Signal Monitor's log |
 | `~/.config/tuiradio/vara-phrases.bin` | VARA's text-compression phrase list, learned at first use from `data/vara/lessons.flac` |
@@ -475,11 +640,11 @@ windows). Display comes right under Radio:
 | **Display** | **theme** and **color map** (also t and c), zoom, waterfall floor and range, **trace color** (*Theme*, the default, follows the theme; or a colour of your own for the spectrum's line and glow only), **trace** of the spectrum (the sound's spectrum below is always a thin line) (*Shaded*, the default: a thin dotted line over a soft glow of the theme's colour, brighter for stronger signals, as on a radio's display; *Line*: the dots alone; *Filled*; *ASCII*: the line in plain characters `' - _ |` over the same glow, for terminals or fonts without braille; *ASCII line*: those characters alone; *Dots*: the line over a halftone of braille dots, denser and brighter higher up, as a fastfetch logo. *Line*, *ASCII line* and *Dots* leave the background as it is), hide the DC spike |
 | **Frequency Manager** | named lists of bookmarks, as SDR++'s: choose, *New list*, *Rename list*, *Delete list*, *On spectrum* (draw this list's bookmarks), the list's bookmarks (*Add here*, *Edit*, *Remove*, *Apply* tunes to one), **Import / Export in SDR++'s own JSON** (a list export, or SDR++'s `frequency_manager_config.json` with every list), *Bookmark names* at the top, bottom or off |
 | **Band Plan** | SDR++'s 21 band plans (built in) or your own (`~/.config/tuiradio/bandplans/*.json`), drawn as a coloured strip with the band names along the spectrum (amateur red, aviation green, broadcast blue, marine cyan, military yellow); plan, position (top / bottom), on / off, the plan's country and author |
-| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **JS8:** speeds (Normal, Fast, Turbo, Slow), deep decoding, band, my call, my groups ([JS8](#js8)). **FreeDV:** mode (Auto, 1600, 700D, 700E), squelch ([FreeDV](#freedv)). **VDL2:** messages only. **AIS:** NMEA in text. **SpeedX:** profile, floor levels, every burst, hex ([SpeedX](#speedx)). **LoRa:** spreading factor (or search SF7–12), bandwidth, sync word, payload in hex. **Meshtastic:** modem preset (LongFast … ShortTurbo, or every preset), channel key (base64, beside the default key), payload in hex. **D-STAR:** slow data in hex. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual / **Auto + lock**: the two peaks found in the audio and the dial moved to follow them, the pair centred so the dial reads the signal's frequency), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
+| **Decoder** | while a decoder runs, its controls; **Auto** everywhere by default (what the decoder finds), anything can be set by hand, saved, and *Reset to Auto* puts it back. **CW:** tone, filter width, tone filter, speed 5–60 WPM, sensitivity (Weak for faint signals). **PSK:** tone (anywhere now), AFC, PSK31/63/125, squelch (Normal / Weak / Off). **NAVTEX / DSC:** space tone (mark 170 Hz above), polarity. **HELL:** tone, speed trim (straightens a slanted picture). **FAX:** LPM, auto slant, slant, centre, invert, *Start now* / *Stop* / *Shift*. **SSTV:** tone offset, slant tracking, force a mode and *Start mode now* (a picture whose VIS was missed). **TIME:** station. **AX.25:** speed, slicers, tone offset. **FT8 / FT4:** deep decoding, passes, band, my call. **WSPR:** search range, effort. **JS8:** speeds (Normal, Fast, Turbo, Slow), deep decoding, band, my call, my groups ([JS8](#js8)). **FreeDV:** mode (Auto, 1600, 700D, 700E), squelch ([FreeDV](#freedv)). **VDL2:** messages only. **AIS:** NMEA in text. **SpeedX:** profile, floor levels, every burst, hex ([SpeedX](#speedx)). **LoRa:** spreading factor (or search SF7–12), bandwidth, sync word, payload in hex. **Meshtastic:** modem preset (LongFast … ShortTurbo, or every preset), channel key (base64, beside the default key), payload in hex. **D-STAR:** slow data in hex. **ADS-B:** receiver position, local decoding, threshold, bit repair, every message, raw lines, forget time, trail length ([ADS-B](#ads-b-flight-map)). **GNSS:** deep search ([GNSS](#gnss-gps-position)). The tone decoders' frequencies are marked on the audio spectrum (T, S/M, B/W, Y/L) and dragged to tune. **RTTY:** Tones (Auto / Manual / **Auto + lock**: the two peaks found in the audio and the dial moved to follow them, the pair centred so the dial reads the signal's frequency), Mark and Space (Hz), Shift (Auto, 170 … 850 Hz), Speed (Auto, 45.45 … 300 baud), Polarity (Auto / Normal / Reverse), *Grab signal* (the pair found becomes Manual, to fine-tune), *Reset to Auto*. The markers **S** and **M** on the audio spectrum show the two tones; drag one to move it, drag between them to move both; dragging one past the other flips the polarity, and the panel follows |
 | **VARA** | levels, bandwidths, seeds (*Forget seeds*), OFDM receiver, control frames, window, threads, raw bytes, brief, phrase list (*Learn phrases again*), lessons, *Decode a recording…*, save folder (see [VARA HF](#vara-hf)) |
 | **Recorder** | audio (WAV) or **baseband** (raw IQ `.cu8`, plays back with `--file`), the folder, and the **name template** (`$t` type, `$f` frequency, `$h $m $s` time, `$d $M $y` date; never a path); *Start / stop* (also R and *Record*) |
 
-Everything is saved with the other settings (except bias-T, which powers the antenna).
+Everything is saved with the other settings (except bias-T, which powers the antenna: switching it on asks first, with a warning).
 
 ### Keys and mouse
 
@@ -519,7 +684,7 @@ with its key.
 | R | record the sound to `tuiradio-DATE-TIME.wav` | *Record* |
 | d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
 | m | FT8 / FT4 showing: the map big / beside the text; otherwise the next mode | *Decoder ▾ > FT8 / FT4 map, big*; the mode buttons |
-| p | ADS-B: the flight map / the usual screen; ISDB-T, DVB-T2, DATV: the TV screen / the usual screen; JS8: the JS8 screen (band activity, call activity, messages) / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *Decoder ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
+| p | ADS-B: the flight map / the usual screen; GNSS: the GNSS screen / the usual screen; ISDB-T, DVB-T2, DATV: the TV screen / the usual screen; JS8: the JS8 screen (band activity, call activity, messages) / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *Decoder ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
 | M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
 | l | label this frequency on the spectrum (empty text removes it) | *Label* |
 | L | log what you hear (with your notes) | *Log* |
@@ -624,6 +789,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-msisdr`](src/msisdr/README.md) | the MSi2500 / MSi001 driver: MSI.SDR, SDRplay RSP1 (no libmirisdr) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
 | [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, JS8 (JS8Call), FreeDV (1600, 700D, 700E), DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-gnss`](src/gnss/README.md) | a GPS L1 C/A receiver: codes, acquisition, tracking, LNAV, orbits, ionosphere / troposphere, PVT with integrity, interference excision, NMEA, the store, and a sky simulator for tests |
 | [`libtuiradio-dtv`](src/dtv/README.md) | digital TV: an ISDB-T one-seg receiver (OFDM, TMCC, de-interleavers, Viterbi, Reed-Solomon) and a DVB-T2 receiver (P1, L1, pilots, rotated constellations, LDPC / BCH with worker threads), their modulators for tests, MPEG transport stream and PSI/SI tables (ISDB and DVB: Annex A text, channel numbers, CA), a DVB-S / DVB-S2 receiver for amateur TV (symbol-rate search, PL header, LDPC / BCH, Viterbi), an H.264 decoder (Baseline, Main and High, progressive: CAVLC and CABAC, B slices, 8x8 transforms, scaling matrices), an HEVC Main / Main 10 decoder (tiles on threads), LATM / ADTS audio framing |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg; the Codec 2 speech codec |
 | [`libtuiradio-audio`](src/audio/README.md) | sound output (no sound libraries), and a WAV and FLAC reader |
@@ -685,7 +851,7 @@ receives is treated as hostile (spec D31):
   Slideshow pictures are size-checked and decoded with strict limits.
 - Files are written atomically or as new files, never through symlinks:
   settings at 0600 in a 0700 directory, and saved pictures, CSV and IQ never
-  overwrite. `--restore` only restores `settings.ini` and `clock.txt`.
+  overwrite. `--restore` only restores `settings.ini`, `clock.txt` and `gnss.ini`.
 - rtl_tcp and SDRconnect peers are timed out and cannot exhaust memory.
 - No shell ever sees received data.
 

@@ -13,13 +13,25 @@
 #include "DecoderPlan.h"
 
 #include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <fstream>
+
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "../decoders/Ax25.h"
+#include "../decoders/Gnss.h"
 #include "../decoders/Lora.h"
 #include "../decoders/Time.h"
 #include "../decoders/SpeedX.h"
 #include "../decoders/Mtx.h"
 #include "../decoders/vara/Vara.h"
+#include "Store.h"
+#include "../dsp/Propagation.h"
+#include "../gnss/Rinex.h"
 
 namespace app {
 
@@ -119,6 +131,96 @@ std::function<void(dec::Decoder&)> varaSetup(const dec::vara::VaraOptions& optio
             v->setOptions(options);
         }
     };
+}
+
+namespace {
+
+const std::size_t kNoteMax = 160;
+const std::size_t kRinexReadChunk = 4096;
+
+// The navigation file, refused past kRinexMaxBytes (it is untrusted input).
+bool readRinexFile(const std::string& path, std::string& text, std::string& why) {
+    // Opened without blocking and checked on the open file (no stat-then-open
+    // race): a FIFO or a device would block the interface.
+    const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (fd >= 0) close(fd);
+        why = "not a file that exists";
+        return false;
+    }
+    text.clear();
+    char buf[kRinexReadChunk];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            close(fd);
+            why = "cannot be read";
+            return false;
+        }
+        if (n == 0) break;
+        text.append(buf, static_cast<std::size_t>(n));
+        if (text.size() > gnss::kRinexMaxBytes) {
+            close(fd);
+            why = "the file is too large for a navigation file";
+            return false;
+        }
+    }
+    close(fd);
+    return true;
+}
+
+}  // namespace
+
+bool readOrbitFile(const std::string& path, std::vector<gnss::Ephemeris>& near, std::string& note) {
+    near.clear();
+    std::string text, why;
+    std::vector<gnss::Ephemeris> all;
+    if (!readRinexFile(path, text, why) || !gnss::parseRinexNav(text, all, why)) {
+        note = path + ": " + why;
+        return false;
+    }
+    int week;
+    double tow;
+    gnss::unixToGps(static_cast<double>(std::time(0)), gnss::kDefaultLeapSeconds, week, tow);
+    near = gnss::nearestEphemerides(all, week, tow);
+    char line[kNoteMax];
+    if (near.empty())
+        std::snprintf(line, sizeof line, "%zu orbits in the file, none within 4 hours of now", all.size());
+    else
+        std::snprintf(line, sizeof line, "%zu satellites' orbits from the file", near.size());
+    note = path + ": " + line;
+    return true;
+}
+
+std::function<void(dec::Decoder&)> gnssSetup(const std::string& deviceId, const std::string& ephemerisFile, const std::string& locator,
+                                             std::function<void(dec::Decoder&)> first, std::string& note) {
+    gnss::StoreData learnt;
+    std::string text, ignored;
+    bool have = Store::readConfigFile("gnss.ini", text, ignored) && gnss::parseStore(text, learnt);
+    note.clear();
+    if (!ephemerisFile.empty()) {
+        std::vector<gnss::Ephemeris> near;
+        if (readOrbitFile(ephemerisFile, near, note)) {
+            gnss::mergeEphemerides(learnt.ephemerides, near);
+            have = have || !near.empty();
+        }
+    }
+    double lat = 0, lon = 0;
+    const bool placed = !locator.empty() && dsp::locatorToLatLon(locator, &lat, &lon);
+    return [first, have, learnt, deviceId, placed, lat, lon](dec::Decoder& d) {
+        if (first) first(d);
+        if (dec::GnssDecoder* g = dynamic_cast<dec::GnssDecoder*>(&d)) {
+            if (have) g->load(learnt, deviceId);
+            if (placed) g->setApproxPosition(lat, lon);
+        }
+    };
+}
+
+bool saveGnssStore(const gnss::StoreData& d) {
+    std::string ignored;
+    return Store::writeConfigFile("gnss.ini", gnss::formatStore(d), ignored);
 }
 
 }  // namespace app

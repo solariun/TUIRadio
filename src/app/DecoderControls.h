@@ -34,6 +34,9 @@
 
 namespace app {
 
+// An on / off choice's values (index 0 is Auto: no value).
+const double kChoiceOn = 1, kChoiceOff = 2;
+
 struct DecoderControl {
     enum Type { Choice, Number, Text, Button };
     Type type;

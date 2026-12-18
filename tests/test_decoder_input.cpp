@@ -130,7 +130,7 @@ void testTable() {
             which += std::string(dec::kindName(all[i])) + " ";
         }
     }
-    check(all.size() == 30 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
+    check(all.size() == 31 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
     {
         std::string differ;
         for (std::size_t i = 0; i < all.size(); ++i) {
@@ -139,7 +139,7 @@ void testTable() {
         }
         check(differ.empty(), "hasOwnSound (the app plays it instead of the receiver) is each decoder's own hasAudio()", differ);
     }
-    check(iq == 11, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2 DATV; SpeedX by its profile)", iq));
+    check(iq == 12, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2 DATV GNSS; SpeedX by its profile)", iq));
     // The audio kinds keep what DecoderPlan had (mode, filter, shift).
     struct Want {
         dec::Kind k;
@@ -168,7 +168,7 @@ void testTable() {
 class FakeReceiver : public app::Source {
 public:
     FakeReceiver(std::vector<RateRange> ranges, double rate, std::vector<double> filters, bool tunable, const char* name)
-        : ranges_(ranges), filters_(filters), tunable_(tunable), name_(name), rate_(rate), center_(100e6), filter_(0), running_(false) {}
+        : ranges_(ranges), filters_(filters), tunable_(tunable), name_(name), rate_(rate), center_(100e6), filter_(0), top_(6e9), running_(false) {}
     ~FakeReceiver() { stop(); }
     bool start(std::string&) {
         running_ = true;
@@ -210,13 +210,14 @@ public:
         return true;
     }
     bool tunable() const { return tunable_; }
-    double maxFrequency() const { return 6e9; }
+    double maxFrequency() const { return top_; }
 
     std::vector<RateRange> ranges_;
     std::vector<double> filters_;
     bool tunable_;
     std::string name_;
     std::atomic<double> rate_, center_, filter_;
+    double top_;  // the tuner's top frequency
 
 private:
     std::atomic<bool> running_;
@@ -272,6 +273,46 @@ void testRadio() {
         radio.snapshot(sn);
         check(!sn.decoderOn && sn.decoderRefused.find("DVB-T2 cannot start on RTL-SDR (fake)") == 0 && stick->rate_.load() == 1.024e6,
               "the reason in the snapshot, the decoder off, the rate untouched", sn.decoderRefused);
+        radio.stop();
+    }
+    {  // GNSS (D63): an R820T stick tunes L1; an FC0013 (top 1.1 GHz) is refused, saying why
+        FakeReceiver* stick = new FakeReceiver(rtl(), 1.024e6, std::vector<double>(), true, "RTL-SDR (fake)");
+        stick->top_ = 1.766e9;
+        app::Radio radio(std::unique_ptr<app::Source>(stick), audio::AudioOutput::createNull());
+        app::RadioSettings rs;
+        rs.frequency = 1575.42e6;
+        std::string error;
+        radio.start(rs, error);
+        startDecoder(radio, dec::Kind::Gnss);
+        check(waitFor(3, [&]() { return stick->rate_.load() == 2.048e6; }), "GNSS on an R820T stick: 2.048 MS/s",
+              fmt("%.0f", stick->rate_.load()));
+        check(waitFor(3, [&]() { return std::fabs(stick->center_.load() - 1575.42e6) < 1; }), "centred on L1 (its DC inside the 1.8 MHz band)",
+              fmt("%.0f", stick->center_.load()));
+        app::Snapshot sn;
+        check(waitFor(3, [&]() { return static_cast<bool>(radio.gnssView()); }), "the receiver's view reaches the interface");
+        radio.snapshot(sn);
+        check(sn.decoderOn && sn.decoderRefused.empty(), "not refused");
+        radio.setDecoder(false);
+        check(waitFor(3, [&]() { return !radio.gnssView(); }), "GNSS off: no view");
+        radio.stop();
+    }
+    {
+        FakeReceiver* stick = new FakeReceiver(rtl(), 2.048e6, std::vector<double>(), true, "RTL-SDR FC0013 (fake)");
+        stick->top_ = 1.1e9;
+        app::Radio radio(std::unique_ptr<app::Source>(stick), audio::AudioOutput::createNull());
+        app::RadioSettings rs;
+        rs.frequency = 1000e6;
+        std::string error;
+        radio.start(rs, error);
+        startDecoder(radio, dec::Kind::Gnss);
+        app::Snapshot sn;
+        check(waitFor(3, [&]() {
+                  radio.snapshot(sn);
+                  return sn.decoderRefusals > 0;
+              }),
+              "GNSS on a stick whose tuner stops at 1.1 GHz: refused");
+        check(!sn.decoderOn && sn.decoderRefused.find("tunes up to 1100.00 MHz and the signal is on 1575.42 MHz") != std::string::npos,
+              "the reason names both frequencies", sn.decoderRefused);
         radio.stop();
     }
     {

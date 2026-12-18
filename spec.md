@@ -38,6 +38,11 @@ and moved here with their history). **Author:** Gustavo Campos. **License:** GPL
 | Date | Change |
 |---|---|
 | 2026-12-17 | **One minimal view everywhere: the DVB-T2 strip** (D72, §6p), asked by Gustavo with a screenshot of the DVB-T2 strip: "this minimal waterfall + waves from DVB-T2 must be the default for minimal waterfall on all decoder or modes, if it gets minimal that is what it must be". **Before:** with Tones on, the strip over a big view (FT8 / FT4 dashboard and map, JS8) had no sound (it stayed in the audio panel); the band view at its least squeezed the spectrum to one row (the band plan and the axis, no trace); Tones on in a window too short for the audio panel showed no sound at all. **Now:** every strip is `[ band 3/4 | sound 1/4 ]` (the sound unless `v` hides it), the spectrum keeps the strip's 4 rows in the band view too, the band view's least is the strip's 9 rows (`kMinBandRows` = `kStripRows`), and wherever the audio panel is not shown under the band view (Tones on or off) the band view carries the sound in its right quarter. Tests: `test_emergency` (Tones on, a short window: the sound in the band view's quarter and the spectrum's trace kept; FT8 dashboard with Tones on: the strip carries the sound; its axis labels round and apart: the narrow quarter had run them together, `0 5001k1.5k…`), `test_tone_waterfall` (bar 2 dragged up 4, not 6: the band view's least is now 9 rows; the big panel has no audio panel under the tone waterfall). |
+| 2026-12-15 | **All antenna-power switches ask first** (D71, R6q.20), asked by Gustavo ("Yes, all ask"). The GNSS header's Bias-tee toggle and the Source section's Bias T now show the warning and *Power on* / *Keep off* before turning the bias-tee on, like the Settings field (one `askBiasTee`); off stays immediate; `--bias-tee` unchanged. Tests: `test_ui_layout` (the header toggle asks, Keep off leaves it off, Power on turns it on; the Source Bias T asks outside GNSS, with no GNSS sentence). |
+| 2026-12-15 | **GNSS options in Settings** (D70, R6q.20), asked by Gustavo. Settings > Decoder: gnss now holds the NMEA output, the orbit file (RINEX), *Fix as locator*, antenna power (bias-tee) with its warning and a confirmation before it turns on, *Use the fix*, and the rough place used for coarse time, beside Deep search; each command-line option shows there and can be changed while GNSS runs (NMEA reopened, orbits merged and the receiver restarted hot). New: `gnss::mergeEphemerides`, `app::readOrbitFile`, `GnssDecoder::addOrbits`, `GnssLink::setNmea` / `setLocatorFromFix`. **Found in review and fixed:** text fields report every key, so typing would have opened `tcp:1`, `tcp:10` … and re-read the orbit file per key (now typed values are only saved; **Apply GNSS** applies them); *Power on* answered after GNSS stopped would have left DC on (now refused); the orbit file could be a FIFO or a device that blocks the interface (now opened without blocking and refused unless a regular file, checked on the open file). Tests: `test_gnss` 82 → 83, `test_gnss_app` 42 → 48, `test_ui_layout` 251 → 256; each failed with its piece disabled (the Settings fields, the stop guard, the FIFO and folder refusals, the running decoder's orbits). |
+| 2026-12-15 | **GNSS weak signals** (D69, §6q.7, R6q.14–R6q.19, E98–E99), asked by Gustavo. Phase 0, the probe (`bin/gnss-probe`): his HackRF on a VHF/UHF antenna showed no satellite above ~21 dB-Hz, and three real problems: the long-search threshold underflowed (every PRN "found"), the code drift smeared long searches, the HackRF's DC spike correlated with every code. Fixed: log-space threshold, drift compensation, per-row CFAR, a DC blocker; the HackRF's gain stages for GPS; Deep search 10 ms coherent, several PRNs per collection; a noise floor from codes nobody sends (the real 4 s search's 42 "finds" were noise); weak tracking by frequency lock with energy bit sync and differential bits; a coarse-time fix from codes and orbits (`--gnss-ephemeris FILE`, RINEX 2/3, read as hostile input; the station's locator as the rough place). Simulator: a fix at 23 dB-Hz in 7.6 s where there was none below ~30 (E99). His recording still shows no satellite above ~19 dB-Hz (E98): the antenna is the limit now. New: `gnss/Rinex`, `gnss/CoarseTime`, `tools/gnss-probe`, `--gnss-ephemeris`. Tests: `test_gnss` 64 → 82, `test_gnss_e2e` 26 → 29, `test_security_gnss` 9 → 17, `test_gnss_app` 35 → 42; each fix's test failed before it (drift: 229 chips off; coarse time: no fix; stop: 15.2 s). ASan + UBSan clean. |
+| 2026-12-15 | **GNSS: antenna power off by default** (D63 revised), asked by Gustavo after the first real-hardware run (a HackRF on a VHF/UHF antenna with its own amplifier): "make the antenna power off as default". Starting GNSS no longer switches the bias-tee on; the header says so when it is off, `--bias-tee` or the header toggle switch it on, and the state from before GNSS comes back at the stop. `--gnss-no-bias-tee` removed (nothing left to stop). Tests: `test_ui_layout` (GNSS leaves it off; the toggle; on at the stop put back off), the help. |
+| 2026-12-15 | **GNSS: GPS L1 C/A positioning** (D62–D68, §6q), asked by Gustavo: "a complete GNSS positioning, with visual accuracy for the satellites and all graphical and visual elements to make it really rich and useful"; design shown (hardware, scope, chain, screen, proof) and confirmed: "Yes, build it". **What changed:** `src/gnss/` (new library: C/A codes, FFT acquisition with Gamma threshold and squared-signal Doppler refinement, three-stage carrier tracking, LNAV, orbits, Klobuchar and troposphere, Hatch smoothing, weighted LSQ PVT with chi-square RAIM, DOP / CEP / 2DRMS, warm and hot starts from `gnss.ini`, NMEA, interference excision, `SkySimulator`); `dec::GnssDecoder` (`Kind::Gnss`, `--decoder gnss`); `Radio`: the refusal of a receiver that cannot tune the channel (R6q.13), `gnssView()` / `gnssStore()`, `setBiasTee` now says whether the receiver has one; `app::GnssPanel` (the screen), `app::NmeaOut` (PTY / TCP), `app::GnssLink` (NMEA, gnss.ini, locator; the interface and headless); `Ui`: the GNSS screen (p), bias-tee on and back, *Use the GNSS fix as my position*; `Store`: `gnss.ini` a config file; options `--gnss-nmea`, `--gnss-set-locator`, `--gnss-no-bias-tee`; channels list row and note. Graphicx: `PolarPlot`, `BarChart` bar colours and reference line, `Scatter` circles (its own changelog). **Found on the way:** Doppler bins off the 500 Hz grid aliased three satellites away; RAIM never fired (it tested the fix's own σ); inverted bits need no polarity search; the store accepted finite but impossible clock terms; junk IQ steered the first search; the band × guard asked 2.07 MS/s (resampling) → 1.7 MHz; one carrier near L1 gave 12 false channels → excision (D68). Tests: `test_gnss` (64), `test_gnss_e2e` (26), `test_security_gnss` (9), `test_gnss_app` (32) new; `test_decoder_input` 32 → 37; `test_ui_layout` +9 GNSS checks; Graphicx `test_export` 122 → 141. E92–E96, P53–P56. |
 | 2026-12-12 | **Emergency panel: channels by the receiver's reach; the strip carries the sound** (D61 revised, §6p), from Gustavo's screenshot on an IC-7300MK2: channels 6 and 7 (156.800, 121.500) were not marked. **Cause:** the radio tunes up to 74.8 MHz, so the dial stopped at its edge, no row matched the dial and the log said TUNE 156.800 all the same. **Fix:** `emergency::reachableFirst`: the channels the receiver tunes first, keys 1-9 theirs; the rest dimmed at the bottom, "(beyond this receiver)", refused with a message; the list made again when the receiver changes. **Asked with it:** the band strip over the emergency panel, and the strip as the minimal view everywhere with the sound in its right quarter when no tone waterfall is shown; Tones off in a short window, the band view takes that form (§6p). Tests: `test_emergency` 60 → 65 (the reach order, 6 marks its row, the strip with the sound over the panel, the band view's quarter in a short window, the audio panel when there is room); `test_ui_layout` 239 (the TV strip's trace-cell floor 20 → 15: the band has 3 of the strip's 4 parts). |
 | 2026-12-12 | **The emergency panel** (D61, §6p), asked by Gustavo: "look to Flrig EMCOMM, understand how its receiver works and adds the emergency mode … if the button on a visually easy accessible top way, it starts a emergency panel, with all the things needed … make it easier for desperate moments"; research (public pages: ARRL NBEMS, w1hkj.org fldigi / flmsg help, flmsg's `wrap.cxx` and `crc16.h` read on GitHub, IARU R1 emergency frequencies, 47 CFR 97.401, NWS) and the design approved ("Yes, build it"). **What changed:** `src/app/Emergency.*` (channels by region, region from the locator, CRC-16/MODBUS, `WrapScanner`, `LineGatherer`, `RateLimit`, the log and forms files, ICS-213); `Ui`: the red **EMERGENCY** toolbar button (key `E`, Tools menu), the panel in the body's place (big UTC clock and REC light, channels on `1`–`9`, big received text, UTC log, ICS-213 form on `M`, Region button), recording started into the Recorder's folder or `emergency/`, `startRecording()` split out of `toggleRecording()`, the toolbar indices as named constants, the toolbar's Help button removed so it fits one row at 160 (Help: F1, h, ?, View); `Radio::takeDecoderText(out, raw)`; demo: a PSK125 station on 14.300 MHz sending a wrapped ICS-213. Graphicx: `Toolbar::alert` (its own changelog). **Found on the way:** the PSK decoder reads at the tone's frequency (DecoderPlan's shift), so the emergency flow is tune, then AUTO. **Review (independent, before tests passed):** the checksum fed shown text (`\r` → `?`: CRLF forms always damaged) → raw bytes; a flood of tiny blocks could fill the disk → no checksum or empty body = not a form, 20 a minute; a quadratic scan on many markers → one pass; text missed with the decoder panel hidden → fed anyway; FT8/JS8 lines logged twice → once; a cut inside a character at exactly 200 bytes; checksum from `[WRAP:fn `; reset on tune; ICS-213 message lines kept; Esc asks before discarding a typed form. Tests: `test_emergency` new (60 checks; 15 failed before the interface was built), `test_ui_layout` 238 → 239 (EMERGENCY first and red, the toolbar one row at 160; the panel's channel keys counted as the list's mouse), Graphicx `test_core` 69 → 74. README (a feature row, keys, mouse, files), `--help`. P51 (MT63, Olivia …). E90. |
 | 2026-12-12 | **Release binaries: `make delivery`, `env.sh`, and CI on a `v*` tag** (D60, §1.2, §1.3), asked by Gustavo: "I want you to have a way to have a ci to create native static binary for linux x86 and arm, mac", then "have a env.sh to also install everything needed to also do it from my terminal with make delivery where those files will not have debug and also the -o3", "the ci would only trigger that remotelly once a tag is created", "mac and linux locally"; his choice for Linux from a Mac: GCC cross toolchains, glibc; then, when Homebrew refused them (it wants Xcode 27 on macOS 27, his Xcode.app is 26.4.1), a direct download. `make delivery` builds `delivery/tuiradio-{macos-universal,linux-x86_64,linux-arm64}` with `-O3 -DNDEBUG`, no `-g`, stripped, checked (Linux: `file` says statically linked; macOS: `otool -L` lists only `/usr/lib` and `/System`), plus `SHA256SUMS`. `env.sh` installs the toolchains (macOS: messense's GCC 15.2 `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` release tarballs, SHA-256 pinned, into `toolchains/`; apt on Debian/Ubuntu: `g++`, the other architecture's cross `g++`, `file`). `.github/workflows/release.yml`: only on a pushed `v*` tag, three native runners (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`) each run `./env.sh` and `make delivery` for their own target, then one job attaches the binaries and the checksums to the tag's GitHub release. `src/dtv/Dvbt2Fec.cpp` includes `<string>` (GCC stopped there: the first Linux build's only error). The Makefile gained `OPT` (was the default `CXXFLAGS`), `B` (object folder), `BIN` (where `tuiradio` goes), `TARGET_OS` and `HOSTCXX` (the generators run on the build machine). Evidence E89. |
@@ -270,6 +275,19 @@ problems (**P**), §12 the plan for the next phases, §13 the glossary. "As buil
 | D59 | **A short rate is warned about, not corrected** (Gustavo, 2026-12-12: "fix P47: warn when the stick delivers less than asked"). The measure is the DSP's own count of samples per second, compared with the rate in use; a stick that delivers less is told to the operator, who chooses a lower rate. *Rejected:* lowering the rate by itself (D49: the rate is never lowered behind the operator's back); a table of known stick limits (unknowable per stick: the same chip delivers 3.2 MS/s on another board); judging on one window (the first after a start is always short). | Gustavo (2026-12-12). |
 | D60 | **Release binaries come from one recipe, `make delivery`, run on Gustavo's machine or by CI when a `v*` tag is pushed.** Targets: `macos-universal` (arm64 + x86_64 slices built by Apple clang with `-arch`, `-mmacosx-version-min=11.0`, joined by `lipo`), `linux-x86_64` and `linux-arm64` (GCC, `-static`, glibc, D6). Flags: `-O3 -DNDEBUG`, no `-g`, then `strip`; each binary is checked before it counts (Linux: `file` says statically linked; macOS: `otool -L` shows only `/usr/lib/` and `/System/`), and `delivery/SHA256SUMS` lists them. Each target builds in its own folder (`delivery/build/<target>`), so a delivery never touches the everyday `build/` and `bin/`. The text generators (`bin/embed`, `bin/js8-jscgen`) are built with `HOSTCXX` because they run during the build, also when `CXX` is a cross compiler. `env.sh` installs what `make delivery` needs: on macOS the Xcode command-line tools check and the GCC 15.2 cross toolchains `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` that messense/homebrew-macos-cross-toolchains publishes, downloaded from its GitHub release v15.2.0, checked against the SHA-256 values its Homebrew formulas pin, unpacked into `toolchains/` (gitignored); on Debian/Ubuntu (apt) `build-essential`, `file`, `git` and the other architecture's `g++-<arch>-linux-gnu`. CI (`.github/workflows/release.yml`) runs only on a pushed `v*` tag: each target on its own native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`) runs `./env.sh` and `make delivery DELIVERY_TARGETS=<its target>`, prints `--version`, uploads the binary; a last job creates the tag's release with `gh` and attaches the three binaries and `SHA256SUMS`. Actions are pinned by commit, the token is read-only except `contents: write` in the release job, and the checkout keeps no credentials. *Rejected:* zig with musl (one package, and it would close P2, but D10 records it declined and Gustavo chose the GCC cross toolchains on 2026-12-12); Docker on the Mac (not installed, a daemon for a compiler); the same toolchains through Homebrew (`brew install messense/macos-cross-toolchains/…`: refused while Xcode.app is older than macOS, as on Gustavo's Mac on 2026-12-12, and it pulls in guile and python for gdb; the formula only unpacks the same tarball); QEMU emulation in CI (slow; GitHub has native arm64 runners); Alpine containers in CI (GitHub's JavaScript actions do not run in Alpine on arm64); CI on every push or pull request (Gustavo: "only … once a tag is created"); a third-party release action (one more supplier with write access; `gh` is already on the runners); a universal binary in one compile with `-arch arm64 -arch x86_64` (clang accepts it, `-MMD` included, and the compile time is about the same; two builds and `lipo` keep `macos-arm64` and `macos-x86_64` as targets of their own, each stripped and checked like the Linux ones); macOS x86_64 on the Intel runner (the arm64 runner's clang builds the same slice; one runner fewer). | Gustavo (2026-12-12): "a ci to create native static binary for linux x86 and arm, mac", "with make delivery where those files will not have debug and also the -o3", "the ci would only trigger that remotelly once a tag is created", "mac and linux locally". |
 | D61 | **An emergency panel behind one red button, receive side of NBEMS.** Asked by Gustavo: "look to Flrig EMCOMM, understand how its receiver works and adds the emergency mode … if the button on a visually easy accessible top way, it starts a emergency panel, with all the things needed … make it easier for desperate moments"; design shown and approved (2026-12-12: "Yes, build it"). The toolbar's first item, always red (Graphicx `Toolbar::alert`), key `E`; the panel takes the body's place: big UTC clock, locator and region, REC light, the region's emergency/calling channels on `1`…`9`, the decoded text in big letters, a UTC log written as it happens, flmsg wrapped forms found and checked (CRC-16), an ICS-213 to copy a message by hand; recording starts by itself; leaving changes nothing (§6p). *Rejected:* a dialog (too small, and it stops tuning); a page of the main area only (the side lists are clutter under stress); the button last on the toolbar (it wraps out of sight in a narrow window) or in the header (a second kind of click target); the accent colour (lit buttons use it already: the red must mean emergency); restoring the frequency on leaving (a surprise in the middle of traffic); stopping the recording on leaving (lost sound); AUTO on every tune (most channels are voice, and AUTO may switch the mode away); channels from the band plans (no emergency tag, uneven coverage); MT63 and Olivia in this round (each is a modem port: P51). | Gustavo, 2026-12-12 |
+| D62 | **GNSS is one decoder kind with its own library**, `libtuiradio-gnss` (`src/gnss/`, no app dependency, D11): GPS L1 C/A (+ QZSS ranging, SBAS shown), its own acquisition, tracking, navigation data, orbits and PVT (§6q). It takes the main area like ADS-B (D46). Asked by Gustavo: "a complete GNSS positioning, with visual accuracy for the satellites and all graphical and visual elements to make it really rich and useful"; design shown and confirmed (2026-12-15: "Yes, build it"). *Rejected:* porting GNSS-SDR or RTKLIB (D5: no third-party code; GNSS-SDR needs GNU Radio); a separate program (Gustavo wants it inside TUIRadio). | 2026-12-15 |
+| D63 | **GNSS leaves the antenna power (bias-tee) off unless asked** (revised 2026-12-15 by Gustavo after the first real-hardware run: "make the antenna power off as default"). Starting GNSS does not touch it; the header shows it (a Toggle: click to switch; a receiver without one says so) and, when it is off, says *antenna power off: an active GPS antenna needs it*; `--bias-tee` turns it on from the start. When GNSS stops, the state from before GNSS is put back (a power switched on in the GNSS screen does not outlive it). The dial goes to 1575.42 MHz. *Why:* 3.3–5 V DC up the coax is only safe on an antenna built for it; the antenna on the receiver is often not a GPS puck (Gustavo's first run: a VHF/UHF antenna with its own amplifier), and one that is a DC short (a loop, a folded dipole, a whip with a coil to ground) would take it straight. *Rejected:* switching it on at the start (the first design: a GPS puck hears nothing without it, but the risk to other antennas is not worth a click saved; the header tells what to do); keeping it on after GNSS (DC into an HF antenna). | 2026-12-15 |
+| D64 | **The Doppler search follows what is known of the receiver's clock**: ±10 kHz by default; ±80 kHz for the first satellite on a receiver whose drift is unknown; then the drift (learned from the first satellite, saved per device) narrows every search to ±1.5 kHz around the predicted Doppler. *Rejected:* always ±80 kHz (8× slower search); asking the operator for the ppm (`--ppm` is honoured but not needed). | 2026-12-15 |
+| D65 | **Tracking runs on the decoder thread, acquisition on a worker of its own**, woken by a condition variable; a gap in the decoder's input (dropped blocks, counted) is bridged by advancing code and carrier at their rates, not by losing every satellite. *Rejected:* tracking on the DSP thread (12 channels × 3 correlators at 2 MS/s would stall the sound); acquisition inline (a cold 32-satellite search takes about half a second and would starve the loops). | 2026-12-15 |
+| D66 | **A fix is checked before it is shown, and shared only when asked**: converged, PDOP ≤ 20, height −500 m … 20 km; NMEA on localhost by default; the locator and map centre move only on *Use as my position* or `--gnss-set-locator`. *Rejected:* feeding the fix automatically (a spoofed or broken fix would silently move the station, D31). | 2026-12-15 |
+| D67 | **The proof is a synthetic sky in the tests**: `gnss::SkySimulator` makes L1 C/A IQ for a known receiver position from real-shaped Keplerian ephemerides, with the right delay, Doppler, full LNAV subframes with parity and white noise at a chosen C/N0; the receiver must find the position within the tolerance stated in E92. *Rejected:* recorded sky IQ in the repository (megabytes, one place and time, not a known truth). | 2026-12-15 |
+| D68 | **Narrowband interference is cut before the receiver** (R6q.12): a weighted overlap-add FFT excision (2048-sample sqrt-Hann frames, bins 10 dB over the median zeroed), the 1 ms delay it adds taken out of the receiver's time. Found on the demo: its stations near L1 gave 12 false channels, and one carrier at the noise's level does the same to every C/A receiver (the code's 1 kHz lines). *Rejected:* no defence (real sticks have spurs too); IIR notches (an estimated frequency 50 Hz off leaves a strong carrier only ~16 dB down); non-overlapped block FFT (rectangular leakage of a +30 dB carrier still gave 12 false channels, measured). | 2026-12-15 |
+| D69 | **Weak signals: listen longer, not differently** (asked by Gustavo after E97/E98: "figure out a way to enhance the decoder to work with the conditions I have now"; all phases asked: "Build all phases"). Measure first (`gnss-probe`), then: a DC blocker and the HackRF's gain stages (R6q.14–15), long searches done right (R6q.16), 10 ms coherent Deep search with two bit sets (R6q.17), slower loops past bit sync (R6q.18), a coarse-time fix with orbits from a RINEX file (R6q.19). Tracking a weak signal locks to its frequency, not its
+phase (R6q.18): the planned slower PLL (10 Hz on 10 ms sums) was dropped before it was built, because a phase
+lock needs ≈ 25 dB-Hz however slow the loop, and the receiver needs only the code and the frequency. *Rejected:*
+20 ms coherent (the HackRF's crystal drifts out of a sub-bin); a full bit-edge search per 20 ms (×20 the cost for ≈ 1 dB); downloading orbits (TLS is a dependency); vector tracking (a different receiver, and it needs a fix first). | 2026-12-15 |
+| D70 | **Every GNSS option is in Settings > Decoder: gnss, and antenna power asks first there** (asked by Gustavo: "those options for command line must be also available at the Decoder: GNSS options, and everything I could use for it", "including the Bias-tee and a disclaimer about it putting power in the antenna"). The fields reuse the decoder-controls table (D39: saved as `dec_*`, Auto never applied); the four that act outside the decoder (NMEA output, RINEX orbits, Fix as locator, Antenna power) are applied by the interface (R6q.20). Antenna power is a check with a warning always shown and a confirmation before it turns on, never saved (D63). *Rejected:* a separate GNSS dialog (a second place to look; Settings already holds every decoder's options); saving the antenna power (D63: DC into whatever antenna is on next); restarting GNSS for every change (only the orbit file needs a new receiver, and that restart is hot). | 2026-12-15 |
+| D71 | **Every switch that turns the antenna power on asks first** (asked by Gustavo, 2026-12-15: "Yes, all ask", for the GNSS header's Bias-tee toggle and the Source section's *Bias T*, after D70 made the Settings field ask). One function, `askBiasTee`, behind the three: switching on shows the warning (R6q.20) and *Power on* / *Keep off*; the switch stays off until *Power on*; switching off is at once. Asked while GNSS runs, the warning adds *Put back as it was when GNSS stops* and *Power on* after GNSS stopped is refused (D63); asked outside GNSS it is the plain warning. `--bias-tee` stays without a question (typed on purpose, on the command line). *Rejected:* asking only in Settings (the header toggle sits one click from the satellites and is the one a newcomer reaches first); a question that remembers *Power on* for the run (a different antenna can be connected between two clicks). *Not changed:* an `rtl_tcp` client of the program's server can still set the bias-tee (command 0x0e) with no question: there is no one to ask on the far side; a follow-up to decide. | 2026-12-15 |
 | D72 | **The minimal view is the DVB-T2 strip, in every mode** (Gustavo, 2026-12-17, with a screenshot of it: "if it gets minimal that is what it must be"). The strip is the spectrum's 4 rows (band plan, trace, axis) over the band waterfall, and the sound's spectrum in its right quarter: `[ band 3/4 | sound 1/4 ]`. It is the same over every big view (TV, ADS-B, GNSS, a big picture, the emergency panel, and now the FT8 / FT4 dashboard and map and JS8 with Tones on), and the band view at its least takes that form: the spectrum never under 4 rows, the band view never under 9 (the strip's), the sound on its right whenever the audio panel is not under it. The sound's spectrum is one widget: where a strip carries it, the audio panel under it hides (levels and scope with it). `v` hides the sound everywhere. *Replaces* D61 revised's "only where no tone waterfall shows the sound". *Rejected:* the band view taking the strip form, and hiding the audio panel, whenever it is at its least (the rows the audio panel gives back make the band view more than its least, so the two would flip every frame); a second sound spectrum in the strip (the same picture twice on one screen). | 2026-12-17 |
 | D49 | **The receiver's rate is never lowered for a decoder; only raised when it is too low.** The decoder needs `bandwidth × 1.15` (room for the anti-alias filters). At or above that the rate stays (a HackRF at 20 MS/s keeps its 20 MHz view while DVB-T2 runs: the core reads only the 7.8 MHz it needs). Below it, the rate becomes the decoder's exact rate if the receiver can run it (no resampling at all), else the lowest rate the receiver can run above the need; a receiver that cannot reach the need does not start the decoder and says why ("DVB-T2 needs 9.0 MS/s; the RTL-SDR reaches 3.2 MS/s"), with the offer of a receiver that can, if one is plugged in. A hardware baseband filter (HackRF, MSi) is set to the narrowest that holds the bandwidth; rate and filter come back when the decoder stops. Each source states the rates it can run (`Source::sampleRateRanges`). *Rejected:* dropping to the exact rate always (Gustavo: "it will not drop … it will only sample the part it needs"); rates hard-coded per decoder in the interface (three special cases, the rest unguarded). | Gustavo (2026-12-09). |
 | D48 | **A decoder says what it needs; the program provides it.** `dec::InputSpec Decoder::input(double dialHz) const`: `iq` (complex samples) or audio; for audio the modulation (`mode`, `filterHz`, `shiftHz`, what `DecoderPlan` held); `channelHz` (the centre it wants, e.g. DVB-T2 snaps the dial to the TV channel); `bandwidthHz` (the spectrum it needs); `rate` (the exact rate it is given, S/s) and `block` (samples per call: the data always the same length); `dcInside` (the receiver's DC may sit in the channel: DAB, DVB-T2, ADS-B — else the receiver is tuned beside it when there is room). `processIq` then always receives `block` samples at `rate`, already centred: `centerHz` = `channelHz`. Decoders keep accepting other rates for programs that use the library directly. *Rejected:* a fixed list of rates in the program (every new decoder a new special case); the decoder tuning the receiver itself (decoders stay free of receiver code and run on files and tests). | Gustavo (2026-12-09): "apply it to all decoders". |
@@ -511,7 +529,7 @@ history with replay and `.cu8` saving; spectrum/waterfall snapshot PNG; `--backu
 **R25 Security (D31).** R25.1 No decoder or codec reads or writes out of bounds, loops forever or allocates without a
 bound on any input (fuzzed under ASan/UBSan). R25.2 No text from outside reaches the terminal, a file name, a CSV
 field or a log with control characters. R25.3 No file write follows a symlink or leaves a partial settings file; a
-backup can only restore `settings.ini` and `clock.txt`. R25.4 Network peers cannot hang the program or exhaust its
+backup can only restore `settings.ini`, `clock.txt` and `gnss.ini` (2026-12-15, D63). R25.4 Network peers cannot hang the program or exhaust its
 memory. R25.5 No shell sees data from outside.
 
 **R26 ADS-B (D44–D46).** R26.1 Mode S from IQ at any rate from 2 MS/s (RTL-SDR 2.048–3.2, HackRF 2–20). R26.2 CRC-24;
@@ -1277,6 +1295,422 @@ The sound's frequency axis keeps a label every 6 columns at least (`kAudioTickCo
 
 Measured: E90.
 
+## 6q. GNSS: GPS L1 C/A positioning (D62–D67)
+
+**In plain words.** Every GPS satellite sends on the same frequency, 1575.42 MHz. Each one repeats its own
+1023-chip pattern (its C/A code) every millisecond, and over it a slow 50 bit/s message that says where the
+satellite is and what time it is. The signal arrives about 20 dB *below* the noise. You find it only by
+multiplying the samples by the right code, at the right delay and the right Doppler shift, and adding up.
+TUIRadio's receiver does this in five steps, all in its own C++11 code (`libtuiradio-gnss`, `src/gnss/`):
+
+1. **Search** (acquisition): for each satellite, every code delay at once through FFTs, one Doppler bin after
+   another; several milliseconds are added together so weak satellites stand out.
+2. **Follow** (tracking): a delay-locked loop keeps the code aligned to a few metres; a frequency-locked loop
+   pulls the carrier in, then a phase-locked loop holds it; lock detectors and C/N0 say how well.
+3. **Read** (navigation data): find the 20 ms bit edges and the 6 s subframes, check the parity, decode the
+   orbit (ephemeris), the clock, the ionosphere model and UTC.
+4. **Measure** (pseudoranges): the time each signal left its satellite, against the receiver's own clock, is a
+   distance plus the receiver's unknown clock offset.
+5. **Solve** (PVT): with four or more satellites, weighted least squares gives position, velocity and time; DOP
+   says how good the geometry is, the residuals say how good the measurements are.
+
+GNSS is one more decoder kind (`--decoder gnss`, the decoder menu's *GNSS*). Like ADS-B it takes the main area:
+sky plot, C/N0 bars, satellite table, acquisition heatmap, tracking scopes, position panel, position scatter
+with accuracy circles, and the map. **P** gives the usual screen back.
+
+### 6q.1 Hardware
+
+| Receiver | GNSS | Rate | Bias-tee |
+|---|---|---|---|
+| RTL-SDR R820T / R820T2 / R828D (Blog V3, V4) | **yes** | 2.048 MS/s | `setBiasTee` (Blog V3/V4; other sticks have none) |
+| RTL-SDR E4000 | **yes** (its gap, 1.1–1.25 GHz, is below L1) | 2.048 MS/s | none |
+| RTL-SDR FC0012 / FC0013 | **no**: the tuner stops near 1.1 GHz | — | — |
+| HackRF One | **yes** | 2.048 MS/s (its baseband filter 1.75 MHz) | antenna port 3.3 V (`setAntennaPower`) |
+| MSi2500 / MSi001 | **yes** (L band, to 2 GHz) | 2.048 MS/s | **none**: power the antenna yourself (an inline bias-tee) |
+| rtl_tcp / TUIRadio server | if the far stick reaches L1 | 2.048 MS/s | rtl_tcp command `0x0e` |
+| SDRconnect (SDRplay RSP) | if the RSP reaches L1 | 2.048 MS/s | not forwarded |
+| ICOM transceivers | **no**: their top is 74.8 / 470 MHz | — | — |
+| IQ file (`--file`) | **yes**, if recorded at 1575.42 MHz, 2.048 MS/s | the file's | — |
+
+A receiver whose top frequency (with its converter) is below 1575.42 MHz refuses GNSS, saying so: *"GNSS
+cannot start on RTL-SDR …: it tunes up to 1100.00 MHz and the signal is on 1575.42 MHz."* (R6q.13). The
+GPS signal needs an **active antenna** (an LNA in the antenna, powered up the coax) for any real use: the
+bias-tee (antenna power) stays **off unless asked** (D63): the header's **Bias-tee** toggle or `--bias-tee`
+switch it on; the state from before GNSS is put back when it stops.
+
+### 6q.2 Scope of this step (D62)
+
+| Signal | Here | Why |
+|---|---|---|
+| GPS L1 C/A, PRN 1–32, LNAV | **yes**: acquired, tracked, decoded, in the fix | the task |
+| QZSS L1 C/A, PRN 193–202 | **yes**, ranging | same code family and LNAV format; visible in Asia-Pacific only |
+| SBAS L1, PRN 120–158 | **acquired, tracked, shown**; corrections not applied (P54) | same codes; its 250 sps rate-½ FEC messages are another decoder |
+| Galileo E1 | later (P53) | BOC(1,1) needs ≥ 4 MS/s, 4 ms codes with a secondary code, I/NAV with Viterbi FEC |
+| GLONASS L1OF | later (P55) | FDMA 1598–1606 MHz (outside a 2.048 MS/s window at L1), PZ-90, its own message |
+
+### 6q.3 Signal chain
+
+```mermaid
+flowchart LR
+  SDR["SDR at 1575.42 MHz\n2.048 MS/s\n(bias-tee if asked)"] --> CF["ChannelFeed (D50)\nstraight through:\nthe stick's own rate"]
+  CF --> CLEAN["hostile samples → 0\n(D31)"]
+  CLEAN --> EXC["Excision (R6q.12)\nWOLA FFT, carriers and\nspurs cut, 1 ms delay"]
+  EXC --> TRK["Tracking channels ×12\nE/P/L correlators\nDLL + FLL → PLL\nlock, C/N0"]
+  EXC --> SNAP1["1 ms snapshots\n(K blocks)"]
+  SNAP1 --> ACQ["Acquisition worker\nFFT code search ×\n500 Hz Doppler bins\nGamma threshold\n+ squared-signal refine"]
+  ACQ -- "PRN, code phase,\nDoppler" --> TRK
+  TRK -- "prompt I (1 ms)" --> NAV["LNAV\nbit sync, preamble,\nparity, subframes"]
+  NAV --> EPH["ephemeris, almanac,\nKlobuchar, UTC\n(range-checked)"]
+  TRK -- "code phase,\ncarrier phase" --> MEAS["Hatch-smoothed\npseudoranges,\ncarrier range rate\nevery 100 ms"]
+  EPH --> MEAS
+  MEAS --> PVT["weighted LSQ PVT\niono + tropo\nchi-square RAIM\nDOP, CEP, 2DRMS"]
+  PVT --> VIEW["immutable View\n(the screen)"]
+  PVT --> OUT["NMEA (PTY / TCP)\nlocator (opt-in)"]
+  EPH --> STORE["gnss.ini: almanac,\nephemeris, last fix,\ndrift per stick"]
+  STORE -. "warm / hot start" .-> ACQ
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> Search
+  Search --> PullIn: Gamma test passed
+  PullIn --> Track: 5 ms FLL for 300 ms, PLL holding
+  Track --> BitSync: one 20 ms edge bin ≥ 20 and ≥ 3× the next, within 6 s
+  BitSync --> Frame: a preamble whose 10 words all pass parity
+  Frame --> Ephemeris: subframes 1, 2, 3 with one IODE
+  Ephemeris --> Used: in the fix (above the mask, not dropped by RAIM)
+  Used --> Ephemeris: dropped by RAIM / below the mask
+  Track --> Search: lock < 0.2 or C/N0 < 25 dB-Hz for 1 s
+  BitSync --> Search
+  Frame --> Search
+  Ephemeris --> Search
+```
+
+Threads (D65): the decoder thread (D18) cleans, excises and tracks every channel and runs the 100 ms PVT
+epoch; an acquisition worker searches when asked (a condition variable, no polling) and hands results back
+through a mutex-guarded queue; the screen reads only the immutable View the decoder publishes (four a
+second). NMEA's listener thread waits in `poll()` on its socket and a wake pipe.
+
+### 6q.4 Exact rules
+
+**R6q.1 Input.** `iqInput(1575.42 MHz, 1.7 MHz, 2.048 MS/s, 20480, dcInside = true)`. The band is 1.7 MHz,
+not the code's ±1.023 MHz main lobe, so that band × `kInputGuard` (1.15) ≤ 2.048 MS/s and the stick's own
+2.048 MS/s passes the ChannelFeed without resampling (it costs about 0.3 dB of correlation). The receiver runs
+at exactly 2.048 MS/s (2048 samples a millisecond, radix-2 FFTs, D5); any other rate stops it with the status
+*"GNSS needs exactly 2.048 MS/s"*. Starting GNSS tunes the dial to 1575.42 MHz.
+
+**R6q.2 Codes.** C/A Gold codes from G1 = 1 + x³ + x¹⁰ and G2 = 1 + x² + x³ + x⁶ + x⁸ + x⁹ + x¹⁰ with the
+IS-GPS-200 phase taps for PRN 1–32, the G2 delays of IS-GPS-200 / ICD-QZSS for PRN 193–202 and of the SBAS
+standard (RTCA DO-229) for PRN 120–158.
+
+**R6q.3 Acquisition.** For each Doppler bin f (every 500 Hz, the grid aligned to multiples of 500 Hz so a
+satellite never falls between two bins' alias): the K 1-ms blocks are mixed by −f, multiplied in the frequency
+domain by the conjugate of the code's FFT, back-transformed, |·|² summed over K. Default K = 10; *Deep search*
+K = 40. Detection: the peak ÷ the mean of the grid against the Gamma(K) threshold for a false-alarm
+probability of 10⁻⁴ per search (`kDefaultPfa`). A found satellite's Doppler is then refined: the K blocks with
+the code wiped off are squared (removing the 50 bit/s BPSK) and searched coherently at 2f over ±240 Hz in 4 Hz
+steps, the peak interpolated by a parabola; measured error 1.5 Hz median at 45 dB-Hz, 4.4 Hz median / 13 Hz
+p90 at 36 dB-Hz (K = 10). Window: ±10 kHz by default; ±80 kHz for the first satellite on an unknown clock;
+±1.5 kHz around the predicted Doppler on a warm start (D64). Satellites already in a channel are not searched.
+
+**R6q.4 Tracking.** Early, prompt and late at ±0.5 chip, every loop updated each millisecond. DLL: normalised
+early-minus-late envelope, first order, 2 Hz, carrier aided. Carrier, three stages: (1) an optional 1 ms FLL
+pull-in (`pullInMs`, default 0: off); (2) a second-order FLL at 2 Hz on 5 ms sums (cross × dot of consecutive
+sums) for 300 ms, its integrator reset at its start; (3) a third-order PLL (Costas atan(Q/I)) at 15 Hz from
+then on, no FLL assist. Lock: the PLL's cos 2Δφ estimate on 10 ms coherent sums aligned to the bit edges,
+smoothed, over 200 ms; ≥ 0.5 locked, < 0.2 lost. C/N0 by the moments method (M2M4) over 200 ms. A channel
+with C/N0 below 25 dB-Hz or out of lock for 1 s (after a 1 s grace) returns to Search. A gap in the input
+(dropped decoder blocks, counted) advances code and carrier by the predicted rates and bumps the channel's
+continuity counter (R6q.6).
+
+**R6q.5 Navigation data.** Bit sync: a 20-bin histogram of prompt sign changes, accepted when the best bin has
+at least 20 changes and three times the second, within 6 s. Words: 30 bits, parity per IS-GPS-200 §20.3.5.2
+(D29*, D30* from the previous word). Inverting every bit, D29* and D30* included, gives the same data and the
+same parity, so no polarity search is needed (the PLL's half-cycle ambiguity is harmless). Frame: a preamble
+10001011 whose subframe's ten words all pass parity. TOW from the HOW; subframes 1–3 give the ephemeris and
+clock (IODC's low byte = IODE of subframes 2 and 3); subframe 4 page 18 the Klobuchar α/β and UTC; subframes 4
+and 5 the almanac. 10-bit weeks are read into the era around week 2560 (2019-04 to 2038-11). Every field is
+checked against its legal range before use; a subframe out of range is dropped and counted (D31).
+
+**R6q.6 Measurements.** Transmit time t_tx = TOW of the next subframe − 6 s + bits since it × 20 ms + whole
+milliseconds + code phase / 1.023 Mcps. The receiver's time starts as the first satellite's t_tx + 75 ms and is
+steered by the solved clock bias when it passes 1 ms. Pseudorange ρ = c · (t_rx − t_tx), Hatch-smoothed with
+the carrier phase over 100 epochs (10 s); the smoothing restarts when code and carrier disagree by more than
+50 m or the channel's continuity counter changed. Range rate from the carrier-phase change between epochs.
+The receiver's clock offset is first learnt only from a channel in bit sync (a false acquisition never gets
+there, so it cannot steer every later search).
+
+**R6q.7 Corrections.** Satellite position from the broadcast ephemeris (IS-GPS-200 Table 20-IV, Kepler solved to
+1e-12), Earth rotation over the signal's flight; satellite clock af0 + af1·Δt + af2·Δt² + relativistic
+F·e·√A·sin E − T_GD; Klobuchar ionosphere (IS-GPS-200 Figure 20-4); troposphere 2.47 m / (sin el + 0.0121)
+scaled by exp(−h / 8.5 km).
+
+**R6q.8 PVT.** At least four satellites with ephemeris above the elevation mask (default 10°; any elevation
+while no fix exists). Weight w = sin²(el) · 10^((C/N0 − 45) / 10), clamped to [0.05, 1]. Gauss–Newton from the
+last fix (else the Earth's centre), at most 10 iterations, stops under 1 mm. Velocity and clock drift from the
+range rates. DOP from (HᵀH)⁻¹ in east-north-up. σ from the weighted residuals (5 m with no redundancy).
+CEP ≈ 0.59 · (σ_E + σ_N), 2DRMS = 2 · √(σ_E² + σ_N²), from the covariance (approximate, said so). Integrity
+(RAIM-lite): with five or more satellites, Σ w·r² / σ₀² (σ₀ = 5 m, `priorSigma`) is tested against the
+chi-square limit for n − 4 degrees of freedom (Wilson–Hilferty, z = 3.09: 10⁻³ false alarms); on failure the
+satellite with the largest √w·|r| is dropped and the fix solved again, at most twice. A fix is published only
+if it converged, PDOP ≤ 20 and the height is between −500 m and 20 km (D66).
+
+**R6q.9 Starts.** Cold: no data; PRNs searched in sequence. Warm: almanac younger than 7 days, last fix and the
+stick's drift known: satellites predicted above −5° are searched first, ±1.5 kHz around their predicted
+Doppler (every third pass also the others). Hot: ephemeris younger than 4 h as well: the fix follows as soon as
+each satellite's TOW is read. All of it in `<config>/gnss.ini` (`Store::writeConfigFile`, 0600, write-then-rename,
+D13), saved every 30 s while there is something worth keeping and when GNSS stops; read as hostile text (D31):
+every field bounded by the message's own field ranges, NaN-safe. The drift is kept per receiver
+(`Source::deviceId`): another stick starts with an unknown clock.
+
+**R6q.10 Outputs.** NMEA 0183 GGA, RMC, GSA, GSV, VTG and ZDA once a second of the receiver's samples, talker
+GP, with checksums, to a pseudo-terminal (`--gnss-nmea pty`: its `/dev` path is printed; nobody reading
+drops the old sentences) or a TCP listener (`--gnss-nmea tcp:PORT` on 127.0.0.1, `tcp:ADDRESS:PORT` on another
+address by choice; at most 4 clients; nothing read from them; a client that does not keep up is dropped).
+*Use the GNSS fix as my position* (or `--gnss-set-locator`, the first fix) puts the fix's 6-character locator
+into the station's locator: the map centre, distances and reports (D66). Headless (`--headless N --decoder
+gnss`) does the same: events printed, NMEA, gnss.ini, the locator.
+
+**R6q.11 Recording.** The receiver's raw IQ, as the baseband recorder already writes it (`.cu8`: the Recorder's
+*Baseband (IQ .cu8)*, or *Save IQ*), holds a GNSS session at 2.048 MS/s; `--file NAME --center 1575.42M --rate 2048000
+--decoder gnss` plays it back through the whole chain (E95).
+
+**R6q.12 Interference.** Before acquisition and tracking, narrowband interference is cut (`gnss::Excision`):
+frames of 2048 samples, half overlapping, sqrt-Hann windowed (the two windows sum to exactly 1); the power
+spectrum averaged over about 32 frames; bins more than 10 dB over the median, ±2 bins, are zeroed (at most 10 %
+of the bins, the strongest); inverse FFT, overlap-add. The output lags the input by exactly 2048 samples
+(1 ms); the Receiver dates its samples that much earlier, so time and position are unchanged (E96). A C/A
+code has spectral lines every 1 kHz, so one carrier at the noise's level otherwise correlates with every PRN
+and gives a dozen false channels (the demo's stations near L1 did, E96); GPS itself is ~20 dB under the noise
+and never stands out. The header shows *interference cut: N bins (X dB)*.
+
+**R6q.13 Refusal.** A decoder whose input has a fixed channel above what the receiver tunes (`dialTop()`:
+the source's top plus a converter) is refused with both frequencies named (D49's refusal path: the decoder
+off, the reason in the snapshot, the rate untouched).
+
+**R6q.14 DC blocker.** Before the excision, the front end's DC offset is removed by a one-pole high-pass
+(time constant `kDcSeconds` = 10 ms, corner ≈ 16 Hz; `ReceiverOptions::dcBlock`, on). A zero-IF receiver's DC
+spike (the HackRF's: 2–3 LSB, E98) correlates with every C/A code through the code's 1 kHz spectral lines, and
+would otherwise show as a satellite on every PRN; the GPS signal, spread over 2 MHz, loses ≈ 10⁻⁵ of its power.
+
+**R6q.15 HackRF gain for GPS.** When GNSS starts on a HackRF, its gain stages are set for a weak signal: RF
+amplifier on (+14 dB, a lower noise figure), LNA 32 dB, VGA 50 dB (measured, E98: noise ≈ 7.5 LSB rms, no
+clipping; at the default LNA 16 / VGA 24 the noise is under 1 LSB and the 8-bit converter loses the weak
+signal). The previous stages (or auto gain) come back when GNSS stops; a change made during GNSS stands until
+then. Other receivers are left as they are (not measured).
+
+**R6q.16 Long searches.** (a) *Threshold*: the Gamma(K) tail is computed in log space (series below K + 1, a
+continued fraction above), so a search of K in the thousands has a right threshold (K = 1000, 327 680 cells,
+pfa 10⁻⁴: 1.208; the earlier direct sum underflowed to 1.000 and found every PRN). (b) *Code drift*: the
+sample clock and the mixer share one crystal, so at Doppler f the code peak slides by f / L1 × n samples per
+1 ms block; block k is moved back by round(k × that) before it is added (at −28 kHz over 1.5 s: 3 of 4
+satellites at 25 dB-Hz found, 0 of 4 without). (c) *Per-row CFAR*: each Doppler row's peak is compared with
+that row's own mean over all code phases, not the grid's: a narrowband leftover (a spur under the excision's
+10 dB) correlates with a code at every lag alike and raises one row's floor, while a satellite is one lag.
+(d) *Reference floor*: real noise is not white over seconds (the HackRF's: bursts, slow gain wander), and over
+4 s it put all 42 PRNs at 1.14–1.18 against a white-noise threshold of 1.101, with per-row CFAR too (E98). So
+the same samples are also searched with Gold codes of the same family that no system sends (`kReferenceFirst`
+1001…1008: G2 delays 3, 10, 20, 30, 40, 50, 60, 70, in none of GPS / SBAS / QZSS's tables; |R| ≤ 65 of 1023
+against every GPS code, checked by test). A satellite counts only if its excess over the threshold, (m − 1) /
+(thr − 1), is at least `kReferenceMargin` (1.5) times the highest of the last `kReferenceKeep` (4) reference
+codes'. On E98's recording the reference codes reached 1.157: all 42 "finds" were noise, and are refused. The
+receiver applies it in Deep search (each round of searches starts with one reference code); `gnss-probe scan`
+always (`--references N`, default 4).
+
+**R6q.17 Weak search (Deep search).** *Deep search* switches acquisition to `Acquisition::deepSearch`: T_c =
+10 ms coherent × up to `weakMs` (1000) ms. The 1 ms correlations of each 500 Hz row (code drift applied) are
+added coherently over each 10 ms block at sub-bins every 1 / (2 T_c) = 50 Hz across ±250 Hz; two sets are
+kept, the even and the odd 10 ms blocks, because a 50 bit/s bit edge falls in the same half of every 20 ms (one
+set is always clean); each set's |·|² is summed non-coherently and the better set is the result. Detection as
+R6q.16 (c), with K = weakMs / 20 and twice the cells. The Doppler window is what R6q.3 / D64 give; a wide
+window costs time (±80 kHz is about 10 s per PRN on one core), a narrow one (±1.5 kHz, a known clock) 0.2 s.
+Since a second of sky costs a second of waiting but a search costs only CPU, one Deep search collection is
+searched for as many PRNs as there are free channels, plus the round's reference code (normal searches stay one
+PRN per collection). Only narrow windows (a predicted Doppler) are batched: on a wide one a PRN goes alone,
+since a find applied minutes after its samples would have a stale Doppler and code phase. A running search
+gives up when the receiver stops (`Acquisition::setCancel`; a stop took 15 s before, 0.01 s now). At 23 dB-Hz this took 8 of 8 satellites in 7.6 s where one PRN per second held 2 in 30 s
+(E99).
+
+**R6q.18 Weak tracking.** A channel started from Deep search (`Channel::start(…, weak = true)`) never needs
+the carrier's phase, which a weak signal cannot give:
+- From the start a **first-order FLL** (`weakFllHz` 1 Hz; gain 4 Bₙ;
+  no rate integrator to wander on a noisy discriminator; a ground receiver's Doppler rate, < 1 Hz/s, leaves
+  < 0.1 Hz) on 5 ms sums, then on 10 ms sums aligned to the bits' halves once bit sync is known; the
+  discriminator is atan(cross / dot) of two consecutive sums, blind to a bit flip between them.
+- A **non-coherent DLL** (`weakDllHz` 0.5 Hz, (|E| − |L|) / (|E| + |L|)) on the same sums, carrier-aided.
+- **Energy bit sync**: for each of the 20 possible bit starts, |sum of 20 ms|² is added over `weakBitSyncMs`
+  (6 s); the start with the most energy (≥ `weakBitSyncRatio` 1.1 × the median) is the bit edge (a window
+  holding no edge adds up coherently). No phase lock is needed.
+- **Differential bits**: a bit is told by whether it flipped (the sign of the dot of two 20 ms sums); LNAV
+  parity does not mind the polarity, so the subframes decode as R6q.5.
+- **C/N0** by moments (M2M4) on the 5 / 10 ms sums; **lost** below `weakLossCn0` (16 dB-Hz) for `weakLossMs`
+  (3 s), after `kWeakGraceMs` (5 s) for the estimate to settle.
+- Its pseudo-range counts (`Channel::usable()`) once past bit sync with C/N0 over the loss level, unsmoothed
+  (no carrier phase to smooth with); the range rate comes from the FLL's frequency. A gap in the input
+  clears the weak sums and bit sync (no sum spans a gap). A find starts a weak channel only if its search
+  was a Deep search (the flag travels with the result, not the current setting).
+
+Measured on the simulator (E99): held at 20, 22 and 27 dB-Hz (code ≤ 0.075 chip, Doppler ≤ 4.2 Hz after 20 s),
+subframes read at 27 dB-Hz; a channel on an absent satellite is dropped in 10 s. The phase-locked loops of
+R6q.4 stay for channels from the normal search.
+
+**R6q.19 Fix without the navigation message (coarse time).** (`gnss/CoarseTime.h`, `gnss/Rinex.h`.)
+- *When*: an epoch with fewer than four satellites whose transmit time was read from the message, but five or
+  more tracked (phase locked, or weak past bit sync) with a usable orbit, a time (the computer's clock, or a
+  fix) and a rough place (the last fix from `gnss.ini`, else the station's locator).
+- *Orbits*: what `gnss.ini` keeps, and `--gnss-ephemeris FILE`: a RINEX 2.xx (type N) or 3.xx (N, system G,
+  J or M) navigation file. It is untrusted input: at most `kRinexMaxBytes` (8 MiB), `kRinexMaxLines`
+  (162 000) lines of at most 256 printable characters, `kRinexMaxRecords` (20 000) records, a version of 1–9;
+  a line cut short is refused (never read as zeros); every number parses whole and is finite; every
+  orbit passes the store's range check (`ephemerisPlausible`, R6q.8's ranges); a bad record is skipped, never
+  half used. GPS and QZSS (J01 = PRN 193) records are read, others skipped. For each PRN the healthy orbit
+  whose toe is nearest to now, within 4 hours, replaces the stored one.
+- *Solve* (van Diggelen, *A-GPS*, 2009): each code phase gives the transmit time modulo 1 ms; the strongest
+  satellite takes the value nearest its predicted transmit time, every other one keeps the predicted
+  difference to it (right while the place is within 150 km); then least squares on five unknowns: x, y, z,
+  the clock bias and the time error, whose column is each satellite's range rate. Accepted when it converges
+  with a height of −1 to 20 km, within 150 km of the guess, a time error under 120 s, and (six or more
+  satellites) residuals under 300 m; else not shown. No ionosphere or troposphere: ~10–20 m vertical.
+- *Shown* as "3D fix (coarse time: codes and stored orbits)" in the screen's header until a normal fix takes
+  over. NMEA is unchanged (GGA quality 1, GSA 3D).
+- Measured (E99): 5 satellites, clock 45 s off, guess 60 km away: 0.6 m horizontal, 8.8 m vertical, time
+  within 1.1 ms; a guess 500 km away is refused; end to end at 23 dB-Hz (no message read): a fix in 7.6 s,
+  within 10 m horizontally.
+
+**R6q.20 Settings > Decoder: gnss** (D70). While GNSS runs, the Settings panel's decoder section holds every
+GNSS option, the command line's included, so nothing needs a restart from a terminal:
+
+| Field | Values | Command line | Saved | Changed while GNSS runs |
+|---|---|---|---|---|
+| Deep search (weak) | Auto / On / Off | — | `dec_gnss_deep` | at once (R6q.17) |
+| NMEA output | `pty`, `tcp:PORT`, `tcp:ADDRESS:PORT`; empty = none | `--gnss-nmea` | `dec_gnss_nmea` | on **Apply GNSS**: the open output closed, the new one opened and said; a target `parseNmeaTarget` refuses is said and nothing opens |
+| RINEX orbits | a path; empty = none | `--gnss-ephemeris` | `dec_gnss_eph` | on **Apply GNSS**: read with R6q.19's caps; its orbits merged per PRN into what the receiver knows, the receiver restarted hot; what was found or why not, said |
+| Fix as locator | Auto / On / Off (Auto = the command line's flag) | `--gnss-set-locator` | `dec_gnss_setloc` | from the next fix |
+| Antenna power | a check (the bias-tee) | `--bias-tee` | never (D63) | **on only after a confirmation** that says what it does (below); off at once; put back when GNSS stops (D63) |
+| Use the fix | a button | — | — | the *Use the GNSS fix as my position* action: the fix's locator becomes the station's now |
+
+Under the fields, always shown: the **antenna power warning** — *"Antenna power (the bias-tee) puts 3.3–5 V DC on the antenna
+connector. Only for an active GPS antenna or an amplifier built to be fed through the coax: it can damage one
+that is not, and a DC-short antenna (loop, folded dipole, grounded whip) takes it straight. Put back as it
+was when GNSS stops."* — and the **rough place** coarse time uses (R6q.19): *"Rough place: locator XX (Setup or --locator)"*,
+or *"No rough place: set your locator (Setup) for coarse time"*. Turning the power on asks "Antenna power" with
+the same warning, *Power on* / *Keep off*; *Keep off* (or Esc) leaves it off. A receiver without a bias-tee says so.
+The same question guards the other two switches (D71): the GNSS header's **Bias-tee** toggle and the Source
+section's **Bias T** (outside GNSS without the *put back* sentence); each stays off until *Power on*.
+
+*Apply GNSS:* a text field reports every key typed, so typing only saves; the button applies the NMEA output
+and the orbit file if they differ from what the running GNSS uses (a partial port such as `tcp:1` or a partial
+path is never opened). The choices apply at once.
+
+```mermaid
+flowchart LR
+  T["Antenna power\nchecked"] --> Q{"confirm:\nwarning +\nTurn it on?"}
+  Q -->|Keep off / Esc| OFF["stays off"]
+  Q -->|Power on| R{"GNSS still\nrunning?"}
+  R -->|no| OFF
+  R -->|yes| ON["bias-tee on\n(put back at the stop, D63)"]
+  U["Antenna power\nunchecked"] --> OFF2["off at once"]
+```
+
+*Precedence:* a value given on the command line is the run's value and the field shows it; editing the field
+replaces it for the rest of the run and is saved (the command line wins again at the next start, if given).
+Saved values are untrusted text (D31): the NMEA target goes through `parseNmeaTarget`, the orbit file through
+`readRinexFile` (opened without blocking, refused unless a regular file, checked on the open file: a FIFO or a
+device would block the interface) and `parseRinexNav` (8 MiB, R6q.19), each time it is used.
+
+### 6q.5 The screen (D65)
+
+All Graphicx widgets (D30, `make check-no-render`), in `app::GnssPanel`:
+
+```
+╭─ GNSS ───────────────────────────────────────────────────────────────────────────────────────────────╮
+│ 3D fix, 8 satellites | 12 tracked | searching PRN 21 | hot start | 214 subframes | interference cut… │  header
+│╭ Sky ────────────╮╭ C/N0 dB-Hz ───────────────────────╮╭ Position ───────────────────────────────╮│
+││ PolarPlot: rings ││ BarChart, a colour per state,     ││ Fix, Latitude, Longitude, Height,       ││
+││ 30°/60°, 10° mask││ ┈ line at 35 dB-Hz                ││ Locator, Speed, Heading, DOP (H V P T G),││
+││ ● used ● data    │╰───────────────────────────────────╯│ Accuracy (CEP, 2DRMS, σ), UTC, GPS time, ││
+││ ○ predicted      │╭ Satellites (Table) ───────────────╮│ TTFF, Clock (the stick's ppm)            ││
+││ a click selects  ││ PRN State C/N0 El Az Doppler Code ││ [Use as my position] [ ] Deep search     ││
+│╰──────────────────╯│ Lock Resid  (a click selects)     │╰──────────────────────────────────────────╯│
+│╭ Acquisition ─────╮╭ Scopes ──────────────────╮╭ Fixes ──────╮ MapView: the fix, its trail          │
+││ Heatmap code ×   ││ prompt I/Q Scatter, E/P/L ││ Scatter E/N, │ (15 min), centred on the first fix   │
+││ Doppler (24 rows)││ bars, DLL Sparkline       ││ CEP + 2DRMS  │                                      │
+│╰──────────────────╯╰───────────────────────────╯╰──────────────╯                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Below 140 columns the parts are `Tabs`: *Sky* (sky, C/N0), *Signals* (table, heatmap, scopes), *Position*
+(position panel, scatter), *Map*. **p** toggles the radio's view; the spectrum stays as a strip above.
+Colours by state: used = good, frame / ephemeris = accent, tracking = text, searching / pull-in = warn,
+predicted = dim. Graphicx gained a general `PolarPlot`, a colour per `BarChart` bar plus a reference line, and
+circles in `Scatter` (§9).
+
+### 6q.6 Limits (stated, P53–P56)
+
+Measured on the simulator (E92–E94): acquisition 50 % detection at about 36 dB-Hz (K = 10) and 32.5 dB-Hz
+(Deep search, K = 40); tracking from a start within 15 Hz holds down to 30–32 dB-Hz (32: 10/10, 30: 6/10;
+from 40 Hz off, 34 dB-Hz 6/10); data needs about 30 dB-Hz. A real outdoor sky with an active antenna gives
+40–50 dB-Hz; indoors and with a passive antenna it mostly will not work. Cold start 21 s on the simulator (a
+frame every 30 s; the first subframe 1–3 decides); hot start 9.6 s. Single frequency, code only (Hatch
+smoothed), no SBAS corrections: about 3–5 m horizontal (95 %) expected under open sky; sub-metre on the
+simulator, which has no multipath. Pedestrian and car dynamics (the 15 Hz PLL). GPS and QZSS in the fix only.
+**Not yet measured on a real antenna** (P56; E97–E98: a VHF/UHF antenna indoors shows no satellite above ≈ 19 dB-Hz). Measured: E92–E96, E99. The throughput is about 1.6× real time on one core of an Apple
+M-class CPU (the simulator included).
+
+### 6q.7 Weak signals (D69, R6q.14–R6q.19)
+
+**In plain words.** A GPS satellite is about 20 dB under the noise even in the open; behind a wall, through an
+antenna not made for 1575 MHz, it can be 20 dB weaker still. The receiver can listen longer to pull it out:
+add up more milliseconds before deciding, follow it with slower, quieter loops, and work out the position
+without waiting 30 s for each satellite's orbit, taking the orbits from a file. Each step is tried first
+offline on a recording (`bin/gnss-probe`) and proven on the simulator.
+
+```mermaid
+flowchart LR
+  IQ["IQ 2.048 MS/s"] --> DC["DC blocker\nR6q.14"] --> EX["interference cut\nR6q.12"]
+  EX --> ACQ["acquisition\nR6q.3 / R6q.16"]
+  EX --> WACQ["Deep search: 10 ms coherent ×\nup to 1 s, two bit sets\nR6q.17"]
+  ACQ --> TRK["tracking\nR6q.4 / R6q.18"]
+  WACQ --> TRK
+  TRK --> NAV["read the message\n(~30 dB-Hz)"] --> PVT["fix\nR6q.9"]
+  TRK --> CT["coarse time fix:\ncode phases + orbits from a file\nR6q.19"]
+  F["--gnss-ephemeris FILE\n(RINEX nav)"] --> CT
+```
+
+| Simulator (E99) | Before | With Deep search (R6q.16–R6q.19) |
+|---|---|---|
+| Find | 36 dB-Hz at 50 % (K = 10), 32.5 (K = 40) | 21 dB-Hz found (10 ms × 2 s); 23 dB-Hz: 8 of 8 (1 s) |
+| Keep | 30–32 dB-Hz (phase lock) | 20, 22, 27 dB-Hz held (frequency lock) |
+| Read the message | ~30 dB-Hz | 27 dB-Hz (differential bits) |
+| Fix | needs the message: none at 27 dB-Hz in 30 s | 27 dB-Hz: 7.6 s; 23 dB-Hz (coarse time): 7.6 s; within 10 m H |
+
+```mermaid
+flowchart TB
+  S["same samples, 1 s"] --> P["search PRN a, b, c …"]
+  S --> R["search a code nobody sends
+(the noise floor)"]
+  P --> D{"excess ≥ 1.5 × the floor's
+and over Gamma(K)?"}
+  R --> D
+  D -->|yes| W["weak channel: FLL + DLL
+energy bit sync, differential bits"]
+  D -->|no| N["not found; next round"]
+  W --> C{"4 transmit times read?"}
+  C -->|yes| F["normal fix (R6q.9)"]
+  C -->|no, ≥ 5 tracked + orbits| CT["coarse-time fix (R6q.19)"]
+```
+
+**The probe.** `bin/gnss-probe record FILE S [--amp --lna --vga]` records a HackRF on L1 (antenna power off
+unless `--antenna-power`); `scan FILE [--ms K] [--coherent 10] [--references N]` searches every GPS and QZSS PRN
+over ±40 kHz the way the receiver does (DC blocker, excision, drift, per-row CFAR, the reference floor) and
+prints each PRN's margin and C/N0, or the weakest C/N0 that search could have found; `simulate FILE S CN0`
+writes a simulated sky to check it, and its orbits to FILE.nav (RINEX 3) for `--gnss-ephemeris`.
+
+**Limits.** The HackRF's crystal (±20 ppm, no TCXO) is the floor of long coherent integration (its drift over
+10 ms is a few Hz, inside one 50 Hz sub-bin; 20 ms would not be); an external 10 MHz reference on CLKIN raises
+it. A wide Doppler window makes Deep search slow (R6q.17). Coarse time needs orbits from outside: TUIRadio
+does not download them (TLS would be a dependency, D62).
+
 ## 6h. The decoder input contract (as built, D48–D50)
 
 **In plain words.** Every decoder tells the program what it needs: where the channel is, how wide it is, and the
@@ -1313,6 +1747,7 @@ flowchart LR
    | ISDB-T | 512/63/8 = 1.015873 MS/s | 450 kHz | the Brazilian channel within 150 kHz | no |
    | DAB | 2.048 MS/s | 1.54 MHz | the DAB channel near the dial | yes |
    | ADS-B | 4 MS/s, also 2.048 and 2.4 | 1.75 MHz | 1090 MHz | yes |
+   | GNSS | 2.048 MS/s only | 1.7 MHz | 1575.42 MHz (refused when the receiver tops out below it, R6q.13) | yes |
    | VDL2 | 2.048 MS/s | 350 kHz | 136.8125 MHz (the middle of its 10 channels) | no |
    | AIS | 240 kS/s | 64 kHz | 162.000 MHz (both channels) | no |
    | LoRa / Meshtastic | 4 × BW (125 / 250 kHz; Auto 500) | 1.5 × BW | the dial | no |
@@ -1379,7 +1814,10 @@ mouse capture, popups, `bindKey`, `onUnhandled`, `onLayout`, `autoFocus`, `clear
 (`addRow`, markers, colormap), `ListBox`, `Slider`, `Toggle`, `Panel`, `Label`, `StatusBar`, `Dialog`, `Menu`
 (checked items), `Tabs` (compact when narrow), `gfx::loadImageFromMemory` (slides), `savePng`, and
 `color.h` themes/colormaps, and `maps.h` `MapView` (setLines, markers with heading, label, detail, highlight
-and trail, setCenter, setSpanKm, setHome, setRings, onSelect; since v0.15.0, Graphicx `bff3bb9`). A Graphicx change
+and trail, setCenter, setSpanKm, setHome, setRings, onSelect; since v0.15.0, Graphicx `bff3bb9`), and for GNSS
+(§6q, 2026-12-15) `charts.h` `PolarPlot` (markers by azimuth / elevation with label, colour, filled, trail;
+rings, mask, selected, onSelect), `Scatter::Circle` (rings with labels, counted in the fitted range) and
+`BarChart::Bar` colours with `BarChart::reference`. A Graphicx change
 that alters these is a change to this program.
 
 ## 10. Validation evidence
@@ -1471,6 +1909,14 @@ All on 2026-11-25, macOS (Apple clang 21), unless stated.
 | E89 | Release binaries (D60, §1.3), macOS 27.2 on an M-series Mac (10 cores), Apple clang 21, GCC 15.2 cross (messense v15.2.0) | **`./env.sh`:** Homebrew route first: refused ("Your Xcode (26.4.1) … is too outdated"), hence the direct download: both tarballs' SHA-256 equal to the formulas' pins (aarch64 0f224db3…, x86_64 04746819…), unpacked in 7 s; each cross `g++` links a static C++ program with a thread; a second run skips both ("already in toolchains/"). **`make delivery` on macOS only:** 42 s (`-j10`), 0 warnings; `tuiradio-macos-universal` 22.4 MB (x86_64 + arm64; the slices 10.7 / 11.6 MB stripped, 12.3 MB unstripped arm64, symbols 19 154 → 353), `minos 11.0` on both slices, `otool -L`: IOKit, CoreFoundation, AudioToolbox, CoreAudio, libc++, libSystem only; `--version` runs natively and under Rosetta (`arch -x86_64`). The x86_64 slice was unsigned after `strip` (`codesign -v`: "not signed at all"), hence the ad-hoc `codesign`; now both slices `Signature=adhoc`. **First Linux builds ever (P1),** all three targets from a clean copy of `76148f6`: *before*, two failures: (1) the archives made with Apple's `ar` ("archive member … not a mach-o file": no symbol index for GNU `ld`), fixed by `AR` = the cross `ar`; (2) `src/dtv/Dvbt2Fec.cpp:99`: `std::string` without `#include <string>` ("has initializer but incomplete type"; clang's headers bring it in, libstdc++'s do not): fixed with Gustavo's yes (the include added; `Dvbt2Fec.cpp` compiles on both GCC cross compilers and clang, `test_dtv` 140 checks, 0 failed). *After*, with that include: `make delivery` 66 s, rc 0; `tuiradio-linux-x86_64` 15.9 MB (27.3 MB unstripped), `ELF 64-bit LSB executable, x86-64, … statically linked, for GNU/Linux 3.2.0, stripped`; `tuiradio-linux-arm64` 13.2 MB (24.0 MB), `ARM aarch64, … statically linked, for GNU/Linux 3.7.0, stripped`; the linker's glibc notes for `getaddrinfo` and `getpwuid` (P2). GCC's warnings, 133 over both architectures (never seen on clang): 64 `-Wignored-qualifiers` in `AacCfft.cpp`, 14 `AacPsDec.cpp`, 8 `UsbLinux.cpp`, 8 `Navtex.cpp`, the rest 1–4 per file (`-Wmaybe-uninitialized`, `-Wformat-truncation`, `-Warray-bounds` in `IcomSource.cpp:351`, a GCC false positive on `vector::push_back`). The Linux binaries were not run (no Linux machine here); CI runs `--version` on each native runner. The universal binary from the clean copy has the same SHA-256 as the one from the working tree (fbc5aa86…): the same sources give the same file. **`make` / `make check-static` after the Makefile change:** nothing rebuilt, the same compile line (`c++ -O2 -std=c++11 …`), `otool -L` unchanged; `CXXFLAGS=-g make delivery` compiles without `-g`. **`actionlint` 1.7.12:** 0 errors (its shellcheck pass not run: shellcheck not installed). **CI itself:** not run yet: it starts at the first pushed `v*` tag. |
 | E90 | Emergency panel (D61, §6p), macOS, M4 | **`test_emergency` 60 checks, 0 failed** (before the interface: 15 failed, every interface check): channels per region (14.300 first everywhere; 145.500 R1 / 146.520 R2; R2's first nine hold NOAA WX1 and 121.5); the region of Amsterdam, Moscow, Novosibirsk (R1), São Paulo, Honolulu, New York (R2), Sydney, Tokyo, Delhi (R3); CRC-16/MODBUS check value 0x4B37; the wrap found one character at a time, damaged, CRLF, lower-case checksum, cut off, over 64 KiB, compressed, without checksum, noise before `[WRAP:fn`; **64 KiB of markers in one feed: 0.3 ms, 2,185 blocks, none a form, 1,010 bytes kept**; 20 forms a minute; lines at 200 bytes, never inside a character, flushed after 5 s; the log (UTC file, control bytes gone, never through a symbolic link), forms (a hostile name stays in the folder, never over another file); the interface at 160 × 50 on the demo: the button first and red, inverted while open, `E` opens the panel (clock and REC drawn, Region 2 from GG66, the side lists gone), recording on, `1` tunes 14.300 USB with the squelch open, the log's OPEN / REC / TUNE, **`A` (AUTO) finds the demo's PSK125 and its wrapped ICS-213 is saved with a good checksum** (about 25 s of air), `M` form saved, the region button, narrow window (100 × 40) layout, leaving with `E` and `Esc` keeps the dial and the recording. **`test_ui_layout` 239, 0 failed**; `test_tone_waterfall` 92, 0 failed; Graphicx `make test` every program 0 failures (test_core 74). `make check-no-render`: clean. **Full `make test`: exit 0**, 48 programs, every one 0 failed but `test_ui_layout` 239 / 1 under the full run's load: the ADS-B 7700 timing check (P45's kind, not this change's widgets; 0 failed alone, and 1 of 2 runs alone). **Live:** not on the air (no emergency traffic to receive); the panel was checked on the demo band only. |
 | E91 | Emergency panel revised (D61 revised), macOS, M4 | **`test_emergency` 65, 0 failed**: an IC-7300's reach (24 kHz–74.8 MHz) puts 12 of R1's 18 channels first, 145.500 after; on the demo `6` tunes 156.800 and its row stays marked; at 160 × 50 the strip sits on the panel's top border with the sound's `2k` label at column 130 (the right quarter); Tones off at 160 × 50 the sound is in the audio panel (column 46), at 160 × 30 in the band view's right quarter (column 108, the side lists to its right). Before the fix, the same flow on Gustavo's IC-7300MK2 left the dial at 74.800.000 with no row marked (his screenshot). `test_ui_layout` 239, 0 failed; `test_tone_waterfall` 92, 0 failed. Full `make test`: exit 0, no FAIL in any program; `make check-no-render` clean. Live: not yet re-checked on the IC-7300. |
+| E92 | GNSS units (§6q), macOS, M4 | **`test_gnss` 64 checks, 0 failed**: the C/A octal table and the Gold property; LNAV parity with 1- and 2-bit errors, inverted words, the finder, round trips; Maidenhead (W1AW FN31pr, São Paulo GG66qk47); orbits (vis-viva); Klobuchar and troposphere; **acquisition**: 8 satellites at 45 dB-Hz all found, no false alarm on noise, ±80 kHz at 25 ppm; **50 % detection at about 36 dB-Hz (K = 10) and 32.5 dB-Hz (K = 40)** (40 dB-Hz K = 10: 29/30; 34 dB-Hz K = 40: 29/30); refined Doppler 1.5 Hz median at 45 dB-Hz, 4.4 Hz median / 13 Hz p90 at 36; **tracking** from 0.25 chip and 15 Hz off holds at 32, 40, 50 dB-Hz (32: 10/10, 30: 6/10; 40 Hz off: 34 dB-Hz 6/10), mean Doppler within 0.5 Hz, C/N0 within 1.5 dB; **PVT** exact within 1 mm, noisy fixes inside 2DRMS ≥ 95 %, DOP by hand, a 300 m outlier dropped by RAIM, 3 satellites no fix; store; NMEA (the textbook GGA *47); **excision**: white noise passes bit-exact 2048 samples late (worst 5e-7), a carrier 40 dB over the noise cut by 114 dB with 43 bins (2 %), the spread signal's correlation 0.94 (0.3 dB). |
+| E93 | GNSS end to end on the simulator (D67), macOS, M4 | **`test_gnss_e2e` 26 checks, 0 failed**, São Paulo (GG66qk47), 8 satellites at 45 dB-Hz, a 1.5 ppm clock, ionosphere on: **cold start TTFF 21.1 s, error E −0.26 / N −0.06 / U −0.18 m, GPS time 0.7 ns, speed 0.003 m/s, drift 1.500 ppm**; the store saved and read back; **hot start 6 minutes later with the computer's clock 0.4 s off: TTFF 9.6 s (limit 10: tight), H 0.68 m, U −1.21 m, 1.8 ns**; **the same hot start with three carriers 20–40 dB over the noise: TTFF 9.6 s, H 0.69 m, U −1.62 m; without the excision: no fix at all.** About 1.6× real time including the simulator. |
+| E94 | GNSS hostile input (D31), macOS, M4, ASan + UBSan | **`test_security_gnss` 9 checks, 0 failed, at scale 50**: 100 M random bits gave 0 subframes; 1 M flipped real subframes, 200 ephemerides still accepted (flips parity cannot see), all sane; 10 M random pages: 115,444 ephemerides, 2,008,017 almanacs, 54,198 iono/UTC accepted, every one finite; 1 M store mutations and 250 k random stores, nothing non-finite or impossible let in; an oversized store refused whole; 1 M PVT sets with NaN / inf / zero / duplicates, never a non-finite valid fix; 0.5 s of NaN / inf / 3e38 samples, then 6 satellites tracked within 6 s; NMEA under extreme values always checksummed and under 120 characters. No sanitizer report. Re-run after the excision (scale 5) with `test_gnss` and `test_gnss_e2e` under the sanitizers: 64 / 9 / 26, 0 failed, no report. |
+| E95 | GNSS in the application, macOS, M4 | **`test_gnss_app` 32, 0 failed**: the decoder refuses 2.4 MS/s with its reason, tracks 4 satellites in 4 s and says so; the screen from a known view (sky markers, bars with the 35 dB-Hz line, the table's order, locator GG66qk47, DOP, CEP 2.4 / 2DRMS 5.9 m, TTFF, scatter circles, map trail and centre, the 24-row heatmap, the scopes, a click selecting PRN 12); NMEA: targets parsed and 9 bad ones refused, TCP on 127.0.0.1 with 4 clients at most, every sentence checksummed, a gone client dropped, the port freed; the PTY: 2000 sends with nobody reading never block, a later reader gets fresh sentences. **`test_decoder_input` 37, 0 failed**: an R820T stick gets exactly 2.048 MS/s (no resampling) centred on L1; an FC0013 (1.1 GHz) is refused: *"it tunes up to 1100.00 MHz and the signal is on 1575.42 MHz"*. **The real binary on a recording**: a simulated sky written as `.cu8` (2.048 MS/s, 50 s), `tuiradio --file sky.cu8 --center 1575.42M --rate 2048000 --decoder gnss --headless 50 --gnss-nmea tcp:41555`: *"First fix in 21.1 s (cold start): −23.550523, −46.633301, … GG66qk47, 8 satellites, HDOP 1.1"*, feed 2.048 → 2.048 MS/s, 336 NMEA lines received by `nc`, GGA `2333.03125,S,04637.99868,W`. |
+| E96 | GNSS on the demo and the interface, macOS, M4 | Before the excision the demo (no GPS signal, but stations near 1575 MHz) showed **12 satellites tracked**; the receiver alone reproduced it: one carrier at the noise's level, 9–12 false channels; at +30 and +40 dB, 12 and 11. With the excision (D68): **0 false channels** for carriers at 0, +10, +30 and +40 dB, and 0 on pure noise; time and position unchanged (E93's 0.7 ns: the 1 ms delay taken out). **`test_ui_layout`**: the dial to L1, the bias-tee on, the header's Bias-tee toggle switches it, the sky and C/N0 drawn, *0 tracked* with *interference cut* on the demo, the Position and Signals tabs, p both ways, the bias-tee back off at the stop and when switching straight to ADS-B: **`test_ui_layout` 250, 0 failed**. **Found by this test:** after the GNSS tabs were clicked and GNSS stopped, Left / Right no longer tuned (DVB-T2's channel steps failed): Graphicx gave keys to a focused widget the layout had hidden; fixed there (Graphicx `test_core` 74 → 75, failing before the fix). `test_security_app` 78 (gnss.ini a config file, 0600, in backups). ASan + UBSan on `test_gnss_app` (the panel, NMEA, the decoder): 32, 0 failed, no report (container-overflow off: libgraphicx not instrumented, a known false positive). `make check-no-render` clean. |
+| E97 | GNSS on real hardware, first run, macOS, M4 (2026-12-15) | HackRF One (firmware 2024.02.1) on a **VHF/UHF antenna with its own amplifier**, not a GPS antenna; antenna power off; indoors, headless 180 s. **The real path works:** the HackRF at 9.143 MS/s, resampled to exactly 2.048 MS/s for GNSS, **0 gaps, 0 drops** in 180 s, DSP 7–9 %, level −32.6 dBFS, noise −69.5 dBFS steady (no interferer cut). **No satellite tracked** (0 in 180 s; the once-a-second status showed 80 different PRNs being searched: GPS, QZSS, SBAS), as expected: the antenna is linear and built for 30–1000 MHz, its amplifier for VHF/UHF. Positioning on the real sky is still open (P56): it needs an active GPS antenna outdoors. |
+| E98 | GNSS weak-signal probe, real HackRF (2026-12-15) | `gnss-probe record` 30 s, the same VHF/UHF antenna indoors, antenna power off, HackRF amp on, LNA 32, VGA 50 (R6q.15): level −26.7 dBFS, clipping 0.001 %, the DC spike 7.7 dB under the total (at VGA 30 the noise was ≈ 0.9 LSB: too low for the 8-bit converter). `scan`: 1 ms × 1 s, 0 of 42 PRNs (finds down to ≈ 23 dB-Hz); 1 ms × 4 s, all 42 over the white-noise threshold at 1.14–1.18 vs 1.101 — and the codes nobody sends at 1.157: noise, refused by the reference floor (R6q.16 d), 0 of 42; Deep search 10 ms × 2 s, 0 of 42 (finds down to ≈ 19 dB-Hz; best PRN 9 at −0.1 dB). Before the fixes of R6q.14/16, the threshold underflowed (every PRN "found") and the DC spike made a peak on every code. **No GPS signal above ≈ 19 dB-Hz reaches this antenna at this spot**: a GPS antenna (or this one outdoors) is the next step. |
+| E99 | GNSS weak signals on the simulator (2026-12-15; `test_gnss`, `test_gnss_e2e`) | Long search at K = 4000: threshold 1.1010 (was 1.000). 26 dB-Hz over 1.5 s on a crystal 18 ppm off: found, code within 0.05 chip; without the drift compensation 229 chips off and not found. Deep search 10 ms × 2 s: 21 dB-Hz found, Doppler within 27 Hz, a reference code on the same samples not found. Weak tracking: 20 / 22 / 27 dB-Hz held, code ≤ 0.075 chip, Doppler ≤ 4.2 Hz; 4 subframes in 40 s at 27 dB-Hz from differential bits; an absent satellite dropped in 10 s. Coarse time: 5 satellites, clock 45 s off, place 60 km off: 0.6 m H, 8.8 m V, 1.1 ms; 8 satellites 0.5 m, 11.6 m, 0.4 ms; place 500 km off: refused. End to end (8 satellites, hot start from the store): 27 dB-Hz with Deep search, a fix in 7.6 s (21.6 s before coarse time and batching), 2.4–6.6 m H after 30 s over runs (without Deep search: no fix in 30 s); 23 dB-Hz, no stored fix, the place from a guess 50 km off: a coarse-time fix in 7.6 s, 1.4–8.3 m H, 18–25 m V (without coarse time: no fix; one PRN per collection: 2 of 8 held in 30 s). Code review (independent): 8 defects fixed — stale batched finds on wide windows, a minutes-long stop (15.2 s → 0.01 s, tested), a cut RINEX line read as zeros, a blank-line memory blow-up (415 MB), an int overflow on a huge version, a 32-bit time overflow, the weak flag taken from the setting not the search, weak pseudo-ranges carrier-smoothed; each RINEX one has a test. |
 | E77 | SpeedX conversation | `test_speedx`: two `sxlink::Engine`s (N0CALL, N1CALL, HF-2750, `main` 84bc69b) exchange three datagrams one way (one an AX.25 UI frame), one the other way and a broadcast: 8 bursts in 14 s, every datagram delivered between the engines; their audio with noise at 15 dB through `SpeedxDecoder`: the CALL and ACCEPT (F4 floor short bursts) with both callsigns, 2 data bursts, 2 ACKs, the broadcast, all four datagrams whole and in order, the AX.25 frame as `N0CALL-1>APRS,WIDE1-1: >SpeedX link test` (APRS status); the same on the caller's thread, and at 44.1 kHz. FM data: a level-8 burst at 20 dB, its datagram. 20 s of noise: nothing. |
 | E78 | SpeedX SDR profiles from IQ | `speedx::Modulator::burstIQ` (sdr-25, sdr-100), resampled to 2.4 / 2.0 MS/s and put 200 kHz above the stick's centre: the data burst (level 6) and an ACK decoded, the datagram whole (SNR 35 / 39 dB as SpeedX measures it). The IQ path costs 16 % (sdr-25) to 45 % (sdr-100) of a core at 2–8 MS/s. |
 | E79 | SpeedX live (demo band) and cost | `bin/tuiradio --fresh --demo -f 14.110M --decoder speedx --headless 50`: the conversation decoded (CALL, ACCEPT, broadcast, data with the APRS frame and the text, reply, ACKs, BYE; SNR 21–27 dB) and again on the next loop. SpeedX's receiver on 10 s of 48 kHz noise: 1.1 s CPU (HF-2750, floor off), 3.4 s (floor on), 0.8 s (fm-data); decoding a floor burst takes it seconds (`FloorDemodulator::run` over the burst's span: its ±50 Hz preamble search), so on a busy channel the decoder runs behind (8–20 s on the demo, caught up in the gaps) — the reason it has a thread and a queue of its own (P43). Before that thread, the program's decoder queue dropped blocks (headless: "decoder behind 1070") and the bursts arrived torn. |
@@ -1538,6 +1984,10 @@ All on 2026-11-25, macOS (Apple clang 21), unless stated.
 | P49 | ~~DATV: H.264 Main / High not decoded~~ **Closed 2026-12-11 (D57, E86):** progressive Main and High decode bit-exactly; High CABAC through DVB-S2 shows every picture the decoder alone gives. Interlaced H.264 (fields, MBAFF) stays refused. |
 | P50 | DATV: no live off-air signal yet. 2026-12-11, the HackRF with Gustavo's outside antenna, `--decoder datv` 5 s each on 436–438 MHz, 1240–1300 MHz every 2 MHz and 2390–2400 MHz: no DATV anywhere (narrow carriers only), and no false lock; QO-100 needs a dish and an LNB. Verified on the modulator in `src/dtv/DatvTx` through the decoder (`test_datvtv`, `test_datv`); the 8PSK / APSK constellations only against that modulator. | A recording of a real DVB-S2 signal (QO-100 beacon) through `--iq-file`. |
 | P51 | **The NBEMS modes MT63, Olivia, Contestia, MFSK, THOR and PSK-R are not decoded** (D61): MT63-2000L is NBEMS's VHF default and Olivia 8/500 its HF one, so an emergency net in those modes is heard but not read. | Port MT63 and Olivia next (each a modem of its own, with tests from fldigi-compatible signals). |
+| P53 | **Galileo E1 is not received** (D62): BOC(1,1) needs at least 4 MS/s and a 4 MHz band, its 4 ms codes carry a secondary code, its I/NAV message needs a Viterbi decoder. | A 4.096 MS/s path (HackRF, MSi2500) and E1-B/C codes, then I/NAV. |
+| P54 | **SBAS corrections are not applied**: SBAS satellites are acquired, tracked and shown, but their 250 sps rate-½ messages (fast and long-term corrections, ionospheric grid) are not decoded. | An SBAS message decoder (Viterbi) and the corrections in the PVT. |
+| P55 | **GLONASS L1OF is not received**: FDMA 1598–1606 MHz is outside a 2.048 MS/s window at L1; PZ-90 frame and its own message. | A second channel at 1602 MHz (HackRF at 8+ MS/s, or a second tuning). |
+| P56 | **GNSS not yet measured on a real sky.** E97 ran the real HackRF path (clean) but on a VHF/UHF antenna: no satellite. Every positioning number in E92–E96 is from the simulator (white noise, no multipath, no front-end filter, no real oscillator wander) and the app's real paths (the ChannelFeed, a file played back, the demo). Expected outdoors with an active antenna on an R820T stick: 40–50 dB-Hz, a cold fix in 30–60 s, 3–5 m (95 %). | A recording or a live run with an active antenna (Gustavo's), compared with a phone's fix. |
 
 ## 12. Plan: the next phases
 

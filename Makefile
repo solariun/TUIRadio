@@ -10,6 +10,7 @@
 #   build/lib/libtuiradio-msisdr.a    src/msisdr            MSi2500/MSi001 driver (needs -usb)
 #   build/lib/libtuiradio-dsp.a       src/dsp               demodulators, RDS, spectrum, demo band
 #   build/lib/libtuiradio-decoders.a  src/decoders          CW, RTTY, PSK, NAVTEX, DSC, Hell (+ encoders)
+#   build/lib/libtuiradio-gnss.a      src/gnss              GPS L1 C/A receiver: acquisition, tracking, LNAV, PVT, sky simulator
 #   build/lib/libtuiradio-audio.a     src/audio             sound out (AudioQueue / ALSA / pipe)
 #   build/lib/libtuiradio-icom.a      src/icom              ICOM transceivers: CI-V, network remote, USB serial + sound in
 #   build/lib/libspeedx.a             external/SpeedX       SpeedX's PHY, link formats, streaming receiver (MIT)
@@ -90,6 +91,7 @@ SDRC_SRCS     := $(wildcard src/sdrconnect/*.cpp)
 CODECS_SRCS   := $(wildcard src/codecs/*.cpp)
 ICOM_SRCS     := $(wildcard src/icom/*.cpp)
 DTV_SRCS      := $(wildcard src/dtv/*.cpp)
+GNSS_SRCS     := $(wildcard src/gnss/*.cpp)
 APP_SRCS      := $(wildcard src/app/*.cpp)
 GFX_SRCS      := $(wildcard $(GRAPHICX)/src/*.cpp)
 # SpeedX (MIT, the submodule external/SpeedX): its physical layer, the link's
@@ -125,10 +127,11 @@ LIB_SDRC     := $(B)/lib/libtuiradio-sdrconnect.a
 LIB_CODECS   := $(B)/lib/libtuiradio-codecs.a
 LIB_ICOM     := $(B)/lib/libtuiradio-icom.a
 LIB_DTV      := $(B)/lib/libtuiradio-dtv.a
+LIB_GNSS     := $(B)/lib/libtuiradio-gnss.a
 LIB_GFX      := $(B)/lib/libgraphicx.a
 LIB_SPEEDX   := $(B)/lib/libspeedx.a
 LIB_MTX      := $(B)/lib/libmtx.a
-LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC) $(LIB_ICOM)
+LIBS         := $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_DSP) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_AUDIO) $(LIB_SDRC) $(LIB_ICOM)
 
 TESTS    := $(patsubst tests/%.cpp,bin/%,$(wildcard tests/test_*.cpp))
 EXAMPLES := $(patsubst examples/%.cpp,bin/example-%,$(wildcard examples/*.cpp))
@@ -150,6 +153,7 @@ $(LIB_SDRC): $(call obj,$(SDRC_SRCS))
 $(LIB_CODECS): $(call obj,$(CODECS_SRCS))
 $(LIB_ICOM): $(call obj,$(ICOM_SRCS))
 $(LIB_DTV): $(call obj,$(DTV_SRCS))
+$(LIB_GNSS): $(call obj,$(GNSS_SRCS))
 $(LIB_GFX): $(call obj,$(GFX_SRCS))
 $(LIB_SPEEDX): $(call obj,$(SPEEDX_SRCS))
 $(LIB_MTX): $(call obj,$(MTX_SRCS))
@@ -160,7 +164,7 @@ $(B)/lib/%.a:
 
 # Link order: users before what they use (decoders need dsp's FFT and the
 # codecs: DAB+ and DRM AAC, DAB MP2).
-$(BIN)/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+$(BIN)/tuiradio: $(APP_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p $(BIN)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -168,9 +172,9 @@ examples: $(EXAMPLES)
 
 bin/example-%: $(B)/examples/%.o $(LIBS)
 	@mkdir -p bin
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_AUDIO) $(LIB_ICOM) $(SYSLIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_AUDIO) $(LIB_ICOM) $(SYSLIBS) -o $@
 
-tools: bin/rtl-probe bin/hackrf-probe bin/msi-probe bin/mapgen bin/dvbt2-testfile
+tools: bin/rtl-probe bin/hackrf-probe bin/msi-probe bin/mapgen bin/dvbt2-testfile bin/gnss-probe
 
 bin/rtl-probe: $(B)/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 	@mkdir -p bin
@@ -178,13 +182,13 @@ bin/rtl-probe: $(B)/tools/rtl-probe.o $(LIB_RTLSDR) $(LIB_USB)
 
 # The interface test runs the whole program's screen offscreen (Graphicx
 # TestScreen): it links the app (without main.o) and every library.
-bin/test_ui_layout: $(B)/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_ui_layout: $(B)/tests/test_ui_layout.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The security test feeds hostile files, peers and text to the app's own
 # code (Store, Source, SafeText, Options): it links the app too.
-bin/test_security_app: $(B)/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_security_app: $(B)/tests/test_security_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -231,43 +235,48 @@ bin/codec2-cbgen: tools/codec2-cbgen.cpp
 	$(HOSTCXX) -std=c++11 -O2 -Wall -Wextra $< -o $@
 
 # The file readers (JSON, band plans, bookmarks): app code, no screen.
-bin/test_files: $(B)/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_files: $(B)/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The network server (rtl_tcp, discovery) against TUIRadio's own rtl_tcp client.
-bin/test_icom: $(B)/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_icom: $(B)/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The decoders at 2.048 and 20 MS/s through the whole Radio: links the app.
-bin/test_rates: $(B)/tests/test_rates.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_rates: $(B)/tests/test_rates.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_decoder_input: $(B)/tests/test_decoder_input.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_decoder_input: $(B)/tests/test_decoder_input.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_server: $(B)/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+# GNSS in the application (the screen, NMEA out): links the app like the above.
+bin/test_gnss_app: $(B)/tests/test_gnss_app.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_tvbadge: $(B)/tests/test_tvbadge.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_server: $(B)/tests/test_server.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+bin/test_tvbadge: $(B)/tests/test_tvbadge.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The emergency panel (D61): its logic and the interface.
-bin/test_emergency: $(B)/tests/test_emergency.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_emergency: $(B)/tests/test_emergency.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The tone waterfall (D58): its rows, the decodes' colours, the interface.
-bin/test_tone_waterfall: $(B)/tests/test_tone_waterfall.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_tone_waterfall: $(B)/tests/test_tone_waterfall.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_datvtv: $(B)/tests/test_datvtv.o $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_AUDIO)
+bin/test_datvtv: $(B)/tests/test_datvtv.o $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_AUDIO)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -280,12 +289,17 @@ bin/hackrf-probe: $(B)/tools/hackrf-probe.o $(LIB_HACKRF) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# GPS at the antenna (spec §6q.7, phase 0): record from a HackRF, search every PRN with long integration.
+bin/gnss-probe: $(B)/tools/gnss-probe.o $(LIB_GNSS) $(LIB_DSP) $(LIB_HACKRF) $(LIB_USB)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 bin/msi-probe: $(B)/tools/msi-probe.o $(LIB_MSISDR) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
 # The README's pictures: the real interface offscreen on the demo band.
-bin/screenshots: $(B)/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/screenshots: $(B)/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -295,7 +309,7 @@ screenshots: bin/screenshots
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.
-bin/test_reconnect: $(B)/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+bin/test_reconnect: $(B)/tests/test_reconnect.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
@@ -313,7 +327,7 @@ bin/test_msisdr: $(B)/tests/test_msisdr.o $(LIB_MSISDR) $(LIB_USB)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-bin/test_%: $(B)/tests/test_%.o $(LIB_DECODERS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM)
+bin/test_%: $(B)/tests/test_%.o $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 

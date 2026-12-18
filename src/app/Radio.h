@@ -40,6 +40,7 @@
 #include "../decoders/Decoder.h"
 #include "../decoders/Heard.h"
 #include "../decoders/Js8.h"
+#include "../decoders/Gnss.h"
 #include "../dsp/AudioAnalyzer.h"
 #include "../dsp/AutoMode.h"
 #include "../dsp/ChannelFeed.h"
@@ -202,7 +203,7 @@ public:
     void setPpm(double ppm);
     void setStereo(bool on);
     void setDeemphasis(double us);
-    void setBiasTee(bool on);
+    bool setBiasTee(bool on);  // false: this receiver has no bias-tee (the setting is kept)
     // The Settings panel's options (each kept in settings()).
     bool setSampleRate(double hz);        // re-centres and re-tunes; false if the source refused
     void setDirectSampling(int mode);     // 0 off, 1 I, 2 Q
@@ -262,6 +263,11 @@ public:
     double adsbMessageRate() const;  // Mode S messages a second (0 when off)
     // JS8: band activity, stations and messages (empty when JS8 is off).
     std::shared_ptr<const dec::Js8View> js8View() const;
+    // GNSS (D62): the receiver's view (satellites, fix, scopes) and the data
+    // a warm / hot start needs, for gnss.ini (null when GNSS is off / before
+    // there is any).
+    std::shared_ptr<const gnss::View> gnssView() const;
+    std::shared_ptr<const gnss::StoreData> gnssStore() const;
     // Digital TV (ISDB-T): the picture due now (timed against the sound the
     // sound card plays; null until one is decoded or when another decoder
     // runs), and the receiver's details, copied about twice a second.
@@ -510,6 +516,8 @@ private:
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsb_;  // mutex_
     double adsbRate_ = 0;                                          // mutex_
     std::shared_ptr<const dec::Js8View> js8_;                      // mutex_
+    std::shared_ptr<const gnss::View> gnss_;                       // mutex_
+    std::shared_ptr<const gnss::StoreData> gnssStore_;             // mutex_ (kept after GNSS stops: the last to save)
     bool adsbHasHome_;                                           // mutex_
     double adsbLat_, adsbLon_, adsbCopiedAt_;                    // mutex_ (adsbCopiedAt_: decoder thread)
     std::vector<dec::Decoder::EncodedImage> images_;             // mutex_

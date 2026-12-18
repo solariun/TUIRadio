@@ -126,6 +126,7 @@ const Row kLora[] = {{"LoRa APRS (EU) SF12", 433775}, {"LoRaWAN EU 868.1", 86810
 const Row kDstar[] = {{"DV calling IARU R1 2 m", 145375}, {"DV calling IARU R1 70 cm", 433450},
                       {"DV simplex US 2 m", 145670}};
 const Row kAdsb[] = {{"ADS-B / Mode S", 1090000}};
+const Row kGnss[] = {{"GPS L1 C/A", 1575420}};  // (kHz)
 
 std::vector<Channel> ftx(const std::vector<dec::FtxDial>& d) {
     std::vector<Channel> v;
@@ -198,6 +199,7 @@ std::vector<Channel> make(dec::Kind k) {
             return v;
         }
         case dec::Kind::Datv: return ROWS(kDatv);
+        case dec::Kind::Gnss: return ROWS(kGnss);
         default: return std::vector<Channel>();  // SpeedX, MTX: none yet
     }
 }
@@ -243,6 +245,7 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Isdbt: return "Brazil ISDB-Tb channels (VHF 7-13, UHF 14-51)";
         case dec::Kind::Dvbt2: return "Europe TV channels (VHF 5-12, UHF 21-48)";
         case dec::Kind::Datv: return "DATV (QO-100 with an LNB)";
+        case dec::Kind::Gnss: return "GPS L1 C/A: an active antenna on the bias-tee";
     }
     return std::string();
 }

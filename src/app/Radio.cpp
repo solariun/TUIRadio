@@ -104,6 +104,12 @@ double steadySeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+std::string fmtMhz(double hz) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.2f MHz", hz / 1e6);
+    return b;
+}
+
 }  // namespace
 
 const int Radio::kRetrySeconds;
@@ -641,10 +647,10 @@ void Radio::setPpm(double ppm) {
     source_->setPpm(ppm);
 }
 
-void Radio::setBiasTee(bool on) {
+bool Radio::setBiasTee(bool on) {
     std::lock_guard<std::mutex> lock(mutex_);
     settings_.biasTee = on;
-    source_->setBiasTee(on);
+    return source_->setBiasTee(on);
 }
 
 bool Radio::setSampleRate(double hz) {
@@ -790,6 +796,7 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     if (on) decoderRefused_.clear();
     decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
+    gnss_.reset();
     video_.reset();
     tv_.reset();
     decoderAudio_ = on && dec::hasOwnSound(kind);   // (its own sound replaces the receiver's)
@@ -954,6 +961,16 @@ bool Radio::varaConfirmed() const {
 std::shared_ptr<const std::vector<dec::AdsbAircraft> > Radio::adsbAircraft() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return decoderOn_ && decoderKind_ == dec::Kind::Adsb ? adsb_ : std::shared_ptr<const std::vector<dec::AdsbAircraft> >();
+}
+
+std::shared_ptr<const gnss::View> Radio::gnssView() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ && decoderKind_ == dec::Kind::Gnss ? gnss_ : std::shared_ptr<const gnss::View>();
+}
+
+std::shared_ptr<const gnss::StoreData> Radio::gnssStore() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return gnssStore_;
 }
 
 std::shared_ptr<const dec::Js8View> Radio::js8View() const {
@@ -1448,6 +1465,17 @@ void Radio::applyDecoderInput() {
         applyAudioDecoderInput(spec);
         return;
     }
+    // A fixed channel above what the receiver tunes (GNSS on an FC0012 / FC0013
+    // stick, D63): refused, saying so.
+    if (spec.channelHz > 0 && spec.channelHz > dialTop()) {
+        decoderRefused_ = std::string(dec::kindTitle(decoder_->kind())) + " cannot start on " + printable(source_->name(), false, 60) +
+                          ": it tunes up to " + fmtMhz(dialTop()) + " and the signal is on " + fmtMhz(spec.channelHz) + ".";
+        ++decoderRefusals_;
+        decoder_.reset();
+        decoderWanted_ = false;
+        decoderActive_ = false;
+        return;
+    }
     const RatePlan plan = planRate(spec, source_->sampleRateRanges(), source_->sampleRate());
     if (!plan.ok) {
         decoderRefused_ = std::string(dec::kindTitle(decoder_->kind())) + " cannot start on " +
@@ -1751,6 +1779,13 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             std::lock_guard<std::mutex> lock(mutex_);
             js8_ = v;
             for (size_t i = 0; i < js8Lines.size(); ++i) keepToneDecode(js8ToneDecode(js8Lines[i]));
+        }
+        if (dec::GnssDecoder* g = dynamic_cast<dec::GnssDecoder*>(decoder_.get())) {
+            std::shared_ptr<const gnss::View> v = g->view();
+            std::shared_ptr<const gnss::StoreData> st = g->storeSnapshot();
+            std::lock_guard<std::mutex> lock(mutex_);
+            gnss_ = v;
+            if (st) gnssStore_ = st;
         }
         if (dec::AdsbDecoder* a = dynamic_cast<dec::AdsbDecoder*>(decoder_.get())) {
             const double now = steadySeconds();

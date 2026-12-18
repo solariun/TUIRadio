@@ -99,6 +99,8 @@
 #include "../decoders/IsdbtTv.h"
 #include "../decoders/Dvbt2Tv.h"
 #include "TvBadge.h"
+#include "GnssPanel.h"
+#include "GnssLink.h"
 #include "../decoders/Rtty.h"
 #include "../dsp/Propagation.h"
 #include "../dsp/SpectrumTools.h"
@@ -150,6 +152,17 @@ const int kToolbarFilters = 8;
 // The spectrum and waterfall strip over a full view (p): its rows, the
 // spectrum's share.
 const int kStripRows = 9, kStripSpectrumRows = 4;
+// GNSS in Settings (R6q.20, D63): the antenna power field and its warning.
+const char* const kAntennaPowerLabel = "Antenna power";
+// D71: every switch that turns it on asks with this; while GNSS runs, the
+// put-back sentence too.
+const char* const kBiasTeeWarning =
+    "Antenna power (the bias-tee) puts 3.3-5 V DC on the antenna connector. Only for an active GPS antenna or an amplifier built to "
+    "be fed through the coax: it can damage one that is not, and a DC-short antenna (loop, folded dipole, grounded "
+    "whip) takes it straight.";
+const char* const kGnssBiasPutBack = " Put back as it was when GNSS stops.";
+const std::size_t kGnssNoteMax = 300;     // a said orbit-file note (it holds a path)
+const std::size_t kLocatorShownMax = 10;  // a locator in a note
 // The strip's sound spectrum on its right (tone waterfall not shown): 1 of 4 parts.
 const int kStripBandParts = 3, kStripAudioParts = 1;
 // The sound's frequency axis: at most 8 divisions, a label every 6 columns at least ("1.5k" and a gap).
@@ -343,6 +356,18 @@ struct Ui::Impl {
     std::vector<std::uint32_t> adsbMarkerIcao;  // adsbMap.markers[i] -> address
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsbShownTable;
     bool adsbScreen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Adsb && adsbFull; }
+    // GNSS (p, D65): the sky, the signals, the position and the map in place
+    // of the spectrum.  The bias-tee is turned on for the active antenna and
+    // put back as it was at the stop (D63); what the receiver learnt goes to
+    // gnss.ini every kStoreSeconds and at the stop (warm / hot starts).
+    GnssPanel gnssPanel;
+    bool gnssFull = true;
+    int gnssBiasBefore = -1;              // the bias-tee before GNSS started (-1: GNSS not running)
+    GnssLink gnssLink;
+    bool gnssScreen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Gnss && gnssFull; }
+    void updateGnss(const Theme& t);
+    void startGnss(DecoderPlan& plan);
+    void stopGnss();
     void loadAdsbMap();
     void updateAdsb(const Theme& t);
     // JS8 (p): JS8Call's main window, read only: band activity (the text at
@@ -664,6 +689,18 @@ struct Ui::Impl {
     std::function<void(dec::Decoder&)> controlsSetup(dec::Kind kind) const;
     void applyDecoderValues();           // to the running decoder, its resets, the store
     void loadDecoderValues();
+    // GNSS in Settings (R6q.20): the run's values (the command line's until
+    // the field is edited), applying one while GNSS runs, antenna power.
+    bool setGnssBias = false;
+    std::string gnssNmeaTarget() const;
+    std::string gnssOrbitFile() const;
+    bool gnssSetsLocator() const;
+    std::string gnssLocator() const;
+    void applyGnssOption(const std::string& key);
+    void applyGnssTexts(bool tell = true);        // [ Apply GNSS ]: the NMEA output and orbit file, if changed
+    std::string gnssAppliedNmea, gnssAppliedEph;  // what the running GNSS uses
+    void askGnssBias();
+    void askBiasTee();                // D71: on only after the warning and Power on
     std::function<void(dec::Decoder&)> rttySetup() const;
     void applyRtty();                 // to the running decoder, its resets, the store
     // Auto + lock: the pair the decoder found, centred on 1500 Hz by moving the dial
@@ -1127,6 +1164,7 @@ void Ui::Impl::toggleTsRecording() {
 
 void Ui::Impl::startDecoder(dec::Kind kind) {
     if (radio.tsRecording()) toggleTsRecording();  // (a recording belongs to one multiplex)
+    if (kind != dec::Kind::Gnss && gnssBiasBefore >= 0) stopGnss();  // (GNSS to another decoder: its bias-tee back, gnss.ini saved, NMEA closed)
     // Each decoder listens in the mode it needs; the dial stays where it is
     // (the spectrum marks where the signal should sit: dial + the decoder's
     // audio centre).
@@ -1145,6 +1183,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
             mine(d);
         };
     }
+    if (kind == dec::Kind::Gnss) startGnss(plan);
     radio.setDecoder(true, kind, plan.setup);
     savePictureIfAny();
     varaSelected = -1;
@@ -1285,6 +1324,7 @@ void Ui::Impl::tvTick() {
 }
 
 void Ui::Impl::stopDecoder() {
+    if (gnssBiasBefore >= 0) stopGnss();
     if (radio.tsRecording()) toggleTsRecording();
     radio.setCenterOnDial(false);
     savePictureIfAny();
@@ -3016,7 +3056,14 @@ void Ui::Impl::build() {
     wfRange.step = 1;
     wfRange.format = [](double v) { return fmt("%.0f dB", v); };
     stereo.onChange = [this](bool on) { radio.setStereo(on); };
-    biasTee.onChange = [this](bool on) { radio.setBiasTee(on); };
+    biasTee.onChange = [this](bool on) {
+        if (!on) {
+            radio.setBiasTee(false);
+            return;
+        }
+        biasTee.checked = false;  // (stays off unless confirmed, D71)
+        askBiasTee();
+    };
 
     headerBack.border = Border::None;
     Slider* sliders[] = {&volume, &squelch, &gain, &bandwidth, &zoom, &wfFloor, &wfRange};
@@ -3529,7 +3576,8 @@ void Ui::Impl::buildLayout() {
                           .add(column().add(strip(), fixed(kStripRows)).add(adsbArea, flex()))
                           .add(column().add(strip(), fixed(kStripRows)).add(tvArea, flex()))
                           .add(bigPage(js8Area))
-                          .page([this]() { return adsbScreen() ? 1 : tvScreen() ? 2 : js8Screen() ? 3 : 0; });
+                          .add(column().add(strip(), fixed(kStripRows)).add(gnssPanel.layout(), flex()))
+                          .page([this]() { return adsbScreen() ? 1 : tvScreen() ? 2 : js8Screen() ? 3 : gnssScreen() ? 4 : 0; });
     // The side bar: the lists, and the Settings panel (a Graphicx Form with
     // sections; the old Controls sliders are in it).
     // Settings: [-] [+] on its top border, at the right (collapse / expand every section).
@@ -3857,6 +3905,7 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Mtx: name = "MTX (multi-tone data modem)"; break;
             case dec::Kind::Js8: name = "JS8 (JS8Call messages)"; break;
             case dec::Kind::FreeDv: name = "FreeDV (digital voice: 1600, 700D, 700E)"; break;
+            case dec::Kind::Gnss: name = "GNSS (GPS position, 1575.42 MHz)"; break;
             default: break;
         }
         dec::Kind k = kinds[i];
@@ -3876,6 +3925,30 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return adsbFull; })
         .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Adsb; })
         .help("ADS-B: the flight map, aircraft table and events, the spectrum and waterfall a strip above (p again: the radio's view)");
+    a.add("gnss.view", "GNSS sky and position", [this]() {
+         gnssFull = !gnssFull;
+         store.set("gnss_screen", gnssFull ? "1" : "0");
+         app.relayout();
+     })
+        .key('p')
+        .group("Decoders")
+        .checked([this]() { return gnssFull; })
+        .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Gnss; })
+        .help("GNSS: the sky plot, the signals, the position, the fixes and the map (p again: the radio's view)");
+    a.add("gnss.position", "Use the GNSS fix as my position", [this]() {
+         std::shared_ptr<const gnss::View> v = radio.gnssView();
+         if (!v || !v->haveFix || !v->fix.valid) {
+             say("GNSS: no fix yet");
+             return;
+         }
+         const std::string grid = gnss::maidenhead(v->fix.geo.lat * 180.0 / gnss::kGpsPi, v->fix.geo.lon * 180.0 / gnss::kGpsPi);
+         store.set("locator", grid);
+         radio.setLocator(grid);
+         say("your locator is now " + grid + " (from the GNSS fix)");
+     })
+        .group("Decoders")
+        .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Gnss; })
+        .help("GNSS: the fix's Maidenhead locator becomes the station's (the map's centre, distances, FT8 reports)");
     a.add("js8.view", "JS8 messages", [this]() {
          js8Full = !js8Full;
          store.set("js8_screen", js8Full ? "1" : "0");
@@ -3935,6 +4008,8 @@ void Ui::Impl::registerActions() {
     decoderIds.push_back("-");
     decoderIds.push_back("adsb.view");
     decoderIds.push_back("js8.view");
+    decoderIds.push_back("gnss.view");
+    decoderIds.push_back("gnss.position");
     decoderIds.push_back("tv.view");
     decoderIds.push_back("tv.nextService");
     decoderIds.push_back("tv.pixels");
@@ -4408,6 +4483,20 @@ void Ui::Impl::buildSettings() {
                 }
             }
         }
+        if (kind == dec::Kind::Gnss) {  // R6q.20
+            decTextValue["gnss_nmea"] = gnssNmeaTarget();  // (the command line's, if given)
+            decTextValue["gnss_eph"] = gnssOrbitFile();
+            setGnssBias = radio.settings().biasTee;
+            double lat = 0, lon = 0;
+            const std::string loc = gnssLocator();
+            settings.button("Apply GNSS", [this]() { applyGnssTexts(); })
+                .note("NMEA: pty, tcp:PORT or tcp:ADDRESS:PORT (empty: none); type, then Apply GNSS")
+                .check(kAntennaPowerLabel, &setGnssBias)
+                .note(std::string(kBiasTeeWarning) + kGnssBiasPutBack)
+                .note(dsp::locatorToLatLon(loc, &lat, &lon) ? "Rough place: locator " + printable(loc, false, kLocatorShownMax) + " (Setup or --locator)"
+                                                             : std::string("No rough place: set your locator (Setup) for coarse time"))
+                .button("Use the fix", [this]() { app.actions().trigger("gnss.position"); });
+        }
         if (decControls.empty()) {
             settings.note("Nothing to tune: this decoder finds everything by itself");
         } else {
@@ -4418,6 +4507,8 @@ void Ui::Impl::buildSettings() {
                 }
                 applyDecoderValues();
                 radio.resetDecoder();  // (the decoder's own defaults back)
+                applyGnssTexts(false);
+                applyGnssOption("gnss_setloc");
                 say("decoder: everything automatic again");
             });
             if (autoNote) settings.note("0 = Auto");
@@ -4532,6 +4623,7 @@ void Ui::Impl::syncSettings() {
     setHighPass = s.audioHighPass;
     setLowPass = s.audioLowPass;
     setRds = s.rds;
+    setGnssBias = s.biasTee;
     setHideSpike = radio.hideCentreSpike();
     for (size_t i = 0; i < fmListNames.size(); ++i)
         if (fmListNames[i] == fmList) setFmList = static_cast<int>(i);
@@ -4653,7 +4745,14 @@ void Ui::Impl::applySetting(const std::string& label) {
                 else decValues.texts[c.key] = t;
             }
         }
+        if (dk->second == "gnss_nmea") options.gnssNmea.clear();       // (the field replaces the command line's, R6q.20)
+        if (dk->second == "gnss_eph") options.gnssEphemeris.clear();
         applyDecoderValues();
+        if (dk->second == "gnss_setloc") applyGnssOption(dk->second);  // (texts: on [ Apply GNSS ])
+        return;
+    }
+    if (label == kAntennaPowerLabel) {
+        askGnssBias();
         return;
     }
     if (label == "Radio profile") {
@@ -5799,6 +5898,156 @@ void Ui::Impl::updateTv(const Theme& t) {
     tvSignal.rows = rows;
 }
 
+// GNSS (D63): the dial on L1, the bias-tee left as it is (on only when
+// asked; its state from before GNSS put back at the stop), what was learnt
+// last time (gnss.ini) handed to the decoder, and the screen's callbacks.
+void Ui::Impl::startGnss(DecoderPlan& plan) {
+    gnssFull = store.get("gnss_screen", "1") == "1";
+    if (std::fabs(radio.settings().frequency - gnss::kL1Hz) >= 1) tune(gnss::kL1Hz, false);
+    if (gnssBiasBefore < 0) gnssBiasBefore = radio.settings().biasTee ? 1 : 0;
+    if (!radio.settings().biasTee) say("GNSS: antenna power off; an active GPS antenna needs it (the Bias-tee toggle, or --bias-tee)");
+    syncControls();
+    std::string ephNote;
+    plan.setup = gnssSetup(radio.sourceId(), gnssOrbitFile(), gnssLocator(), plan.setup, ephNote);
+    if (!ephNote.empty()) say("GNSS: " + ephNote);
+    Options run = options;
+    run.gnssNmea = gnssNmeaTarget();
+    run.gnssSetLocator = gnssSetsLocator();
+    const std::string note = gnssLink.start(run, radio);
+    gnssAppliedNmea = run.gnssNmea;
+    gnssAppliedEph = gnssOrbitFile();
+    if (!note.empty()) say("GNSS: " + note);
+    gnssPanel.onSelect = [this](int prn) {
+        radio.decoderCommand([prn](dec::Decoder& d) {
+            if (dec::GnssDecoder* g = dynamic_cast<dec::GnssDecoder*>(&d)) g->select(prn);
+        });
+    };
+    gnssPanel.onUsePosition = [this]() { app.actions().trigger("gnss.position"); };
+    gnssPanel.onDeepSearch = [this](bool on) {
+        radio.decoderCommand([on](dec::Decoder& d) {
+            if (dec::GnssDecoder* g = dynamic_cast<dec::GnssDecoder*>(&d)) g->setDeepSearch(on);
+        });
+    };
+    gnssPanel.onBiasTee = [this](bool on) {
+        if (!on) {
+            radio.setBiasTee(false);
+            syncControls();
+            return;
+        }
+        gnssPanel.biasTee.checked = false;  // (stays off unless confirmed, D71)
+        askBiasTee();
+    };
+    if (gnssPanel.map.lines().empty()) gnssPanel.setMapLines(world());
+}
+
+// R6q.20: a value given on the command line is the run's until its field is
+// edited (applySetting clears it then); stored text is untrusted (D31) and
+// checked where it is used (NmeaOut::open, readOrbitFile).
+std::string Ui::Impl::gnssNmeaTarget() const {
+    if (!options.gnssNmea.empty()) return options.gnssNmea;
+    std::map<std::string, std::string>::const_iterator t = decValues.texts.find("gnss_nmea");
+    return t == decValues.texts.end() ? std::string() : t->second;
+}
+
+std::string Ui::Impl::gnssOrbitFile() const {
+    if (!options.gnssEphemeris.empty()) return options.gnssEphemeris;
+    std::map<std::string, std::string>::const_iterator t = decValues.texts.find("gnss_eph");
+    return t == decValues.texts.end() ? std::string() : t->second;
+}
+
+bool Ui::Impl::gnssSetsLocator() const {
+    std::map<std::string, double>::const_iterator n = decValues.numbers.find("gnss_setloc");
+    if (n == decValues.numbers.end()) return options.gnssSetLocator;  // (Auto: the command line's flag)
+    return n->second == kChoiceOn;
+}
+
+std::string Ui::Impl::gnssLocator() const { return options.locator.empty() ? store.get("locator") : options.locator; }
+
+void Ui::Impl::applyGnssOption(const std::string& key) {
+    if (!(snap.decoderOn && snap.decoderKind == dec::Kind::Gnss)) return;  // (used at the next start)
+    if (key == "gnss_nmea") {
+        gnssAppliedNmea = gnssNmeaTarget();
+        say("GNSS: " + gnssLink.setNmea(gnssAppliedNmea));
+    } else if (key == "gnss_setloc") {
+        gnssLink.setLocatorFromFix(gnssSetsLocator());
+    } else if (key == "gnss_eph") {
+        const std::string path = gnssOrbitFile();
+        gnssAppliedEph = path;
+        if (path.empty()) {
+            say("GNSS: no orbit file (the orbits loaded stay until GNSS starts again)");
+            return;
+        }
+        std::vector<gnss::Ephemeris> near;
+        std::string note;
+        const bool ok = readOrbitFile(path, near, note);
+        say("GNSS: " + printable(note, false, kGnssNoteMax));
+        if (ok && !near.empty())
+            radio.decoderCommand([near](dec::Decoder& d) {
+                if (dec::GnssDecoder* g = dynamic_cast<dec::GnssDecoder*>(&d)) g->addOrbits(near);
+            });
+    }
+}
+
+// Text fields report every keystroke: typing only saves (a partial port or
+// path is never opened); the button applies what changed.
+void Ui::Impl::applyGnssTexts(bool tell) {
+    const bool nmea = gnssNmeaTarget() != gnssAppliedNmea, eph = gnssOrbitFile() != gnssAppliedEph;
+    if (nmea) applyGnssOption("gnss_nmea");
+    if (eph) applyGnssOption("gnss_eph");
+    if (!nmea && !eph && tell) say("GNSS: the NMEA output and orbit file are as they were");
+}
+
+// D63 / R6q.20: on only after a confirmation that says what it does; off at once.
+void Ui::Impl::askGnssBias() {
+    const bool on = radio.settings().biasTee;
+    if (setGnssBias == on) return;
+    if (!setGnssBias) {
+        radio.setBiasTee(false);
+        say("GNSS: antenna power off");
+        syncControls();
+        return;
+    }
+    setGnssBias = false;  // (stays off unless confirmed)
+    askBiasTee();
+}
+
+// D71: the Settings field, the GNSS header and the Source's Bias T all come here.
+void Ui::Impl::askBiasTee() {
+    const bool gnss = gnssBiasBefore >= 0;
+    const std::string warning = std::string(kBiasTeeWarning) + (gnss ? kGnssBiasPutBack : "");
+    app.confirm("Antenna power", warning + " Turn it on?", [this, gnss]() {
+        if (gnss && gnssBiasBefore < 0) {  // (GNSS stopped while asking: its power is not left on, D63)
+            say("GNSS stopped: antenna power left off");
+            syncControls();
+            return;
+        }
+        const std::string who = gnss ? "GNSS: " : "";
+        if (!radio.setBiasTee(true)) say(who + "this receiver has no bias-tee: an active antenna needs its own power");
+        else say(who + "antenna power on");
+        syncControls();
+    }, "Power on", "Keep off");
+}
+
+void Ui::Impl::stopGnss() {
+    gnssLink.stop(radio);
+    if (gnssBiasBefore >= 0 && radio.settings().biasTee != (gnssBiasBefore == 1)) radio.setBiasTee(gnssBiasBefore == 1);
+    gnssBiasBefore = -1;
+    syncControls();
+}
+
+void Ui::Impl::updateGnss(const Theme& t) {
+    std::string grid;
+    gnssLink.update(radio, grid);
+    if (!grid.empty()) {
+        store.set("locator", grid);
+        radio.setLocator(grid);
+        say("your locator is now " + grid + " (the first GNSS fix)");
+    }
+    gnssPanel.biasTee.checked = radio.settings().biasTee;
+    std::shared_ptr<const gnss::View> v = radio.gnssView();
+    gnssPanel.update(v ? *v : gnss::View(), t);  // (no view yet: an empty one, not the last run's)
+}
+
 void Ui::Impl::updateAdsb(const Theme& t) {
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > v = radio.adsbAircraft();
     double hl = 0, ho = 0;
@@ -6874,6 +7123,7 @@ void Ui::Impl::update() {
             if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) adsbLog.append(text);
         }
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) updateAdsb(t);
+        if (snap.decoderOn && snap.decoderKind == dec::Kind::Gnss) updateGnss(t);
         if (tvScreen() || tvMiniOn()) updateTv(t);
         else tvWasScreen = false;  // (the badge shows again when the big panel comes back)
         if (ft8MapOn()) updateFt8Map(t);
@@ -7008,6 +7258,7 @@ int Ui::run() {
     terminal::Session session;
     if (impl_->options.mouse) session.enableMouse(true);
     impl_->app.run(session, 30, [this]() { impl_->update(); });
+    if (impl_->gnssBiasBefore >= 0) impl_->stopGnss();  // (quit while GNSS runs: the same as stopping it)
     if (impl_->share) impl_->share->stop();
     impl_->savePictureIfAny();  // a picture still on screen
     impl_->saveState();

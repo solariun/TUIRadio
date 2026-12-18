@@ -19,6 +19,7 @@
 //  can use: nothing downstream should ever see NaN, inf or a rate of 0.
 // ============================================================================
 #include "Options.h"
+#include "NmeaOut.h"
 
 #include <climits>
 #include <cmath>
@@ -222,7 +223,7 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;
-            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar, isdbt, dvbt2, mtx, js8, freedv, datv";
+            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar, isdbt, dvbt2, mtx, js8, freedv, datv, gnss";
             o.decoder = v;
             ++i;
         } else if (a.compare(0, 7, "--vara-") == 0) {
@@ -255,6 +256,18 @@ std::string parse(int argc, char** argv, Options& o) {
                 if (!ok) return a + ": " + error;
                 ++i;
             }
+        } else if (a == "--gnss-nmea" && hasValue) {
+            bool pty = false;
+            std::string address, error;
+            int port = 0;
+            if (!parseNmeaTarget(v, pty, address, port, error)) return "--gnss-nmea: " + error;
+            o.gnssNmea = v;
+            ++i;
+        } else if (a == "--gnss-ephemeris" && hasValue) {
+            o.gnssEphemeris = v;
+            ++i;
+        } else if (a == "--gnss-set-locator") {
+            o.gnssSetLocator = true;
         } else if (a == "--locator" && hasValue) {
             o.locator = v;
             ++i;
@@ -354,7 +367,23 @@ std::string usage() {
            "  --decoder NAME          start a decoder (d in the interface): cw, rtty, psk, navtex,\n"
            "                          dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4,\n"
            "                          wspr, dab, drm, vara, adsb, speedx, lora, meshtastic,\n"
-           "                          dstar, isdbt, dvbt2, mtx, js8, freedv, datv; with --headless the text is printed\n"
+           "                          dstar, isdbt, dvbt2, mtx, js8, freedv, datv, gnss; with --headless the text is printed\n"
+           "\n"
+           "GNSS (--decoder gnss: GPS L1 C/A positioning at 1575.42 MHz; an RTL-SDR (R820T/R828D),\n"
+           "HackRF or MSi2500 with an active GPS antenna; FC0012/FC0013 sticks cannot tune it)\n"
+           "  --gnss-nmea TARGET      NMEA 0183 once a second: pty (a pseudo-terminal, its path is\n"
+           "                          printed: gpsd or a chart plotter opens it), tcp:PORT (on\n"
+           "                          127.0.0.1; 10110 is usual) or tcp:ADDRESS:PORT\n"
+           "  --gnss-ephemeris FILE   orbits from a RINEX 2/3 navigation file (an IGS daily BRDC\n"
+           "                          file, downloaded elsewhere): with the computer's clock and\n"
+           "                          --locator, a coarse-time fix from the codes alone, for a\n"
+           "                          signal too weak to read the satellites' message\n"
+           "  --gnss-set-locator      the first fix becomes the station's locator\n"
+           "                          (the antenna power stays off unless --bias-tee or the GNSS\n"
+           "                          screen's Bias-tee toggle, which asks first: only for an\n"
+           "                          antenna built for it)\n"
+           "  While GNSS runs, Settings > Decoder: GNSS holds these too (NMEA output, RINEX orbits,\n"
+           "  Fix as locator, Antenna power: asks first), changed without a restart\n"
            "\n"
            "VARA HF decoder (--decoder vara; also the Settings panel's VARA section)\n"
            "  --vara-decode FILE      decode a recording (WAV or FLAC, any rate; USB audio with the\n"

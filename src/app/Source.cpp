@@ -1518,6 +1518,8 @@ std::vector<DeviceChoice> availableDevices(const std::string& currentId, const s
     return v;
 }
 
+bool isHackRfId(const std::string& id) { return id.compare(0, kHackRfIdPrefix.size(), kHackRfIdPrefix) == 0; }
+
 bool rememberDevice(const std::string& id) {
     return id.compare(0, kRtlIdPrefix.size(), kRtlIdPrefix) == 0 ||
            id.compare(0, kHackRfIdPrefix.size(), kHackRfIdPrefix) == 0 ||

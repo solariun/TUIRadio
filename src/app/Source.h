@@ -201,6 +201,8 @@ std::unique_ptr<Source> makeTcpSource(const std::string& hostPort, double maxHz 
 // "msi:"; a network receiver, "tcp:", gets its server's receiver's list, told
 // by `ranges`), sorted, with `current` added when the list lacks it.
 std::vector<double> sampleRateChoices(const std::string& id, double current, const std::vector<Source::RateRange>& ranges);
+// Whether a Source::deviceId() is a HackRF's ("hackrf:SERIAL").
+bool isHackRfId(const std::string& id);
 // An SDRplay RSP through SDRplay's SDRconnect (WebSocket API, port 5454).
 std::unique_ptr<Source> makeSdrConnectSource(const std::string& hostPort);
 std::unique_ptr<Source> makeFileSource(const std::string& path, double sampleRate, double centerHz);

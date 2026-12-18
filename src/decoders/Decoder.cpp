@@ -50,6 +50,7 @@
 #include "Mtx.h"
 #include "Js8.h"
 #include "FreeDv.h"
+#include "Gnss.h"
 #include "Sstv.h"
 #include "Time.h"
 #include "Vdl2.h"
@@ -195,6 +196,7 @@ InputSpec inputFor(Kind kind, double hz) {
             return s;
         }
         case Kind::Datv: return datvInput(hz, 0);  // (Auto; the decoder's own input() follows its setting)
+        case Kind::Gnss: return iqInput(gnss::kL1Hz, kGnssBand, kGnssRate, kGnssBlock, true);  // (Gnss.h: the DC is harmless)
     }
     return s;
 }
@@ -215,8 +217,8 @@ double Decoder::clockErrorPpm() const { return std::numeric_limits<double>::quie
 
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
-                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2", "MTX", "JS8", "FREEDV", "DATV"};
-const int kCount = 30;
+                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2", "MTX", "JS8", "FREEDV", "DATV", "GNSS"};
+const int kCount = 31;
 }  // namespace
 
 const char* kindName(Kind kind) {
@@ -226,7 +228,7 @@ const char* kindName(Kind kind) {
 
 const char* kindTitle(Kind kind) {
     static const char* const kTitles[] = {"CW",  "RTTY", "PSK", "NAVTEX", "DSC",  "Hell", "Fax",    "SSTV",   "Time",       "AX.25",  "ACARS",  "VDL2",  "AIS",
-                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2", "MTX", "JS8", "FreeDV", "DATV"};
+                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2", "MTX", "JS8", "FreeDV", "DATV", "GNSS"};
     const int i = static_cast<int>(kind);
     return i >= 0 && i < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[i] : "?";
 }
@@ -252,6 +254,7 @@ bool parseKind(const std::string& name, Kind& kind) {
     if (up == "MESH" || up == "MESHTASTIC" || up == "LONGFAST") up = "MESHTASTIC";
     if (up == "D-STAR" || up == "D STAR" || up == "DV") up = "DSTAR";
     if (up == "AFSK" || up == "AFSK1200") up = "AX25";
+    if (up == "GPS" || up == "GPS L1" || up == "L1" || up == "GNSS L1") up = "GNSS";
     for (int i = 0; i < kCount; ++i) {
         if (up == kNames[i]) {
             kind = static_cast<Kind>(i);
@@ -434,6 +437,7 @@ std::unique_ptr<Decoder> makeDecoder(Kind kind) {
         case Kind::Isdbt: return std::unique_ptr<Decoder>(new IsdbtDecoder());
         case Kind::Dvbt2: return std::unique_ptr<Decoder>(new Dvbt2Decoder());
         case Kind::Datv: return std::unique_ptr<Decoder>(new DatvDecoder());
+        case Kind::Gnss: return std::unique_ptr<Decoder>(new GnssDecoder());
     }
     return std::unique_ptr<Decoder>();
 }

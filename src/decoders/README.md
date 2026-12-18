@@ -2,7 +2,7 @@
 
 Twenty-one decoders behind one interface, each also usable alone through its own
 header. Input: mono demodulated audio (any rate from 8 kHz up), or the stick's IQ
-for VDL2, AIS, ADS-B, DAB, DRM, ISDB-T and DVB-T2. Output: text (pictures for fax and SSTV, columns for
+for VDL2, AIS, ADS-B, GNSS, DAB, DRM, ISDB-T and DVB-T2. Output: text (pictures for fax and SSTV, columns for
 Hellschreiber, the time and the PC clock's error for time signals; for DAB and
 DRM also sound, a station list and slideshow pictures; for ISDB-T the TV picture; for DVB-T2 the
 multiplex's services and sound). No threads (one exception: DVB-T2's LDPC runs on worker threads,
@@ -25,6 +25,7 @@ libtuiradio-dtv.
 | ACARS | `Acars.h` | `dec::AcarsDecoder` | aircraft messages: 2400 bd MSK on AM audio; registration, flight, label (with its meaning), text; the parser is shared with VDL2 |
 | VDL2 | `Vdl2.h` | `dec::Vdl2Decoder` | VHF Data Link Mode 2 from IQ: every channel 136.6–137 MHz at once; D8PSK, Reed-Solomon, AVLC; aircraft and ground addresses with countries, ACARS over AVLC |
 | ADS-B / Mode S | `Adsb.h` | `dec::AdsbDecoder` | aircraft on 1090 MHz from IQ (2 MS/s and up): DF0/4/5/11/16/17/18/20/21, CRC-24 with one-bit repair, callsigns, CPR positions (global pairs, local from the receiver or the last fix), altitudes (25 ft, Gillham), velocities, squawks, emergencies; an aircraft table with trails; `feedAvr` reads dump1090's raw lines; `AdsbInfo.h`: airline from the callsign, military, flight phase, squawk meaning, closest approach (the dashboard) |
+| GNSS (GPS) | `Gnss.h` | `dec::GnssDecoder` | GPS L1 C/A from IQ at exactly 2.048 MS/s: the receiver of libtuiradio-gnss behind the decoder interface; events (tracked, ephemeris, lost, first fix) as text, the receiver's `View` for the screen, a store snapshot every 30 s for warm / hot starts |
 | SpeedX | `SpeedX.h` | `dec::SpeedxDecoder` | the SpeedX data protocol (github.com/solariun/SpeedX, MIT, linked from `external/SpeedX`) heard as a third station: every burst's header, codewords, ACKs and control messages with callsigns, the datagrams rebuilt (AX.25 read); profiles HF-2750 (USB), FM voice / FM data (FM audio), SDR-25/50/100 (IQ) |
 | MTX | `Mtx.h` | `dec::MtxDecoder` | the MTX multi-tone modem (github.com/solariun/MTX, MIT, linked from `external/MTX`): every frame's mode, sender, codewords, SNR, offset and clock; its link report, AX.25 frames (read as AX.25 / APRS) or on-air test pattern; profiles ssb (USB), nfm / wfm (FM audio) |
 | AIS | `Ais.h` | `dec::AisDecoder` | ships from IQ, both channels at once: positions, static/voyage data, class B, aids to navigation, base stations; a vessel table and `!AIVDM` sentences |

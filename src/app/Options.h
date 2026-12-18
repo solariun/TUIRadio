@@ -53,6 +53,10 @@ struct Options {
     std::string decoder;     // --decoder cw|rtty|psk|navtex|dsc|hell
     bool fresh;              // --fresh: ignore the saved settings
     std::string locator;     // --locator GRID (e.g. JO21): distances and bearings
+    // GNSS (--decoder gnss, D63-D66)
+    std::string gnssNmea;        // --gnss-nmea pty | tcp:PORT | tcp:ADDRESS:PORT ("" = none)
+    bool gnssSetLocator = false; // --gnss-set-locator: the first fix becomes the station's locator
+    std::string gnssEphemeris;   // --gnss-ephemeris FILE: a RINEX 2/3 navigation file (R6q.19; "" = none)
     double upconverter;      // the converter offset, signed (D56): --upconverter HZ (> 0), --lnb HZ (< 0: -LO); 0 = none
     std::string backup;      // --backup FILE: copy the settings there and exit
     std::string restore;     // --restore FILE: settings from FILE, then start

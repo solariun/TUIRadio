@@ -331,7 +331,10 @@ void testStore() {
     std::string content;
     check(!app::Store::readConfigFile("../victim.txt", content, err) && !app::Store::writeConfigFile("/tmp/x", "y", err) &&
               !app::Store::writeConfigFile("settings.ini/../../x", "y", err),
-          "config files: only settings.ini and clock.txt, never a path");
+          "config files: only settings.ini, clock.txt and gnss.ini, never a path");
+    check(app::Store::writeConfigFile("gnss.ini", "tuiradio-gnss 1\n", err) && modeOf(g_dir + "/gnss.ini") == 0600 &&
+              !app::Store::writeConfigFile("gnss.ini/../x", "y", err) && !app::Store::writeConfigFile("gnss.ini.bak", "y", err),
+          "config files: gnss.ini (GNSS, D63) written 0600; no path or other name beside it");
 
     // ---- --restore with hostile backups
     std::map<std::string, std::string> files;
@@ -359,8 +362,8 @@ void testStore() {
           "restore: the restored settings are clean");
     std::string bk = g_dir + "/round.backup";
     check(app::Store::backup(bk, err) && modeOf(bk) == 0600 && app::Store::parseBackup(readFile(bk), files, err) &&
-              files.size() == 2,
-          "backup: written 0600 and reads back as a backup");
+              files.size() == 3 && files.count("gnss.ini"),
+          "backup: written 0600 and reads back as a backup (settings.ini, clock.txt, gnss.ini)");
     std::string big = g_dir + "/big.backup";
     {
         FILE* fb = std::fopen(big.c_str(), "wb");

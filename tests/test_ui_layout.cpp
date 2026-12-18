@@ -1203,7 +1203,7 @@ int main() {
                 }
             coast = dots > 200;
             check(arrows && coast, "ADS-B: aircraft drawn as arrows over the built-in coastline", std::to_string(dots) + " braille cells");
-            check(screen.contains("7700"), "ADS-B: the demo's emergency squawk (7700) in the table");
+            check(screen.contains("7700"), "ADS-B: the demo's emergency squawk (7700) in the table", screen.contains("7700") ? std::string() : screen.text());
             int x, y;
             check(screen.find("BAW432", x, y), "ADS-B: an aircraft in the table");
             screen.click(x, y);
@@ -1231,6 +1231,177 @@ int main() {
             ui.app().trigger("decoder.off");
             run(ui, screen, 0.3);
             check(!screen.contains("on the map"), "decoder off: the radio's view again");
+        }
+
+        // ---- GNSS (D63-D65): the dial goes to L1, the bias-tee left off (asked for only),
+        // the GNSS screen (sky, C/N0, satellites, position, map), p toggles
+        {
+            radio.tune(100e6);
+            radio.setBiasTee(false);
+            ui.app().trigger("decoder.GNSS");
+            run(ui, screen, 1);
+            app::Snapshot sn;
+            radio.snapshot(sn);
+            check(sn.decoderOn && sn.decoderKind == dec::Kind::Gnss && std::fabs(radio.settings().frequency - 1575.42e6) < 1,
+                  "GNSS: the decoder on, the dial on L1 (1575.42 MHz)", std::to_string(radio.settings().frequency));
+            run(ui, screen, 0.3);
+            check(!radio.settings().biasTee && screen.contains("|  antenna power off"),
+                  "GNSS: the bias-tee left off (D63: only when asked), the header says so", screen.contains("|  antenna power off") ? "" : screen.text());
+            {  // R6q.20: Settings > Decoder: GNSS holds the command line's options; antenna power asks first
+                screen.clickText("\xE2\x96\xBC Source");
+                screen.clickText("\xE2\x96\xBC Radio");
+                run(ui, screen, 0.3);
+                // The panel is narrow: each field scrolled into view in turn.
+                int sx = 0, sy = 0;
+                const bool section = screen.find("Decoder: GNSS", sx, sy);
+                const int kWheelTicks = 120;
+                const auto scrollTo = [&](const std::string& text) {
+                    for (int k = 0; k < kWheelTicks && section; ++k) screen.wheel(sx, sy, true);
+                    run(ui, screen, 0.1);
+                    for (int k = 0; k < kWheelTicks && section && !screen.contains(text); ++k) {
+                        screen.wheel(sx, sy, false);
+                        run(ui, screen, 0.05);
+                    }
+                    return screen.contains(text);
+                };
+                const char* wanted[] = {"NMEA output", "RINEX orbits", "Fix as locator", "Antenna power", "3.3-5 V DC",
+                                        "[ Use the fix ]", "ough place", "[ Apply GNSS ]"};
+                std::string missing;
+                for (std::size_t k = 0; k < sizeof wanted / sizeof wanted[0]; ++k)
+                    if (!scrollTo(wanted[k])) missing += std::string(wanted[k]) + "; ";
+                check(section && missing.empty(), "GNSS Settings: NMEA, RINEX orbits, set locator, antenna power with its warning, the fix button, the rough place",
+                      missing.empty() ? "" : "missing: " + missing + "\n" + screen.text());
+                const bool asked = scrollTo("Antenna power") && clickField(screen, "Antenna power");
+                run(ui, screen, 0.3);
+                const bool dialog = screen.contains("Turn it on?") && screen.contains("Keep off");
+                const bool stillOff = !radio.settings().biasTee;
+                screen.clickText("Keep off");
+                run(ui, screen, 0.3);
+                check(asked && dialog && stillOff && !radio.settings().biasTee, "GNSS Settings: antenna power asks first; Keep off leaves it off",
+                      dialog ? "" : screen.text());
+                clickField(screen, "Antenna power");
+                run(ui, screen, 0.3);
+                screen.clickText("Power on");
+                run(ui, screen, 0.3);
+                const bool on = radio.settings().biasTee;
+                clickField(screen, "Antenna power");
+                run(ui, screen, 0.3);
+                check(on && !radio.settings().biasTee && !screen.contains("Turn it on?"), "GNSS Settings: Power on turns it on; off again at once, no question");
+                clickField(screen, "Antenna power");  // asked, then GNSS stopped before the answer
+                run(ui, screen, 0.3);
+                const bool askedAgain = screen.contains("Turn it on?");
+                ui.app().trigger("decoder.off");
+                run(ui, screen, 0.3);
+                screen.clickText("Power on");
+                run(ui, screen, 0.3);
+                check(askedAgain && !radio.settings().biasTee, "GNSS Settings: Power on after GNSS stopped leaves it off (D63)");
+                ui.app().trigger("decoder.GNSS");
+                run(ui, screen, 0.5);
+                scrollTo("Decoder: GNSS");
+                check(!store.has("bias_tee") && !store.has("dec_gnss_bias"), "GNSS Settings: antenna power never saved (D63)");
+                scrollTo("Decoder: GNSS");
+                screen.clickText("\xE2\x96\xB6 Source");
+                screen.clickText("\xE2\x96\xB6 Radio");
+                run(ui, screen, 0.2);
+            }
+            {
+                int bx, by;
+                run(ui, screen, 0.3);
+                const bool seen = screen.find("Bias-tee", bx, by);
+                if (seen) screen.click(bx - 2, by);
+                run(ui, screen, 0.3);
+                const bool asked = screen.contains("Turn it on?") && screen.contains("GNSS stops") && !radio.settings().biasTee;
+                screen.clickText("Keep off");
+                run(ui, screen, 0.3);
+                const bool keptOff = !radio.settings().biasTee;
+                check(seen && asked && keptOff, "GNSS: the header's Bias-tee asks first (D71); Keep off leaves it off",
+                      asked ? "" : screen.text());
+                if (seen) screen.click(bx - 2, by);
+                run(ui, screen, 0.3);
+                screen.clickText("Power on");
+                run(ui, screen, 0.3);
+                const bool on = radio.settings().biasTee;
+                if (seen) screen.click(bx - 2, by);
+                run(ui, screen, 0.3);
+                const bool offAgain = !radio.settings().biasTee && !screen.contains("Turn it on?");
+                if (seen) screen.click(bx - 2, by);  // on, for the stop below
+                run(ui, screen, 0.3);
+                screen.clickText("Power on");
+                run(ui, screen, 0.3);
+                check(seen && on && offAgain && radio.settings().biasTee, "GNSS: the header's Bias-tee: Power on turns it on, off at once, on again");
+            }
+            bool shown = false;
+            for (int i = 0; i < 10 && !shown; ++i) {
+                run(ui, screen, 0.5);
+                shown = screen.contains(" Sky ") && screen.contains("C/N0") && screen.contains("No fix") && screen.contains("searching PRN");
+            }
+            check(shown, "GNSS: the sky, the C/N0 bars, no fix, the receiver searching", shown ? std::string() : screen.text());
+            check(screen.contains("0 tracked") && screen.contains("interference cut"),
+                  "GNSS: the demo's carriers near L1 are cut, so nothing false is tracked", screen.contains("0 tracked") ? "" : screen.text());
+            int tx, ty;
+            if (screen.find(" Position ", tx, ty)) screen.click(tx + 2, ty);
+            run(ui, screen, 0.5);
+            check(screen.contains("Use as my position") && screen.contains("Fix") && screen.contains("TTFF"), "GNSS: the Position tab, the button");
+            if (screen.find(" Signals ", tx, ty)) screen.click(tx + 2, ty);
+            run(ui, screen, 0.5);
+            check(screen.contains("Satellites") && screen.contains("Acquisition") && screen.contains("Doppler"), "GNSS: the Signals tab: the table, the heatmap");
+            screen.key('p');
+            run(ui, screen, 0.5);
+            check(!screen.contains("C/N0"), "p: the radio's view");
+            screen.key('p');
+            run(ui, screen, 0.5);
+            check(screen.contains("C/N0") || screen.contains("Satellites"), "p again: the GNSS screen");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(!radio.settings().biasTee && !screen.contains("Satellites") && !screen.contains("C/N0"),
+                  "GNSS off: the bias-tee switched on in GNSS goes back off, the radio's view");
+            ui.app().trigger("decoder.GNSS");
+            run(ui, screen, 0.5);
+            radio.setBiasTee(true);  // (as the header toggle)
+            const bool onAgain = radio.settings().biasTee;
+            ui.app().trigger("decoder.ADSB");  // straight to another decoder
+            run(ui, screen, 0.5);
+            check(onAgain && !radio.settings().biasTee, "GNSS to ADS-B directly: the bias-tee back off too");
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            radio.setBiasTee(true);  // on before GNSS: left on, during and after
+            ui.app().trigger("decoder.GNSS");
+            run(ui, screen, 0.5);
+            const bool stayed = radio.settings().biasTee && !screen.contains("|  antenna power off");  // (the header, not the status line)
+            ui.app().trigger("decoder.off");
+            run(ui, screen, 0.3);
+            check(stayed && radio.settings().biasTee, "GNSS: a bias-tee already on stays on, and after the stop", std::string(stayed ? "" : "during ") + (radio.settings().biasTee ? "" : "after"));
+            radio.setBiasTee(false);
+        }
+
+        // ---- D71: the Source section's Bias T asks too (outside GNSS: no put-back sentence)
+        {
+            radio.setBiasTee(false);
+            run(ui, screen, 0.3);
+            // The block above set the radio directly, past the toggle: if the box
+            // still shows on, a click turns it off (no question for off).
+            for (int y = 0; y < screen.rows(); ++y)
+                if (screen.row(y).find("Bias T") != std::string::npos && screen.row(y).find("[\xE2\x9C\x94]") != std::string::npos) {
+                    clickField(screen, "Bias T");
+                    run(ui, screen, 0.3);
+                    break;
+                }
+            const bool seen = clickField(screen, "Bias T");
+            run(ui, screen, 0.3);
+            const bool asked = screen.contains("Turn it on?") && !screen.contains("GNSS stops") && !radio.settings().biasTee;
+            screen.clickText("Keep off");
+            run(ui, screen, 0.3);
+            check(seen && asked && !radio.settings().biasTee, "Source: Bias T asks first (D71); Keep off leaves it off",
+                  seen ? (asked ? "" : screen.text()) : "no Bias T field\n" + screen.text());
+            clickField(screen, "Bias T");
+            run(ui, screen, 0.3);
+            screen.clickText("Power on");
+            run(ui, screen, 0.3);
+            const bool on = radio.settings().biasTee;
+            clickField(screen, "Bias T");
+            run(ui, screen, 0.3);
+            check(on && !radio.settings().biasTee && !screen.contains("Turn it on?"), "Source: Bias T Power on turns it on; off at once, no question");
+            radio.setBiasTee(false);
         }
 
         // ---- ISDB-T: the demo's one-seg station on channel 14, its test card on the TV screen

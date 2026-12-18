@@ -48,6 +48,7 @@
 #include "Options.h"
 #include "Radio.h"
 #include "DecoderPlan.h"
+#include "GnssLink.h"
 #include "SafeText.h"
 #include "ServerRadio.h"
 #include "Store.h"
@@ -123,7 +124,7 @@ struct PictureSaver {
     }
 };
 
-int headless(app::Radio& radio, const app::Options& o) {
+int headless(app::Radio& radio, const app::Options& o, app::Store& store) {
     PictureSaver pictures;
     signal(SIGINT, onSignal);
     signal(SIGTERM, onSignal);
@@ -135,6 +136,15 @@ int headless(app::Radio& radio, const app::Options& o) {
         std::string error, used;
         if (radio.startTsRecording(o.recordTs, error, false, &used)) std::printf("recording the transport stream to %s\n", used.c_str());
         else std::printf("cannot record the transport stream: %s\n", app::printable(error).c_str());
+    }
+    // GNSS (D66): NMEA, gnss.ini, the first fix's locator.
+    app::GnssLink gnssLink;
+    dec::Kind wanted = dec::Kind::Cw;
+    const bool gnssOn = !o.decoder.empty() && dec::parseKind(o.decoder, wanted) && wanted == dec::Kind::Gnss;
+    if (gnssOn) {
+        const std::string note = gnssLink.start(o, radio);
+        if (!note.empty()) std::printf("GNSS: %s\n", app::printable(note).c_str());
+        std::fflush(stdout);
     }
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     int second = 0;
@@ -155,6 +165,17 @@ int headless(app::Radio& radio, const app::Options& o) {
                     std::printf("%s\n", app::printable(sn.decoderRefused).c_str());
                     std::fflush(stdout);
                 }
+            }
+        }
+        if (gnssOn) {
+            std::string grid;
+            gnssLink.update(radio, grid);
+            if (!grid.empty()) {
+                std::string error;
+                radio.setLocator(grid);
+                store.set("locator", grid);
+                std::printf("GNSS: the station's locator is now %s%s\n", grid.c_str(), store.save(error) ? "" : " (not saved)");
+                std::fflush(stdout);
             }
         }
         std::shared_ptr<const dec::Decoder::VideoFrame> video = radio.videoFrame();
@@ -229,6 +250,7 @@ int headless(app::Radio& radio, const app::Options& o) {
         if (elapsed >= o.headlessSeconds) break;
     }
     if (radio.tsRecording()) radio.stopTsRecording();
+    if (gnssOn) gnssLink.stop(radio);
     app::Snapshot last;
     radio.snapshot(last);
     pictures.save(dec::kindName(last.decoderKind));  // the picture in progress
@@ -506,6 +528,13 @@ int main(int argc, char** argv) {
         // As in the interface (DecoderPlan.h).
         app::DecoderPlan plan = app::planDecoder(kind, radio.settings().frequency);
         if (kind == dec::Kind::Vara) plan.setup = app::varaSetup(o.vara, app::Store::directory());
+        if (kind == dec::Kind::Gnss) {  // (as Ui::startGnss: L1, the bias-tee left as it is, what was learnt)
+            radio.tune(gnss::kL1Hz);
+            if (!radio.settings().biasTee) std::printf("GNSS: antenna power off; an active GPS antenna needs it (--bias-tee)\n");
+            std::string ephNote;
+            plan.setup = app::gnssSetup(radio.sourceId(), o.gnssEphemeris, o.locator, plan.setup, ephNote);
+            if (!ephNote.empty()) std::printf("GNSS: %s\n", ephNote.c_str());
+        }
         radio.setMode(plan.mode);
         if (plan.bandwidth > 0) radio.setBandwidth(plan.bandwidth);
         radio.setDecoderShift(plan.shift);
@@ -517,7 +546,7 @@ int main(int argc, char** argv) {
     if (o.server) {
         code = serve(radio, o);
     } else if (o.headlessSeconds > 0) {
-        code = headless(radio, o);
+        code = headless(radio, o, store);
     } else {
         app::Ui ui(radio, o, store);
         code = ui.run();  // saves the settings on the way out

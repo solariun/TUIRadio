@@ -43,11 +43,17 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "../decoders/vara/VaraOptions.h"
 
 #include "../decoders/Decoder.h"
 #include "../dsp/Receiver.h"
+
+namespace gnss {
+struct StoreData;
+struct Ephemeris;
+}
 
 namespace app {
 
@@ -65,6 +71,21 @@ DecoderPlan planDecoder(dec::Kind kind, double hz);
 // or while it runs (Radio::decoderCommand): its options and where the
 // phrase list is kept (the settings folder).
 std::function<void(dec::Decoder&)> varaSetup(const dec::vara::VaraOptions& options, const std::string& settingsFolder);
+
+// GNSS (D63): what the receiver learnt last time (gnss.ini in the settings
+// folder, read now), handed to the decoder when it starts, with the
+// receiver's identity (a hot start trusts the stick's clock error only on
+// the same stick); `first` runs before it.  saveGnssStore writes gnss.ini.
+// R6q.19: `ephemerisFile` (--gnss-ephemeris; "" none), a RINEX 2/3
+// navigation file, adds the orbits nearest to now; `locator` (the
+// station's, "" none) gives the rough place for coarse time.  `note` says
+// what the file gave, or why it gave nothing ("" when no file).
+std::function<void(dec::Decoder&)> gnssSetup(const std::string& deviceId, const std::string& ephemerisFile, const std::string& locator,
+                                             std::function<void(dec::Decoder&)> first, std::string& note);
+bool saveGnssStore(const gnss::StoreData& d);
+// R6q.20: a RINEX navigation file's orbits nearest to now (untrusted input,
+// R6q.19's caps); `note` says what it gave or why not.  False if unreadable.
+bool readOrbitFile(const std::string& path, std::vector<gnss::Ephemeris>& near, std::string& note);
 
 }  // namespace app
 
