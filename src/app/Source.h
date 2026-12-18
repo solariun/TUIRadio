@@ -146,6 +146,11 @@ public:
     // Which receiver this is, as DeviceChoice::id ("rtl:<serial>",
     // "hackrf:<serial>", "demo", "tcp:<host:port>"; "" for the others).
     virtual std::string deviceId() const { return std::string(); }
+    // A warning about the receiver itself ("" for none): a HackRF on
+    // firmware that can tune 2.857 MHz off (D73).  "headline: details";
+    // the status bar shows the headline while it is in use, a notice the
+    // whole text when it starts.
+    virtual std::string advice() const { return std::string(); }
     // Whether the Radio should reopen it when it fails or stops sending
     // (RTL-SDR sticks, HackRF boards, SDRconnect, rtl_tcp: yes; files and
     // the demo band never fail).

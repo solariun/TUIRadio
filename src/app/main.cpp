@@ -131,6 +131,7 @@ int headless(app::Radio& radio, const app::Options& o, app::Store& store) {
     app::RadioSettings s = radio.settings();
     std::printf("source: %s\naudio: %s\ntuned: %s Hz %s\n", app::printable(radio.sourceName()).c_str(), app::printable(radio.audioName()).c_str(),
                 app::formatFrequency(s.frequency).c_str(), dsp::modeName(s.mode));
+    if (!radio.sourceAdvice().empty()) std::printf("warning: %s\n", radio.sourceAdvice().c_str());
     std::fflush(stdout);
     if (!o.recordTs.empty()) {
         std::string error, used;
@@ -286,6 +287,7 @@ int serve(app::Radio& radio, const app::Options& o) {
                 o.serverClients, app::kDiscoveryPort, app::kBeaconSeconds);
     std::printf(o.serverBiasTee ? "a client may switch the antenna power (bias-tee) on: --server-bias-tee\n"
                                 : "a client cannot switch the antenna power (bias-tee) on (--server-bias-tee allows it)\n");
+    if (!radio.sourceAdvice().empty()) std::printf("warning: %s\n", radio.sourceAdvice().c_str());
     std::fflush(stdout);
     std::vector<std::string> before;
     double lastLine = 0, lastBytes = 0;

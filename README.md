@@ -586,6 +586,26 @@ turns on the driver's software gain control. An MSi2500 board's gain is three st
 *Auto gain* looks at the level four times a second and moves the total (6 dB down at once
 when it clips, 2 dB at a time towards -30 dBFS otherwise).
 
+### HackRF: firmware 2026.01.3 or newer
+
+On older HackRF firmware the board can **tune 2.857 MHz off** after a retune or a sample-rate
+change: the whole spectrum shifts (a DVB-T2 channel drawn too low, wrapped round the edge) and
+decoders lose lock; it comes and goes, more often as the board warms. It is a fault of the
+board's mixer locking, fixed in firmware **v2026.01.3** ("Fix mixer frequency lock failures";
+measured: 1–118 bad tunes in 800 on 2024.02.1, 0 in 4000 on 2026.01.3, spec E100). TUIRadio reads
+the firmware version when it opens the board: on an older one the status bar shows
+`HackRF firmware … is older than 2026.01.3` and a notice says why (`--headless` and `--server`
+print a `warning:` line). To update, download the release from
+[github.com/greatscottgadgets/hackrf/releases](https://github.com/greatscottgadgets/hackrf/releases),
+then press the board's RESET button after flashing:
+
+```bash
+hackrf_spiflash -w firmware-bin/hackrf_one_usb.bin
+hackrf_info
+```
+
+`hackrf_info` should then show `Firmware Version: 2026.01.3` or newer.
+
 ### Linux: give your user the stick
 
 ```bash

@@ -381,6 +381,7 @@ public:
     RadioSettings settings() const;
     void snapshot(Snapshot& out) const;
     std::string sourceName() const;
+    std::string sourceAdvice() const;  // Source::advice (D73), printable
     std::string sourceId() const;  // Source::deviceId()
     // The transceiver's antenna tuner (Source::hasTuner / startTuner / tunerState).
     bool hasTuner() const;

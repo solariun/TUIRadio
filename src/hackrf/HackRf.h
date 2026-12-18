@@ -100,6 +100,12 @@ public:
     std::string boardName() const;        // "HackRF One", "Jawbreaker", "rad1o", ...
     std::string firmwareVersion() const;  // e.g. "2024.02.1"
     std::string serialNumber() const;     // 32 hex digits ("" if not read)
+    // A warning for firmware older than kLockFixFirmware, whose mixer can
+    // lock 2.857 MHz off after a retune (spec D73, E100); "" when the
+    // version is that or newer, or not of the form YYYY.MM.N.
+    static const char* const kLockFixFirmware;  // "2026.01.3"
+    static std::string firmwareAdvice(const std::string& version);
+    std::string firmwareAdvice() const { return firmwareAdvice(firmwareVersion()); }
 
     // ---- tuning
     // 2-20 MS/s; the baseband filter follows (the widest below 3/4 of the

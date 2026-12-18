@@ -148,6 +148,21 @@ int main() {
     check(rf.open(std::unique_ptr<usb::Device>(new FakeBoard(record)), info), "open a simulated HackRF One (" + rf.error() + ")");
     check(rf.boardName() == "HackRF One" && rf.firmwareVersion() == "2024.02.1", "board id 2 and the firmware version read");
     check(rf.serialNumber() == "0b0a09080f0e0d0c1312111017161514", "serial number: the four words after the part id");
+    // D73: firmware before 2026.01.3 can tune 2.857 MHz off (mixer lock fault).
+    check(!rf.firmwareAdvice().empty(), "the simulated board on 2024.02.1 is warned about");
+    check(rf.firmwareAdvice().find("2026.01.3") != std::string::npos, "the warning names the firmware that fixes it");
+    check(!hackrf::HackRf::firmwareAdvice("2026.01.2").empty(), "2026.01.2: warned");
+    check(!hackrf::HackRf::firmwareAdvice("2025.12.9").empty(), "2025.12.9: warned");
+    check(!hackrf::HackRf::firmwareAdvice("2018.01.1").empty(), "2018.01.1: warned");
+    check(hackrf::HackRf::firmwareAdvice("2026.01.3").empty(), "2026.01.3: no warning");
+    check(hackrf::HackRf::firmwareAdvice("2026.02.1").empty(), "2026.02.1: no warning");
+    check(hackrf::HackRf::firmwareAdvice("2027.01.1").empty(), "2027.01.1: no warning");
+    check(hackrf::HackRf::firmwareAdvice("2026.01.10").empty(), "2026.01.10: no warning (numbers, not text)");
+    check(hackrf::HackRf::firmwareAdvice("git-2fbd5f4").empty(), "a build from source: no warning");
+    check(hackrf::HackRf::firmwareAdvice("local-1234abcd").empty(), "local build: no warning");
+    check(hackrf::HackRf::firmwareAdvice("").empty(), "no version read: no warning");
+    check(hackrf::HackRf::firmwareAdvice("2024.02").empty(), "a version cut short: no warning");
+    check(hackrf::HackRf::firmwareAdvice("99999999999999999999.01.1").empty(), "a huge year: no overflow, no warning");
     check(board->last[1].value == 0, "open: transceiver off (request 1, value 0)");
     check(board->last[19].index == 16 && board->last[20].index == 24, "open: LNA 16 dB, VGA 24 dB (requests 19, 20; SDR++'s defaults)");
     check(board->last[23].value == 0 && board->last[17].value == 0, "open: antenna power and amplifier off");

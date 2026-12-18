@@ -118,6 +118,9 @@ private:
     std::thread pump_;
 };
 
+const char* const kStagedAdvice = "TEST ADVICE: old firmware";
+const char* const kStagedHeadline = "TEST ADVICE";
+
 class StagedDemo : public app::Source {
 public:
     StagedDemo(double rate, double centre) : inner_(app::makeDemoSource(rate, centre)), running_(false), filter_(0) {
@@ -156,6 +159,7 @@ public:
     }
     std::vector<double> gains() const { return std::vector<double>(1, 0.0); }
     std::string deviceId() const { return "hackrf:test"; }
+    std::string advice() const { return kStagedAdvice; }
     bool hasGainStages() const { return true; }
     bool setGainStages(const app::GainStages& g) {
         stages_ = g;
@@ -475,9 +479,16 @@ int main() {
         // ---- a receiver with gain stages (a HackRF, D35): its own Source rows
         {
             std::string e;
+            check(!screen.contains(kStagedAdvice), "the demo band has no advice to show");
             check(radio.switchSource(std::unique_ptr<app::Source>(new StagedDemo(o.sampleRate, o.radio.frequency)), e),
                   "a HackRF-like receiver switched in", e);
             run(ui, screen, 0.3);
+            // D73: the receiver's own warning, shown when it is switched to.
+            check(screen.contains(kStagedAdvice), "a receiver's advice (old HackRF firmware) is shown when switched to", screen.text());
+            ui.app().notify("another notice", 1);
+            run(ui, screen, 0.2);
+            check(!screen.contains(kStagedAdvice) && screen.contains(kStagedHeadline),
+                  "a later notice replaces the advice; its headline stays in the status bar", screen.text());
             // D42: the receiver in use is remembered for the next start (the
             // demo band never is).
             check(store.get("device") == "hackrf:test", "the HackRF in use is saved as device (D42)", store.get("device"));
@@ -506,6 +517,7 @@ int main() {
             run(ui, screen, 0.2);
             check(store.get("device") == "hackrf:test", "back on the demo band: the HackRF stays the one to open at start");
             run(ui, screen, 0.3);
+            check(!screen.contains(kStagedHeadline), "back on the demo band: the headline goes with the HackRF", screen.text());
             check(!screen.contains("LNA gain") && screen.contains("PPM correction"), "Settings: the HackRF rows go with it", screen.text());
         }
 

@@ -99,6 +99,8 @@ RadioSettings::RadioSettings()
 
 namespace {
 
+const std::size_t kMaxAdviceChars = 400;  // a receiver's warning (D73), at most
+
 // Seconds on the steady clock (for the receiver link's timers).
 double steadySeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -764,6 +766,7 @@ void Radio::snapshot(Snapshot& out) const {
 }
 
 std::string Radio::sourceName() const { return printable(source_->name(), false, 160); }
+std::string Radio::sourceAdvice() const { return printable(source_->advice(), false, kMaxAdviceChars); }
 std::string Radio::audioName() const { return audio_->name(); }
 std::vector<double> Radio::gains() const { return source_->gains(); }
 

@@ -1216,6 +1216,7 @@ public:
     bool setBiasTee(bool on) { return rf_.setAntennaPower(on); }  // (the antenna port's 3.3 V)
     double maxFrequency() const { return static_cast<double>(hackrf::HackRf::kMaxFrequency); }
     std::string deviceId() const { return rf_.isOpen() ? kHackRfIdPrefix + info_.serial : std::string(); }
+    std::string advice() const { return rf_.isOpen() ? rf_.firmwareAdvice() : std::string(); }
     double minSampleRate() const { return hackrf::HackRf::kMinSampleRate; }
     std::vector<RateRange> sampleRateRanges() const { return oneRange(hackrf::HackRf::kMinSampleRate, hackrf::HackRf::kMaxSampleRate); }
     std::string lastError() const { return rf_.error(); }

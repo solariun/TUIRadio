@@ -447,6 +447,42 @@ std::string HackRf::firmwareVersion() const { return impl_->version; }
 
 std::string HackRf::serialNumber() const { return impl_->serial; }
 
+namespace {
+
+const int kMaxVersionDigits = 6;  // per field: more is not a release number
+
+// Reads digits at s[at], at most kMaxVersionDigits of them; false if none.
+bool versionField(const std::string& s, std::size_t& at, int& value) {
+    const std::size_t start = at;
+    value = 0;
+    while (at < s.size() && s[at] >= '0' && s[at] <= '9' && at - start < static_cast<std::size_t>(kMaxVersionDigits))
+        value = value * 10 + (s[at++] - '0');
+    return at > start && (at == s.size() || s[at] < '0' || s[at] > '9');
+}
+
+// "YYYY.MM.N" (a release's version string) into its three numbers.
+bool releaseVersion(const std::string& s, int& year, int& month, int& patch) {
+    std::size_t at = 0;
+    if (!versionField(s, at, year) || at >= s.size() || s[at++] != '.') return false;
+    if (!versionField(s, at, month) || at >= s.size() || s[at++] != '.') return false;
+    return versionField(s, at, patch);
+}
+
+}  // namespace
+
+const char* const HackRf::kLockFixFirmware = "2026.01.3";
+
+std::string HackRf::firmwareAdvice(const std::string& version) {
+    int year = 0, month = 0, patch = 0, fixYear = 0, fixMonth = 0, fixPatch = 0;
+    if (!releaseVersion(version, year, month, patch)) return std::string();
+    releaseVersion(kLockFixFirmware, fixYear, fixMonth, fixPatch);
+    const bool older = year != fixYear ? year < fixYear : month != fixMonth ? month < fixMonth : patch < fixPatch;
+    if (!older) return std::string();
+    return "HackRF firmware " + version + " is older than " + kLockFixFirmware +
+           ": after a retune it can tune 2.857 MHz off (a mixer lock fault, fixed in " + kLockFixFirmware +
+           "); update it with hackrf_spiflash";
+}
+
 #define HACKRF_CALL(body)                    \
     if (!isOpen()) {                         \
         error_ = "HackRF not open";          \

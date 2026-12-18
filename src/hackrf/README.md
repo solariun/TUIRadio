@@ -16,6 +16,11 @@ sample rate or the baseband filter: sent at that moment they left a HackRF One
 (firmware 2024.02.1) streaming about 12.5 MS/s whatever rate was asked. Opened at
 LNA 16 dB, VGA 24 dB, amplifier off.
 
+Firmware before **2026.01.3** can lock the mixer 2.857 MHz off after a retune (TUIRadio's
+spec D73, E100); `HackRf::firmwareAdvice()` returns a warning for such a board (and
+`HackRf::firmwareAdvice(version)` for any version string), `""` for 2026.01.3 or newer and for
+versions not of the form `YYYY.MM.N`.
+
 | | |
 |---|---|
 | Frequency | 1 MHz – 6 GHz |

@@ -137,6 +137,7 @@ const int kModeCount = 9;
 // The emergency panel (D61, spec 6p).
 const int kEmergencyBigLines = 3;          // rows of big received text (3 cell rows each)
 const int kEmergencyClockScale = 2;        // the UTC clock's BigText scale
+const double kAdviceSeconds = 20;          // a receiver warning (D73) stays this long
 const int kEmergencyKeys = 9;              // channels on the keys 1-9
 const std::size_t kEmergencyRxKeep = 4096; // received text kept for the big view (bytes)
 const std::size_t kEmergencyLogLines = 500;
@@ -837,6 +838,9 @@ struct Ui::Impl {
     bool sawSourceDown = false;       // the receiver link, as last shown
     bool sawRateShort = false;        // a rate asked but not delivered (D59), as last said
     unsigned sawReconnects = 0;
+    bool adviceShown = false;  // sayAdvice: shown for adviceFor
+    std::string adviceFor;     // the receiver's name and id when last shown
+    std::string adviceHeadline;  // its advice's headline, in the status bar
     void fillDeviceMenu(Menu& m);
     // The network (Server.h): this receiver shared, and the servers found.
     std::unique_ptr<SharedRadio> share;
@@ -926,6 +930,18 @@ struct Ui::Impl {
     }
     // A short notice in the status bar (Graphicx notices).
     void say(const std::string& text) { app.notify(text, 5); }
+    // The receiver's own warning (D73), held longer than a notice: once
+    // for each receiver used (at start, after a switch by any path, after
+    // it comes back from a reconnect).
+    void sayAdvice() {
+        const std::string id = radio.sourceName() + '\n' + radio.sourceId();
+        if (adviceShown && id == adviceFor) return;
+        adviceShown = true;
+        adviceFor = id;
+        const std::string a = radio.sourceAdvice();
+        adviceHeadline = a.substr(0, a.find(": "));
+        if (!a.empty()) app.notify(a, kAdviceSeconds, Tone::Warn);
+    }
 };
 
 Ui::Impl::Impl(Radio& r, const Options& o, Store& s)
@@ -7217,7 +7233,9 @@ void Ui::Impl::update() {
     if (snap.reconnects != sawReconnects) {
         sawReconnects = snap.reconnects;
         say("receiver back: " + radio.sourceName());
+        adviceShown = false;
     }
+    sayAdvice();
     if (snap.rateShort != sawRateShort) {
         sawRateShort = snap.rateShort;
         if (snap.rateShort)
@@ -7227,6 +7245,7 @@ void Ui::Impl::update() {
     if (snap.sourceDown)
         status.addLeft(fmt("RECEIVER LOST - retry in %.0f s", std::ceil(snap.retryIn)), t.accentText, t.bad);
     status.addLeft(radio.sourceName(), t.accentText, t.accent);
+    if (!adviceHeadline.empty()) status.addLeft(adviceHeadline, t.accentText, t.warn);
     if (share && share->running())
         status.addLeft("SHARED :" + std::to_string(share->port()) + " " + clientsText(share->clients()), t.accentText, t.good);
     if (snap.rateShort)
