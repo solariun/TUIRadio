@@ -26,7 +26,9 @@
 // ============================================================================
 #include "dsp/AudioAnalyzer.h"
 
+#include <algorithm>
 #include <chrono>
+#include <complex>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -166,6 +168,96 @@ int main() {
         dsp::AudioLevels l = e.levels(0.05, 0);
         e.spectrum(512, 0, db);
         check(l.rmsL == -120 && db.size() == 257, "empty analyzer: silence, a spectrum of the right size");
+    }
+    // D74: the live constellation (the sound mixed down at one tone).
+    {
+        // recent(): the newest samples, oldest first, with the absolute
+        // index of the first.
+        dsp::AudioAnalyzer a;
+        std::vector<float> s = tones(rate, 0.1, 1000, 0.5, 1000, 0.5);
+        a.push(&s[0], s.size() / 2, rate);
+        a.push(&s[0], s.size() / 2, rate);
+        std::vector<float> m;
+        unsigned long long first = 0;
+        a.recent(500, 0, m, first);
+        const size_t total = s.size();  // frames pushed: 2 x 4800
+        check(m.size() == 500 && first == total - 500, "recent: 500 samples, the first at frame 9100", f("%.0f samples, first %.0f", m.size(), first));
+        check(std::fabs(m[499] - s[2 * (s.size() / 2 - 1)]) < 1e-6, "recent: the last is the newest sample");
+        a.recent(200, 0.001, m, first);  // 48 frames back
+        check(first == total - 48 - 200, "recent: a delay moves the stretch back", f("first %.0f", first));
+    }
+    {
+        // A steady 1000 Hz tone: one point, in the same place from frame to
+        // frame (the mixer's phase follows the absolute index).
+        dsp::AudioAnalyzer a;
+        std::vector<float> s = tones(rate, 1, 1000, 0.5, 1000, 0.5);
+        std::vector<float> m;
+        std::vector<std::complex<float> > p1, p2;
+        unsigned long long first = 0;
+        a.push(&s[0], 12000, rate);
+        a.recent(12000, 0, m, first);
+        dsp::toneConstellation(&m[0], m.size(), first, rate, 1000, 480, p1);
+        a.push(&s[0] + 2 * 12000, 7000, rate);  // 7000 more: not a whole number of cycles of the frame
+        a.recent(12000, 0, m, first);
+        dsp::toneConstellation(&m[0], m.size(), first, rate, 1000, 480, p2);
+        std::complex<float> c1, c2;
+        double spread = 0;
+        for (size_t i = 0; i < p1.size(); ++i) c1 += p1[i];
+        for (size_t i = 0; i < p2.size(); ++i) c2 += p2[i];
+        c1 /= static_cast<float>(p1.size());
+        c2 /= static_cast<float>(p2.size());
+        for (size_t i = 0; i < p1.size(); ++i) spread = std::max(spread, static_cast<double>(std::abs(p1[i] - c1)));
+        const double turn = std::fabs(std::arg(c2 / c1)) * 180 / kPi;
+        check(p1.size() == 49, "a 0.25 s frame averaged over 10 ms: a dot every 5 ms", f("%.0f dots", p1.size()));
+        check(std::fabs(std::abs(c1) - 1) < 0.02 && spread < 0.02, "steady tone: one point on the unit circle", f("|c| %.3f, spread %.4f", std::abs(c1), spread));
+        check(turn < 1, "steady tone: the same place in the next frame", f("%.2f degrees", turn));
+    }
+    {
+        // BPSK31 at 1000 Hz: two points half a turn apart.
+        std::vector<float> s(static_cast<size_t>(rate) * 2);
+        const double baud = 31.25;
+        const size_t sym = static_cast<size_t>(rate / baud);
+        unsigned lfsr = 0xACE1u;
+        double sign = 1;
+        for (size_t i = 0; i < s.size() / 2; ++i) {
+            if (i % sym == 0) {
+                lfsr = (lfsr >> 1) ^ (-(lfsr & 1u) & 0xB400u);
+                sign = (lfsr & 1u) ? 1 : -1;
+            }
+            s[2 * i] = s[2 * i + 1] = static_cast<float>(0.5 * sign * std::sin(2 * kPi * 1000 * i / rate));
+        }
+        dsp::AudioAnalyzer a;
+        a.push(&s[0], s.size() / 2, rate);
+        std::vector<float> m;
+        std::vector<std::complex<float> > pts;
+        unsigned long long first = 0;
+        a.recent(12000, 0, m, first);
+        dsp::toneConstellation(&m[0], m.size(), first, rate, 1000, rate / baud, pts);
+        // Fold the two points onto one (angle doubled) and see how many are near it.
+        std::complex<double> fold;
+        for (size_t i = 0; i < pts.size(); ++i) fold += std::pow(std::complex<double>(pts[i]), 2.0);
+        const double axis = std::arg(fold) / 2;
+        int near = 0, plus = 0;
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const double d = std::remainder(std::arg(std::complex<double>(pts[i])) - axis, kPi);
+            if (std::fabs(d) < 25 * kPi / 180 && std::abs(pts[i]) > 0.6) ++near;
+            if (std::cos(std::arg(std::complex<double>(pts[i])) - axis) > 0) ++plus;
+        }
+        check(near >= static_cast<int>(pts.size() * 0.6), "BPSK31: most dots within 25 degrees of one axis", f("%.0f of %.0f", near, pts.size()));
+        check(plus > static_cast<int>(pts.size() / 5) && plus < static_cast<int>(pts.size() * 4 / 5), "BPSK31: on both ends of it", f("%.0f of %.0f", plus, pts.size()));
+    }
+    {
+        std::vector<std::complex<float> > pts(3);
+        std::vector<float> m(100, 0.0f);
+        dsp::toneConstellation(&m[0], m.size(), 0, rate, 1000, 480, pts);
+        check(pts.empty(), "too short for one average: no dots");
+        m.assign(12000, 0.0f);
+        dsp::toneConstellation(&m[0], m.size(), 0, rate, 1000, 480, pts);
+        check(pts.empty(), "silence: no dots (nothing to normalise)");
+        dsp::toneConstellation(&m[0], m.size(), 0, 0, 1000, 480, pts);
+        check(pts.empty(), "no rate: no dots");
+        dsp::toneConstellation(&m[0], m.size(), 0, rate, std::nan(""), 480, pts);
+        check(pts.empty(), "a NaN tone: no dots");
     }
     // Cost: what the interface asks 30 times a second.
     {

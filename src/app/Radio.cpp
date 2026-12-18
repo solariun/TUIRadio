@@ -1258,6 +1258,25 @@ void Radio::takeToneDecodes(std::vector<ToneDecode>& out) {
     for (size_t i = 0; i < got.size(); ++i) out.push_back(safeToneDecode(got[i]));   // decoded from the air
 }
 
+const double Radio::kToneIqSeconds = 0.25;
+const double Radio::kToneIqAverageSeconds = 0.01;
+
+void Radio::toneIq(double toneHz, double baud, std::vector<std::complex<float> >& out) const {
+    out.clear();
+    const double queued = audio_ ? audio_->queuedSeconds() : 0;
+    std::vector<float> mono;
+    unsigned long long first = 0;
+    double rate = 0;
+    {
+        std::lock_guard<std::mutex> lock(audioTapMutex_);
+        rate = audioTap_.frames() ? audioTap_.rate() : 0;
+        if (!(rate > 0)) return;
+        audioTap_.recent(static_cast<int>(kToneIqSeconds * rate), queued, mono, first);
+    }
+    const double average = baud > 0 && std::isfinite(baud) ? rate / baud : kToneIqAverageSeconds * rate;
+    dsp::toneConstellation(mono.empty() ? 0 : &mono[0], mono.size(), first, rate, toneHz, average, out);
+}
+
 void Radio::audioView(int fftSize, int scopeSamples, AudioView& out) const {
     const double queued = audio_ ? audio_->queuedSeconds() : 0;
     std::lock_guard<std::mutex> lock(audioTapMutex_);

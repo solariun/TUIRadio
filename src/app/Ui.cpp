@@ -193,6 +193,13 @@ const int kMinBigViewRows = 6;            // the map, the dashboard, JS8
 // filters, the summary (5) and its two charts (3 each).
 const int kBigViewRows = 14;
 const int kMaxStoredRows = 1000;          // a stored size beyond this is not believed
+// The live constellation at the tone waterfall's right end (D74, spec 6o).
+const int kToneIqColumns = 24;        // square on screen: twice the columns of its rows
+const int kToneIqGap = 1;             // between the waterfall's scale and the box's title
+const int kToneIqMinWaterfall = 60;   // columns the tone waterfall keeps beside it
+const size_t kToneIqFrames = 8;       // frames kept as a trail
+const double kToneIqLowHz = 100;      // the strongest tone is looked for above this
+const double kToneIqRange = 1.6;      // half-width of the square (dots are ~1 from the centre)
 const int kToneTitleColumns = 7;          // as the band waterfall's left margin (the spectrum's y labels)
 const int kBarRows = 1;                   // a bar between two panes
 // Its colours: the floor follows the rows' own noise (their 20th percentile,
@@ -556,6 +563,12 @@ struct Ui::Impl {
     // view: under the band waterfall, the audio panel under it, then the
     // decoder panel; big panel (FTx map / dashboard, JS8): at its bottom.
     Waterfall toneWaterfall;
+    Scatter toneIq;                                      // D74: the live constellation
+    std::deque<std::vector<Scatter::Point> > toneIqTrail;
+    double tonePeakHz = 0;                               // the newest tone row's strongest tone
+    std::vector<std::complex<float> > toneIqDots;
+    bool toneIqFits() const { return toneIq.bounds.width > 0; }
+    void updateToneIq();
     gfx::ui::Label toneTitle;
     std::deque<double> toneTimes;     // each row's time (true UTC), newest first
     dec::Kind toneKind = dec::Kind::Cw;
@@ -2826,6 +2839,7 @@ void Ui::Impl::build() {
     // The tone waterfall: a scale on top, the theme's colours (as the band
     // waterfall), its bars' sizes from the store.
     toneWaterfall.showScale = true;
+    toneIq.setRange(kToneIqRange).setAxes(true).setDensity(false).setTitle("constellation");   // (one bright colour: few dots per spot would be dark in a colormap)
     toneWaterfall.formatScale = [](double hz) {
         const double kKilo = 1000;
         char b[16];
@@ -3194,6 +3208,9 @@ void Ui::Impl::updateToneRows(const Theme& t) {
             toneTimes.clear();
             haveToneNoise = haveToneSlot = false;
             toneSpan = 0;
+            toneIqTrail.clear();
+            toneIq.points.clear();
+            tonePeakHz = 0;
         }
         toneWasOn = false;
         toneKind = snap.decoderKind;
@@ -3231,6 +3248,10 @@ void Ui::Impl::updateToneRows(const Theme& t) {
         toneWaterfall.low = toneNoise - kFloorBelowNoiseDb + moved;
         toneWaterfall.high = toneWaterfall.low + wfRange.value;
         toneWaterfall.addRow(values);
+        size_t peak = static_cast<size_t>(kToneIqLowHz / r.binHz);
+        for (size_t k = peak; k < values.size(); ++k)
+            if (values[k] > values[peak]) peak = k;
+        tonePeakHz = peak < values.size() ? peak * r.binHz : 0;
         const double when = clock.now(r.time);   // (decodes' slots are in true UTC)
         toneTimes.push_front(when);
         while (toneTimes.size() > kMaxToneTimes) toneTimes.pop_back();
@@ -3241,6 +3262,27 @@ void Ui::Impl::updateToneRows(const Theme& t) {
             haveToneSlot = true;
         }
     }
+    updateToneIq();
+}
+
+// The live constellation (D74): the sound at the decoder's tone (else the
+// strongest one of the newest tone row), the last frames kept as a trail.
+void Ui::Impl::updateToneIq() {
+    if (!toneIqFits()) return;
+    const bool decoderTone = snap.decoderOn && snap.decoder.toneHz > 0 && std::isfinite(snap.decoder.toneHz);
+    const double tone = decoderTone ? snap.decoder.toneHz : tonePeakHz;
+    radio.toneIq(tone, decoderTone ? snap.decoder.baud : 0, toneIqDots);
+    std::vector<Scatter::Point> frame;
+    frame.reserve(toneIqDots.size());
+    for (size_t i = 0; i < toneIqDots.size(); ++i) {
+        const Scatter::Point p = {toneIqDots[i].real(), toneIqDots[i].imag()};
+        frame.push_back(p);
+    }
+    toneIqTrail.push_front(frame);
+    while (toneIqTrail.size() > kToneIqFrames) toneIqTrail.pop_back();
+    toneIq.points.clear();
+    for (size_t i = 0; i < toneIqTrail.size(); ++i) toneIq.points.insert(toneIq.points.end(), toneIqTrail[i].begin(), toneIqTrail[i].end());
+    toneIq.title = tone > 0 && !toneIqDots.empty() ? fmt("constellation %.0f Hz", tone) : std::string("constellation");
 }
 
 bool Ui::Impl::todayAudioRoom() {
@@ -3502,7 +3544,11 @@ void Ui::Impl::buildLayout() {
     // The tone waterfall (D58): its title where the band waterfall has its
     // margin, so both start at the same column.
     auto toneArea = [this]() {
-        return row().add(column().add(toneTitle, fixed(1)).add(spacer(), flex()), fixed(kToneTitleColumns)).add(toneWaterfall, flex());
+        const Layout title = column().add(toneTitle, fixed(1)).add(spacer(), flex());
+        return responsive()
+            .when(kToneTitleColumns + kToneIqMinWaterfall + kToneIqGap + kToneIqColumns,
+                  row().add(title, fixed(kToneTitleColumns)).add(toneWaterfall, flex()).add(spacer(), fixed(kToneIqGap)).add(toneIq, fixed(kToneIqColumns)))
+            .otherwise(row().add(title, fixed(kToneTitleColumns)).add(toneWaterfall, flex()));
     };
     // The big panel with the tone waterfall (FTx map / dashboard, JS8): the
     // band strip, the big view, the tone waterfall at the bottom; the two

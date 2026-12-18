@@ -281,6 +281,11 @@ public:
     // The played sound's spectrum (fftSize points), waveform (scopeSamples)
     // and levels, as heard now (any thread).
     void audioView(int fftSize, int scopeSamples, AudioView& out) const;
+    // The live constellation (D74): the last kToneIqSeconds of the sound as
+    // heard, mixed down at toneHz and averaged over one symbol at baud (0:
+    // kToneIqAverageSeconds); empty without sound.
+    static const double kToneIqSeconds, kToneIqAverageSeconds;
+    void toneIq(double toneHz, double baud, std::vector<std::complex<float> >& out) const;
     // The tone waterfall (D58): while on, every block sent to the sound card
     // also makes its rows (dsp::ToneWaterfall: an FFT each 0.1 s, bins up to
     // topHz), stamped with the computer's clock (seconds); off forgets them.

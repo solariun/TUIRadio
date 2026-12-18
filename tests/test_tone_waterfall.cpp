@@ -419,6 +419,22 @@ void testInterface(bool dump) {
         screen.key(gfx::terminal::KeyEscape);   // (the first-run welcome)
         run(ui, screen, 0.3);
         check(toneCount(screen) == 1 && barRows(screen).size() == 1, "no decoder: the tone waterfall (on by default), bar 1 only (no decoder panel)", screen.text());
+        {
+            // D74: the live constellation at the tone waterfall's right end.
+            run(ui, screen, 1.0);
+            const int tr = toneRow(screen);
+            const size_t at = tr >= 0 ? screen.row(tr).find("constellation") : std::string::npos;
+            check(at != std::string::npos && at > screen.row(tr).size() / 2, "D74: the constellation at the right end of the tone waterfall's row",
+                  screen.text());
+            check(tr >= 0 && screen.row(tr).find(" Hz", at) != std::string::npos, "D74: on the strongest tone (its frequency in the title)",
+                  tr >= 0 ? screen.row(tr) : std::string());
+            screen.resize(80, 50);
+            run(ui, screen, 0.2);
+            check(toneRow(screen) >= 0 && screen.row(toneRow(screen)).find("constellation") == std::string::npos,
+                  "D74: a narrow window: the tone waterfall keeps its row, no constellation", screen.text());
+            screen.resize(160, 50);
+            run(ui, screen, 0.2);
+        }
         int tone0 = -1;
         {
             // its first size: 16 % of the band view and itself, in rows (kept from then on)
@@ -472,7 +488,9 @@ void testInterface(bool dump) {
         check(toneRows == tone0, "FT8: the tone waterfall keeps its rows (the decoder panel came from the band view), then the audio panel's 6 rows",
               std::to_string(toneRows) + " / " + std::to_string(bandRows));
         // the scale: 0 at the tone waterfall's left, the span at its right
-        const std::string scale = firstColumns(screen.row(tones), kMainRight + 1);   // (the side bar cut off)
+        std::string scale = firstColumns(screen.row(tones), kMainRight + 1);   // (the side bar cut off)
+        const std::size_t iqAt = scale.find("constellation");   // (D74: the waterfall ends where its constellation starts)
+        if (iqAt != std::string::npos) scale = scale.substr(0, iqAt);
         const std::size_t zero = scale.find(" 0 ");
         const std::size_t last = scale.find_last_not_of(' ');
         // (the last label is the span: the audio panel's, "3.5k" for USB 3 kHz)

@@ -43,6 +43,7 @@
 #ifndef TUIRADIO_DSP_AUDIOANALYZER_H
 #define TUIRADIO_DSP_AUDIOANALYZER_H
 
+#include <complex>
 #include <cstddef>
 #include <vector>
 
@@ -77,6 +78,10 @@ public:
     // `samples` mono samples; the stretch starts at the first rising zero
     // crossing in the `samples` before it (none: where it falls).
     void waveform(int samples, double delaySeconds, std::vector<float>& mono) const;
+    // The newest `samples` mono samples ending `delaySeconds` back, oldest
+    // first; firstIndex: the first one's number counted from the first
+    // frame pushed at this rate (D74: a mixer's phase that does not restart).
+    void recent(int samples, double delaySeconds, std::vector<float>& mono, unsigned long long& firstIndex) const;
 
 private:
     // Mono / left / right sample `back` frames before the newest (0 =
@@ -89,11 +94,20 @@ private:
     std::size_t capacity_;     // frames
     std::size_t write_;        // next frame
     std::size_t count_;
+    unsigned long long total_;  // frames pushed at this rate
     double rate_, seconds_;
     mutable detail::Fft fft_;
     mutable std::vector<std::complex<float> > work_;
     mutable std::vector<float> window_;
 };
+
+// The live constellation (D74): `mono` at `rate`, whose first sample is
+// number firstIndex, mixed down at toneHz (phase 2 pi f n / rate) and
+// averaged over averageSamples, one dot every half average; the dots are
+// divided by their mean magnitude.  None when the input is shorter than one
+// average, silent, or the rate, tone or average is not a positive number.
+void toneConstellation(const float* mono, std::size_t n, unsigned long long firstIndex, double rate, double toneHz,
+                       double averageSamples, std::vector<std::complex<float> >& points);
 
 }  // namespace dsp
 

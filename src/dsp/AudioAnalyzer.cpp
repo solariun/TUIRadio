@@ -37,11 +37,12 @@ double toDb(double v) { return v > 1e-6 ? 20 * std::log10(v) : -120.0; }
 }  // namespace
 
 AudioAnalyzer::AudioAnalyzer(double seconds)
-    : capacity_(0), write_(0), count_(0), rate_(0), seconds_(seconds > 0.05 ? seconds : 0.05) {}
+    : capacity_(0), write_(0), count_(0), total_(0), rate_(0), seconds_(seconds > 0.05 ? seconds : 0.05) {}
 
 void AudioAnalyzer::clear() {
     write_ = 0;
     count_ = 0;
+    total_ = 0;
     std::fill(ring_.begin(), ring_.end(), 0.0f);
 }
 
@@ -53,6 +54,7 @@ void AudioAnalyzer::push(const float* stereo, std::size_t frames, double rate) {
         ring_.assign(2 * capacity_, 0.0f);
         write_ = 0;
         count_ = 0;
+        total_ = 0;
     }
     for (std::size_t i = 0; i < frames; ++i) {
         float l = 0, r = 0;
@@ -66,6 +68,7 @@ void AudioAnalyzer::push(const float* stereo, std::size_t frames, double rate) {
         if (++write_ == capacity_) write_ = 0;
     }
     count_ = std::min(capacity_, count_ + frames);
+    total_ += frames;
 }
 
 float AudioAnalyzer::left(std::size_t back) const {
@@ -151,6 +154,53 @@ void AudioAnalyzer::waveform(int samples, double delaySeconds, std::vector<float
         const std::size_t back = start - 1 - i;
         mono[i] = 0.5f * (left(back) + right(back));
     }
+}
+
+void AudioAnalyzer::recent(int samples, double delaySeconds, std::vector<float>& mono, unsigned long long& firstIndex) const {
+    if (samples < 1) samples = 1;
+    const std::size_t n = static_cast<std::size_t>(samples), d = delayFrames(delaySeconds);
+    mono.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t back = d + n - 1 - i;
+        mono[i] = 0.5f * (left(back) + right(back));
+    }
+    const unsigned long long back = static_cast<unsigned long long>(d + n);
+    firstIndex = total_ > back ? total_ - back : 0;
+}
+
+void toneConstellation(const float* mono, std::size_t n, unsigned long long firstIndex, double rate, double toneHz,
+                       double averageSamples, std::vector<std::complex<float> >& points) {
+    points.clear();
+    if (!mono || !(rate > 0) || !std::isfinite(rate) || !(toneHz > 0) || !std::isfinite(toneHz) ||
+        !(averageSamples >= 1) || !std::isfinite(averageSamples) || averageSamples > static_cast<double>(n))
+        return;
+    const std::size_t avg = static_cast<std::size_t>(averageSamples);
+    const std::size_t step = std::max<std::size_t>(1, avg / 2);
+    // The mixer: exp(-j 2 pi f k / rate) for the absolute index k, kept
+    // within one turn (the index's whole cycles dropped) for precision.
+    const double cyclesPerSample = toneHz / rate;
+    const double start = std::fmod(static_cast<double>(firstIndex) * cyclesPerSample, 1.0);  // (a day at 48 kHz: 4e9 samples, exact in a double)
+    std::vector<std::complex<double> > mixed(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const double turn = start + std::fmod(static_cast<double>(k) * cyclesPerSample, 1.0);
+        const double a = -2 * kPi * turn;
+        mixed[k] = std::complex<double>(mono[k] * std::cos(a), mono[k] * std::sin(a));
+    }
+    // A running sum: each dot the mean of `avg` mixed samples.
+    std::vector<std::complex<double> > sum(n + 1);
+    for (std::size_t k = 0; k < n; ++k) sum[k + 1] = sum[k] + mixed[k];
+    std::vector<std::complex<double> > dots;
+    double magnitude = 0;
+    for (std::size_t at = 0; at + avg <= n; at += step) {
+        const std::complex<double> v = (sum[at + avg] - sum[at]) / static_cast<double>(avg);
+        dots.push_back(v);
+        magnitude += std::abs(v);
+    }
+    if (dots.empty() || !(magnitude > 1e-9 * static_cast<double>(dots.size()))) return;
+    magnitude /= static_cast<double>(dots.size());
+    points.reserve(dots.size());
+    for (std::size_t i = 0; i < dots.size(); ++i)
+        points.push_back(std::complex<float>(static_cast<float>(dots[i].real() / magnitude), static_cast<float>(dots[i].imag() / magnitude)));
 }
 
 }  // namespace dsp
