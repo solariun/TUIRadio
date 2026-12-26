@@ -120,6 +120,7 @@
 #include "SafeText.h"
 #include "ServerRadio.h"
 #include "WorldMap.h"
+#include "WorldView.h"
 #include "Emergency.h"
 #include "ObservatoryPanel.h"
 #include "SignalPanel.h"
@@ -145,6 +146,7 @@ const double kAdviceSeconds = 20;          // a receiver warning (D73) stays thi
 const int kEmergencyKeys = 9;              // channels on the keys 1-9
 const std::size_t kEmergencyRxKeep = 4096; // received text kept for the big view (bytes)
 const std::size_t kEmergencyLogLines = 500;
+const int kFtxMapColumns = 100;               // the FT8 / FT4 map beside the text from here
 const int kEmergencyAlertColumns = 110;       // the log and the alerts side by side from here
 const std::size_t kEmergencyNetBytes = 160;
 const double kNetworkFreshSeconds = 900;      // a cell heard this lately still stands
@@ -356,7 +358,8 @@ struct Ui::Impl {
     // ADS-B: the flight map, the aircraft table and the events, in place of
     // the spectrum and waterfall while the decoder runs (P toggles it).
     Panel adsbPanel;
-    MapView adsbMap;
+    WorldView adsbWorld;                   // the flight map, flat or a globe (o)
+    MapView& adsbMap = adsbWorld.map;
     Table adsbTable;
     TextView adsbLog;
     // The dashboard beside the map: one aircraft's card (the one picked,
@@ -388,7 +391,10 @@ struct Ui::Impl {
     void updateGnss(const Theme& t);
     void startGnss(DecoderPlan& plan);
     void stopGnss();
+    bool adsbWorldSet = false;             // the world shown while nothing is placed yet
     void loadAdsbMap();
+    void setupWorld(WorldView& w, const char* key);
+    WorldView* worldShown();
     void updateAdsb(const Theme& t);
     // JS8 (p): JS8Call's main window, read only: band activity (the text at
     // each offset), call activity (the stations heard) and the messages,
@@ -541,7 +547,8 @@ struct Ui::Impl {
     // station heard with a locator (given or remembered) and a great-circle
     // line from the receiver to it (wheel or + / -: zoom, drag: pan).
     Panel ft8Panel;
-    MapView ft8Map;
+    WorldView ft8World;
+    MapView& ft8Map = ft8World.map;
     bool ft8ViewSet = false;
     double ft8MapAt = -1e9;                // when the markers were last made (pcNow)
     std::vector<Radio::HeardSpot> ft8Spots;  // ft8Map.markers[i] -> station
@@ -1299,7 +1306,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     if (kind == dec::Kind::Adsb) {
         // (the receiver's rate: the decoder's input, D48-D49, Radio::applyDecoderInput)
         adsbFull = store.get("adsb_map", "1") == "1";
-        adsbViewSet = false;
+        adsbViewSet = adsbWorldSet = false;
         adsbSelected = 0;
         adsbShownTable.reset();
         adsbMap.markers.clear();
@@ -3238,6 +3245,9 @@ void Ui::Impl::build() {
         if (row < 0 || row >= static_cast<int>(adsbTable.rows.size()) || adsbTable.rows[static_cast<size_t>(row)].size() < 2) return;
         selectAdsb(static_cast<std::uint32_t>(std::strtoul(adsbTable.rows[static_cast<size_t>(row)][1].c_str(), 0, 16)), true);
     };
+    setupWorld(adsbWorld, "adsb_globe");
+    setupWorld(ft8World, "ftx_globe");
+    setupWorld(gnssPanel.world, "gnss_globe");
     adsbMap.setRings(-1);
     adsbMap.onSelect = [this](int i) {  // a click on an aircraft on the map: its row
         if (i < 0 || i >= static_cast<int>(adsbMarkerIcao.size())) return;
@@ -3752,8 +3762,8 @@ void Ui::Impl::buildLayout() {
         return stack()
                              .add(row()
                                       .add(decText, flex())
-                                      .add(framed(ft8Panel, Layout(ft8Map)).showIf([this]() {
-                                               return ft8MapOn() && !ftxMapFull && app.screen().width >= 100;  // (m: big, above)
+                                      .add(framed(ft8Panel, ft8World.layout()).showIf([this]() {
+                                               return ft8MapOn() && !ftxMapFull && app.screen().width >= kFtxMapColumns;  // (m: big, above)
                                            }),
                                            percent(36).atLeast(34).atMost(90)))
                              .add(decStrip)
@@ -3887,7 +3897,7 @@ void Ui::Impl::buildLayout() {
                                      .add(bandView())
                                      .add(bigPage(ftxDashArea))
                                      .add(bigPage(overlay()
-                                                      .add(framed(ft8Panel, Layout(ft8Map)))
+                                                      .add(framed(ft8Panel, ft8World.layout()))
                                                       .add(column()  // the colour legend, top left inside the frame
                                                                .add(spacer(), fixed(1))
                                                                .add(row().add(spacer(), fixed(1)).add(ftxLegend, fixed(ftxLegendWidth)).add(spacer(), flex()), fixed(1))
@@ -3914,7 +3924,7 @@ void Ui::Impl::buildLayout() {
     Layout adsbArea = framed(adsbPanel, responsive()
                                             .when(130, row()
                                                            .add(column()
-                                                                    .add(adsbMap, flex(3))
+                                                                    .add(adsbWorld.layout(), flex(3))
                                                                     .add(row()
                                                                              .add(adsbTable, flex(3))
                                                                              .add(spacer(), fixed(1))
@@ -3928,7 +3938,7 @@ void Ui::Impl::buildLayout() {
                                                                     .add(framed(adsbComingPanel, Layout(adsbComing)), flex(2).atLeast(6)),
                                                                 percent(30).atLeast(42).atMost(58)))
                                             .otherwise(column()
-                                                           .add(adsbMap, flex(3))
+                                                           .add(adsbWorld.layout(), flex(3))
                                                            .add(row()
                                                                     .add(framed(adsbCardPanel, column().add(adsbCallsign, fixed(3)).add(adsbCard, flex())), flex(3))
                                                                     .add(framed(adsbCountsPanel, Layout(adsbCounts)), flex(2))
@@ -4353,6 +4363,17 @@ void Ui::Impl::registerActions() {
         .checked([this]() { return adsbFull; })
         .enabled([this]() { return snap.decoderOn && snap.decoderKind == dec::Kind::Adsb; })
         .help("ADS-B: the flight map, aircraft table and events, the spectrum and waterfall a strip above (p again: the radio's view)");
+    a.add("map.globe", "World map as a globe", [this]() {
+         if (WorldView* w = worldShown()) w->form.onPress();
+     })
+        .key('o')
+        .group("Decoders")
+        .checked([this]() {
+            const WorldView* w = worldShown();
+            return w && w->onGlobe();
+        })
+        .enabled([this]() { return worldShown() != 0; })
+        .help("ADS-B, FT8 / FT4, GNSS: the world map flat or as the turning globe (also the button in its corner); each screen keeps its own");
     a.add("gnss.view", "GNSS sky and position", [this]() {
          gnssFull = !gnssFull;
          store.set("gnss_screen", gnssFull ? "1" : "0");
@@ -4634,7 +4655,7 @@ void Ui::Impl::registerActions() {
         .menu("View", {"view.peak", "view.avg", "view.dc", "view.alerts", "view.audio", "view.waterfall", "view.tones", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
                        "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help", "-",
                        // the decoders' own views (the Decoder menu is full: a menu does not scroll)
-                       "adsb.view", "js8.view", "gnss.view", "gnss.position", "ftx.dashboard", "ftx.map", "picture.big", "picture.style",
+                       "adsb.view", "map.globe", "js8.view", "gnss.view", "gnss.position", "ftx.dashboard", "ftx.map", "picture.big", "picture.style",
                        "tv.view", "tv.nextService", "tv.pixels", "tv.record"})
         .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
         // Everything used now and then in one menu; the buttons are the
@@ -4647,6 +4668,8 @@ void Ui::Impl::registerActions() {
     // The frequency display: a click types a new one, the wheel tunes.
     app.onUnhandled = [this](const Event& e) {
         if (obsShown && obsPanel.globe.handle(e)) return;
+        if (WorldView* w = worldShown())
+            if (w->handle(e)) return;
         if (e.type == EventType::Mouse && freqText.bounds.contains(e.x, e.y)) {
             if (e.button == MouseButton::WheelUp) tune(stepped(1), false);
             else if (e.button == MouseButton::WheelDown) tune(stepped(-1), false);
@@ -6114,6 +6137,25 @@ const std::vector<MapView::Line>& Ui::Impl::world() {
     return worldLines;
 }
 
+// A world map's form, flat or the globe, kept under `key`.
+void Ui::Impl::setupWorld(WorldView& w, const char* key) {
+    w.setGlobe(store.get(key, "0") == "1");
+    w.onForm = [this, key](bool globe) {
+        store.set(key, globe ? "1" : "0");
+        ft8MapAt = -1e9;  // (its lines are cut at the date line for the flat map only)
+        app.relayout();
+    };
+}
+
+// The world map on the screen now; 0: none.
+WorldView* Ui::Impl::worldShown() {
+    if (obsShown || emgShown) return 0;
+    if (adsbScreen()) return &adsbWorld;
+    if (gnssScreen()) return &gnssPanel.world;
+    if (ft8MapOn() && (ftxMapFull || app.screen().width >= kFtxMapColumns)) return &ft8World;
+    return 0;
+}
+
 void Ui::Impl::loadAdsbMap() {
     if (adsbMapLoaded) return;
     adsbMapLoaded = true;
@@ -6124,7 +6166,7 @@ namespace {
 // The great circle from (lat1, lon1) to (lat2, lon2) as `n` + 1 points, cut
 // where it crosses the 180th meridian (the part on the station's side kept),
 // so the line on a flat map does not run across the whole world.
-std::vector<MapView::Point> greatCircle(double lat1, double lon1, double lat2, double lon2, int n) {
+std::vector<MapView::Point> greatCircle(double lat1, double lon1, double lat2, double lon2, int n, bool flat) {
     const double r = 3.14159265358979323846 / 180;
     const double a1 = lat1 * r, o1 = lon1 * r, a2 = lat2 * r, o2 = lon2 * r;
     const double x1 = std::cos(a1) * std::cos(o1), y1 = std::cos(a1) * std::sin(o1), z1 = std::sin(a1);
@@ -6141,7 +6183,7 @@ std::vector<MapView::Point> greatCircle(double lat1, double lon1, double lat2, d
             x = A * x1 + B * x2, y = A * y1 + B * y2, z = A * z1 + B * z2;
         }
         const MapView::Point p(std::atan2(z, std::sqrt(x * x + y * y)) / r, std::atan2(y, x) / r);
-        if (!pts.empty() && std::fabs(p.lon - pts.back().lon) > 180) pts.clear();  // the wrap: start again after it
+        if (flat && !pts.empty() && std::fabs(p.lon - pts.back().lon) > 180) pts.clear();  // the wrap: start again after it
         pts.push_back(p);
     }
     return pts;
@@ -6169,7 +6211,7 @@ void Ui::Impl::updateFt8Map(const Theme& t, bool force) {
     if (home) ft8Map.setHome(hl, ho);
     else ft8Map.setHome(std::nan(""), std::nan(""));
     if (!ft8ViewSet) {  // the whole world first, around the receiver when it is known
-        ft8Map.setCenter(home ? std::max(-50.0, std::min(50.0, hl)) : 25, home ? ho : 0).setSpanKm(18000);
+        ft8World.show(home ? std::max(-50.0, std::min(50.0, hl)) : 25, home ? ho : 0, 18000);
         ft8ViewSet = true;
     }
     double newest = -1e300;
@@ -6184,7 +6226,7 @@ void Ui::Impl::updateFt8Map(const Theme& t, bool force) {
         const bool fresh = s.t >= newest - 1;  // heard in the latest slot
         m.color = ft8SnrColor(s.snr);
         if (!fresh) m.color = blend(m.color, t.background, 0.35);
-        if (home && (fresh || s.call == ft8SelectedCall)) m.trail = greatCircle(hl, ho, s.lat, s.lon, 32);
+        if (home && (fresh || s.call == ft8SelectedCall)) m.trail = greatCircle(hl, ho, s.lat, s.lon, 32, !ft8World.onGlobe());
         if (s.call == ft8SelectedCall) ft8Map.selected = static_cast<int>(i);
         ft8Map.markers.push_back(m);
     }
@@ -6359,7 +6401,7 @@ void Ui::Impl::startGnss(DecoderPlan& plan) {
         gnssPanel.biasTee.checked = false;  // (stays off unless confirmed, D71)
         askBiasTee();
     };
-    if (gnssPanel.map.lines().empty()) gnssPanel.setMapLines(world());
+    if (gnssPanel.world.map.lines().empty()) gnssPanel.setMapLines(world());
 }
 
 // R6q.20: a value given on the command line is the run's until its field is
@@ -6467,6 +6509,7 @@ void Ui::Impl::updateGnss(const Theme& t) {
     }
     gnssPanel.biasTee.checked = radio.settings().biasTee;
     std::shared_ptr<const gnss::View> v = radio.gnssView();
+    gnssPanel.world.update(pcNow(), t);
     gnssPanel.update(v ? *v : gnss::View(), t);  // (no view yet: an empty one, not the last run's)
 }
 
@@ -6479,19 +6522,21 @@ void Ui::Impl::updateAdsb(const Theme& t) {
     size_t placed = 0;
     if (v)
         for (size_t i = 0; i < v->size(); ++i) placed += dec::adsbHas((*v)[i].lat) ? 1 : 0;
+    adsbWorld.update(pcNow(), t);
     if (!adsbViewSet) {  // the first view: the receiver, else the first aircraft placed, else the world
         if (home) {
-            adsbMap.setCenter(hl, ho).setSpanKm(400);
+            adsbWorld.show(hl, ho, 400);
             adsbViewSet = true;
         } else if (placed) {
             for (size_t i = 0; i < v->size(); ++i)
                 if (dec::adsbHas((*v)[i].lat)) {
-                    adsbMap.setCenter((*v)[i].lat, (*v)[i].lon).setSpanKm(400);
+                    adsbWorld.show((*v)[i].lat, (*v)[i].lon, 400);
                     break;
                 }
             adsbViewSet = true;
-        } else {
-            adsbMap.setCenter(30, 0).setSpanKm(20000);
+        } else if (!adsbWorldSet) {  // (once: the user may look around meanwhile)
+            adsbWorld.show(30, 0, 20000);
+            adsbWorldSet = true;
         }
     }
     adsbPanel.title = std::string("ADS-B 1090 MHz \xC2\xB7 ") + (v ? std::to_string(v->size()) : std::string("0")) + " aircraft \xC2\xB7 " +
@@ -6557,7 +6602,7 @@ void Ui::Impl::selectAdsb(std::uint32_t icao, bool centre) {
     for (size_t i = 0; i < adsbMarkerIcao.size() && i < adsbMap.markers.size(); ++i)
         if (adsbMarkerIcao[i] == icao) {
             adsbMap.selected = static_cast<int>(i);
-            if (centre) adsbMap.setCenter(adsbMap.markers[i].lat, adsbMap.markers[i].lon);
+            if (centre) adsbWorld.centre(adsbMap.markers[i].lat, adsbMap.markers[i].lon);
         }
     const std::string text = dec::adsbIcaoText(icao);
     for (size_t r = 0; r < adsbTable.rows.size(); ++r)
@@ -7562,7 +7607,10 @@ void Ui::Impl::update() {
         if (snap.decoderOn && snap.decoderKind == dec::Kind::Gnss) updateGnss(t);
         if (tvScreen() || tvMiniOn()) updateTv(t);
         else tvWasScreen = false;  // (the badge shows again when the big panel comes back)
-        if (ft8MapOn()) updateFt8Map(t);
+        if (ft8MapOn()) {
+            updateFt8Map(t);
+            ft8World.update(pcNow(), t);
+        }
         if (ftxDashScreen()) updateFtxDash();
         if (js8Screen()) updateJs8();
         if (decoderPage == PageVara) updateVara(t);

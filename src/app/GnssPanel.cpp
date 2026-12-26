@@ -41,7 +41,7 @@ const double kMinCn0Bar = 20, kMaxCn0Bar = 55;   // dB-Hz: the bars' scale
 const double kCn0Reference = 35;                 // dB-Hz: the line on the bars (about where tracking ends)
 const double kMpsToKmh = 3.6;
 const int kPromptPoints = 250;
-const double kMapSpanKm = 2.0;
+const double kMapSpanKm = 2.0, kWorldSpanKm = 20000;
 const int kHeatmapRows = 24;
 
 std::string fmt(const char* f, double a) {
@@ -157,11 +157,11 @@ GnssPanel::GnssPanel()
     biasTee.onChange = [this](bool on) {
         if (onBiasTee) onBiasTee(on);
     };
-    map.setSpanKm(kMapSpanKm);
-    map.showGrid = false;
+    world.show(0, 0, kWorldSpanKm);  // (until the first fix)
+    world.map.showGrid = false;
 }
 
-void GnssPanel::setMapLines(const std::vector<MapView::Line>& lines) { map.setLines(lines); }
+void GnssPanel::setMapLines(const std::vector<MapView::Line>& lines) { world.map.setLines(lines); }
 
 Layout GnssPanel::layout() {
     Layout skyArea = framed(skyPanel, Layout(sky));
@@ -174,7 +174,7 @@ Layout GnssPanel::layout() {
                                            .add(row().add(iq, flex(3)).add(spacer(), fixed(1)).add(column().add(epl, flex(2)).add(dll, fixed(1)), flex(2)), flex()));
     Layout acq = framed(acqPanel, column().add(acqLabel, fixed(1)).add(acquisition, flex()));
     Layout fixes = framed(scatterPanel, Layout(positions));
-    Layout mapArea = framed(mapPanel, Layout(map));
+    Layout mapArea = framed(mapPanel, world.layout());
     Layout top = row().add(header, flex()).add(spacer(), fixed(1)).add(biasTee, fit());
     Layout wide = column()
                       .add(top, fixed(1))
@@ -341,7 +341,7 @@ void GnssPanel::updatePosition(const gnss::View& v, const Theme& t) {
         scatterPanel.title = fmt(" Fixes (%.0f) ", static_cast<double>(v.history.size()));
     }
     // the map: the fix and its trail
-    map.markers.clear();
+    world.map.markers.clear();
     if (fix) {
         const double lat = v.fix.geo.lat * kRadToDeg, lon = v.fix.geo.lon * kRadToDeg;
         MapView::Marker m(lat, lon, gnss::maidenhead(lat, lon, 3));
@@ -352,9 +352,9 @@ void GnssPanel::updatePosition(const gnss::View& v, const Theme& t) {
             gnss::Geodetic hg = gnss::ecefToGeodetic(v.history[i].ecef);
             m.trail.push_back(MapView::Point(hg.lat * kRadToDeg, hg.lon * kRadToDeg));
         }
-        map.markers.push_back(m);
+        world.map.markers.push_back(m);
         if (!mapCentred_) {
-            map.setCenter(lat, lon);
+            world.show(lat, lon, kMapSpanKm);
             mapCentred_ = true;
         }
     }

@@ -244,6 +244,11 @@ bin/test_orbits: $(B)/tests/test_orbits.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# WorldView alone and the three screens with a world map (app without main.o).
+bin/test_worldview: $(B)/tests/test_worldview.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 # The Observatory (D76): its tour, what it keeps, its screen offscreen.
 bin/test_observatory: $(B)/tests/test_observatory.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin

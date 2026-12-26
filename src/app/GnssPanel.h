@@ -44,6 +44,7 @@
 #include <graphicx/layout.h>
 #include <graphicx/maps.h>
 #include <graphicx/widgets.h>
+#include "WorldView.h"
 #include "gnss/Receiver.h"
 
 namespace app {
@@ -80,7 +81,7 @@ public:
     gfx::ui::BarChart epl;
     gfx::ui::Sparkline dll;
     gfx::ui::KeyValue position;
-    gfx::ui::MapView map;
+    WorldView world;                         // the fix on the map, flat or a globe
     gfx::ui::Button usePosition;
     gfx::ui::Toggle deep, biasTee;
     gfx::ui::Tabs tabs;

@@ -268,6 +268,9 @@ events then go to the decoder panel):
   **Mouse:** the wheel zooms where the pointer is, a drag pans, a click on an aircraft
   selects it (its row too). **Keys** (after a click on the map): arrows pan, **+** / **-**
   zoom, **Home** goes back to the receiver.
+  **As a globe:** **o** or the button in the map's corner shows the same aircraft, trails and
+  rings on the turning earth with its day and night side (drag turns it, the wheel zooms); again:
+  flat. The FT8 / FT4 and GNSS maps have it too, each screen keeps its own.
 * **The table**: Flight (callsign), ICAO address, squawk, altitude (ft), speed (kt), track,
   vertical rate (ft/min), distance (km), seconds since last heard, messages; click a column's
   title to sort, a row to select the aircraft and centre the map on it.
@@ -785,6 +788,7 @@ with its key.
 | d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
 | m | FT8 / FT4 showing: the map big / beside the text; otherwise the next mode | *View ▾ > FT8 / FT4 map, big*; the mode buttons |
 | p | ADS-B: the flight map / the usual screen; GNSS: the GNSS screen / the usual screen; ISDB-T, DVB-T2, DATV: the TV screen / the usual screen; JS8: the JS8 screen (band activity, call activity, messages) / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *View ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
+| o | ADS-B, FT8 / FT4, GNSS: the world map flat / as the turning globe (each screen keeps its own) | the **Globe** / **Flat** button in the map's corner; *View ▾ > World map as a globe*; on the globe: drag, wheel, click |
 | M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
 | l | label this frequency on the spectrum (empty text removes it) | *Label* |
 | L | log what you hear (with your notes) | *Log* |
@@ -928,7 +932,7 @@ src/sdrconnect/  WebSocket and the SDRconnect client
 src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe); AudioFile (WAV, FLAC)
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
-              labels, log), Bands, Options, WorldMap (the built-in map), Observatory, SignalBook,
+              labels, log), Bands, Options, WorldMap (the built-in map), WorldView (flat or a globe), Observatory, SignalBook,
               ObservatoryPanel, SignalPanel, SkyModel, SkyGlobe, Orbits (SGP4), Emergency, main
 tools/        rtl-probe, hackrf-probe, msi-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth), codec2-cbgen (Codec 2's codebooks)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)

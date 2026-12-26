@@ -24,6 +24,12 @@
 //      app.onUnhandled = [&](const Event& e) { globe.handle(e); };
 //      globe.update(unixSeconds);              // before every frame
 //
+//  Or, instead of satellites, what a MapView shows (WorldView.h): its home,
+//  range rings, markers and trails on the ground, closer than the sky needs,
+//  with the coast lines themselves drawn when near:
+//
+//      globe.follow(&map);                     // map must outlive the globe
+//
 //  Drag turns the globe, the wheel zooms, a click on a satellite or its name
 //  selects it (onSelect).  All movement comes from the time given to
 //  update(): the same calls give the same picture.
@@ -50,6 +56,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <graphicx/layout.h>
@@ -60,8 +67,10 @@
 
 namespace app {
 
-const int kGlobeLabels = 14;       // names shown at once, at most
+const int kGlobeLabels = 48;       // names shown at once, at most
+const int kSatelliteLabels = 14;   // of them for satellites
 const double kGlobeMinZoom = 0.5, kGlobeMaxZoom = 12;
+const double kGroundMaxZoom = 100;  // following a map: about 150 km high
 
 gfx::Rgb constellationColor(Constellation c);
 
@@ -95,6 +104,12 @@ public:
     // observer and rings for kHeardSeconds.
     void heard(int id, double time);
     static const double kHeardSeconds;
+    // Shows what `map` holds instead (0: the satellites again).  Its onSelect
+    // is called for a click on a marker.  Before setMapLines(), which then
+    // keeps the lines for the near view.
+    void follow(const gfx::ui::MapView* map) { ground_ = map; }
+    // The colours of a marker without one and of a highlighted one.
+    void setMarkerColors(gfx::Rgb plain, gfx::Rgb alert);
 
     // Draws the picture for this time into `view`, and places the names.
     void update(double unixSeconds);
@@ -104,8 +119,12 @@ public:
     // ---- the view
     void setCenter(double latDeg, double lonDeg);  // the place in the middle
     void setSpin(double degreesPerSecond);         // default 3; 0: still
+    double spin() const { return spin_; }
     void setZoom(double factor);                   // 1: the whole sky
     double zoom() const { return zoom_; }
+    void setSpanKm(double km);                     // as MapView: the view's height on the ground
+    double spanKm() const;
+    void hold();                                   // the turning waits a few seconds, as after a drag
     double centerLat() const { return lat_; }
     double centerLon(double unixSeconds) const;
     void select(int id) { selected_ = id; }        // 0: none
@@ -114,6 +133,8 @@ public:
     // Where a satellite is drawn, in cells of `view` (as of the last
     // update()); false when it is hidden or outside.
     bool cellOf(int id, double& x, double& y) const;
+    // The same for a place on the ground.
+    bool cellOf(double latDeg, double lonDeg, double& x, double& y) const;
 
     gfx::ui::ImageView view;                  // the picture (its `mode` may be changed)
     gfx::ui::Label labels[kGlobeLabels];
@@ -139,6 +160,12 @@ private:
         Vec3 right, up, toward;
         double scale, cx, cy;
     };
+    struct Ground {  // a line of the map, on a sphere of radius 1
+        bool border;
+        std::vector<Vec3> points;
+        Vec3 middle;
+        double reach;  // radians from `middle` to its farthest point
+    };
     bool project(const Vec3& p, double& x, double& y, double& depth) const;
     void drawStars(double t);
     void drawEarth(double t);
@@ -147,6 +174,16 @@ private:
     void drawHeard(double t);
     void drawSatellites();
     void placeLabels();
+    void drawGroundLines();
+    void drawRings();
+    void drawTrails();
+    void drawMarkers();
+    void placeMarkerLabels();
+    bool putLabel(const std::string& text, int column, int row, gfx::Rgb c, bool bold, int marker, bool beside);
+    int markerAt(int cellX, int cellY) const;
+    gfx::Rgb markerColor(const gfx::ui::MapView::Marker& m) const;
+    double viewRadians() const;
+    void showLabels(int used);
     void blend(int x, int y, gfx::Rgb c, double amount);
     void dot(double x, double y, double radius, gfx::Rgb c, double amount);
     void soft(double x, double y, gfx::Rgb c, double amount);
@@ -158,6 +195,16 @@ private:
     gfx::ui::Layout layout_;
     std::vector<gfx::ui::Layout> places_;   // one per label: its padding is its place
     int labelIds_[kGlobeLabels];
+    int labelMarkers_[kGlobeLabels];        // -1: not a marker's
+    int labelsUsed_;
+    struct Taken {                          // cells of a row a name is on
+        int row, from, to;
+    };
+    std::vector<Taken> taken_;
+    const gfx::ui::MapView* ground_;
+    std::vector<Ground> groundLines_;
+    std::vector<std::pair<double, Vec3> > rings_;  // drawn: km, the northernmost point
+    gfx::Rgb plainColor_, alertColor_;
     std::vector<MapLevel> map_;
     std::vector<GlobeSatellite> satellites_;
     std::vector<Vec3> drawn_;               // their places now, earth radii as drawn

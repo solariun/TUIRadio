@@ -208,7 +208,7 @@ void testPanel() {
     check(p.position.value("TTFF") == "31.5 s (cold)", "TTFF", p.position.value("TTFF"));
     check(p.positions.points.size() == 10 && p.positions.circles.size() == 2 && p.positions.circles[1].radius == 5.9,
           "the scatter: 10 fixes, CEP and 2DRMS circles");
-    check(p.map.markers.size() == 1 && p.map.markers[0].trail.size() == 10 && std::fabs(p.map.centerLat() + 23.55052) < 1e-6,
+    check(p.world.map.markers.size() == 1 && p.world.map.markers[0].trail.size() == 10 && std::fabs(p.world.map.centerLat() + 23.55052) < 1e-6,
           "the map: the fix with its trail, centred on it");
     check(p.acquisition.dataRows() == 24 && p.acquisition.dataColumns() == 64 && p.acqLabel.text.find("PRN 7: found") == 0,
           "the heatmap: the 24 Doppler rows around the peak", p.acqLabel.text);
