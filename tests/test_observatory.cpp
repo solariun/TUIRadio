@@ -165,6 +165,9 @@ void testTour() {
         if (std::string(t.o.bands()[i].band.name) == "LTE 1800") lte = &t.o.bands()[i];
     check(lte && lte->average.size() == app::obs::BandState::kBins && lte->peakDb > lte->floorDb + 15 && lte->occupied > 0.3, "tour: the band's spectrum put together from several tunings");
     check(t.dials["LTE 1800"].size() >= 5, "tour: a wide band is walked, visit after visit");
+    bool near = t.dials["GSM 900"].size() >= 2;
+    for (std::set<long long>::const_iterator i = t.dials["GSM 900"].begin(); i != t.dials["GSM 900"].end(); ++i) near &= *i > 925000000 && *i < 960000000;
+    check(near, "tour: the GSM band is walked in its decoder's steps");
     check(t.dials["Emergency services TETRA"].size() >= 2, "tour: the strongest carriers in turn");
     check(!t.book.cells.empty() && t.book.pages > 0 && !t.book.networks.empty(), "tour: cells, pages and networks kept after their decoders stopped");
 
@@ -223,6 +226,15 @@ void testBook() {
               b.networks.size() <= app::SignalBook::kMaxNetworks && o.events().size() <= app::obs::Observatory::kMaxEvents,
           "book: a flood stays within its limits");
     check(b.cells.front().satellite && !b.takeHeardSatellites().empty() && b.takeHeardSatellites().empty(), "book: satellites heard are handed on once");
+    app::SignalBook g;
+    v = w.views(dec::Kind::Gsm, 947.4e6, kStart);
+    g.take(v, kStart, 947.4e6, o);
+    g.take(w.views(dec::Kind::Gsm, 947.4e6, kStart + 1), kStart + 1, 947.4e6, o);
+    double ppm = 0;
+    bool sure = false;
+    check(g.cells.size() == 3 && g.sib1s == 2 && g.cells.front().tech == "GSM" && g.cells.front().network.find("001-01") == 0 && g.cells.front().id == 51 &&
+              g.takeClockError(kStart + 1, ppm, sure) && sure && std::fabs(ppm + 0.22) < 0.02,
+          "book: GSM cells once each, and the clock from them");
     bool alarm = false;
     for (std::size_t i = 0; i < b.alerts.size(); ++i) alarm = alarm || (b.alerts[i].kind == "alarm" && b.alerts[i].urgent);
     check(alarm, "book: an emergency flag on a radio network is an urgent alert");

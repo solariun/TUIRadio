@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "../decoders/Gsm.h"
 #include "../decoders/LandMobile.h"
 #include "../decoders/Lte.h"
 #include "../decoders/Nr.h"
@@ -138,7 +139,7 @@ SignalPanel::SignalPanel() : kind_(dec::Kind::Ble), held_(false), perRow_(kLongR
 }
 
 bool SignalPanel::handles(dec::Kind k) {
-    return k == dec::Kind::Ble || k == dec::Kind::Lte || k == dec::Kind::Nr || k == dec::Kind::Pager || k == dec::Kind::Sdars || k == dec::Kind::Tetra ||
+    return k == dec::Kind::Ble || k == dec::Kind::Gsm || k == dec::Kind::Lte || k == dec::Kind::Nr || k == dec::Kind::Pager || k == dec::Kind::Sdars || k == dec::Kind::Tetra ||
            k == dec::Kind::P25 || k == dec::Kind::Dmr;
 }
 
@@ -197,6 +198,21 @@ void SignalPanel::start(dec::Kind kind) {
             grid.addColumn("Network").minWidth = kNameColumns;
             grid.addColumn("Area", 8, Align::Right).priority = 2;
             grid.addColumn("Identity", 11, Align::Right).priority = 2;
+            grid.addColumn("Barred", 6).priority = 6;
+            grid.addColumn("Off Hz", 6, Align::Right).priority = 7;
+            grid.addColumn("Heard", 5, Align::Right).priority = 3;
+            grid.addColumn("Ago", 6, Align::Right).priority = 1;
+            break;
+        case dec::Kind::Gsm:
+            grid.placeholder = "looking for GSM cells";
+            bytes.title = "System Information, as sent";
+            grid.addColumn("MHz", 6, Align::Right);
+            grid.addColumn("ARFCN", 5, Align::Right).priority = 4;
+            grid.addColumn("BSIC", 4, Align::Right);
+            grid.addColumn("dB", 4, Align::Right);
+            grid.addColumn("Network").minWidth = kNameColumns;
+            grid.addColumn("Area", 5, Align::Right).priority = 2;
+            grid.addColumn("Cell", 5, Align::Right).priority = 2;
             grid.addColumn("Barred", 6).priority = 6;
             grid.addColumn("Off Hz", 6, Align::Right).priority = 7;
             grid.addColumn("Heard", 5, Align::Right).priority = 3;
@@ -278,10 +294,10 @@ void SignalPanel::add(const Record& r, const Theme& t) {
     if (!held_ && (shownKey_.empty() || r.key == shownKey_)) show(r, t);
 }
 
-void SignalPanel::addChanged(const std::string& key, const std::string& heading, const std::vector<unsigned char>& now, const Theme& t) {
+void SignalPanel::addChanged(const std::string& key, const std::string& what, const std::string& heading, const std::vector<unsigned char>& now, const Theme& t) {
     if (now.empty()) return;
     if (last_.size() > kMaxChanged) last_.clear();
-    std::vector<unsigned char>& before = last_[key];
+    std::vector<unsigned char>& before = last_[key + what];
     if (before == now) return;
     before = now;
     Record r = {key, heading, now, false};
@@ -289,7 +305,7 @@ void SignalPanel::addChanged(const std::string& key, const std::string& heading,
 }
 
 void SignalPanel::update(const SignalViews& v, const std::vector<dec::BlePacket>& packets, double now, const Theme& t) {
-    const bool byteView = kind_ == dec::Kind::Ble || kind_ == dec::Kind::Lte || kind_ == dec::Kind::Nr || kind_ == dec::Kind::Pager;
+    const bool byteView = kind_ == dec::Kind::Ble || kind_ == dec::Kind::Gsm || kind_ == dec::Kind::Lte || kind_ == dec::Kind::Nr || kind_ == dec::Kind::Pager;
     if (byteView) {
         const int per = bytes.bounds.width <= 0 || bytes.bounds.width >= kLongRowColumns ? kLongRow : kShortRow;
         const bool again = held_ && bytes.following();
@@ -316,6 +332,7 @@ void SignalPanel::update(const SignalViews& v, const std::vector<dec::BlePacket>
     if (kind_ == dec::Kind::Ble && v.ble) fillBle(*v.ble, now, t);
     else if (kind_ == dec::Kind::Lte && v.lte) fillLte(*v.lte, now, t);
     else if (kind_ == dec::Kind::Nr && v.nr) fillNr(*v.nr, now, t);
+    else if (kind_ == dec::Kind::Gsm && v.gsm) fillGsm(*v.gsm, now, t);
     else if (kind_ == dec::Kind::Pager && v.pager) fillPager(*v.pager, t);
     else if (kind_ == dec::Kind::Sdars && v.sdars) fillSdars(*v.sdars, t);
     else if ((kind_ == dec::Kind::Tetra || kind_ == dec::Kind::P25 || kind_ == dec::Kind::Dmr) && v.land) fillLand(*v.land, now, t);
@@ -348,7 +365,7 @@ void SignalPanel::fillLte(const dec::LteView& v, double now, const Theme& t) {
                                 fmt("%+.0f", m.offsetHz), std::to_string(c.hits), agoText(now, c.last)});
         age(row, now, c.last, t);
         rows.push_back(row);
-        addChanged(key, clockText(c.last) + "  SIB1  " + mhz(c.hz) + " MHz, cell " + std::to_string(m.id) + "  " + count(m.sib1Bytes.size()) + " bytes", m.sib1Bytes, t);
+        addChanged(key, "", clockText(c.last) + "  SIB1  " + mhz(c.hz) + " MHz, cell " + std::to_string(m.id) + "  " + count(m.sib1Bytes.size()) + " bytes", m.sib1Bytes, t);
     }
     grid.setRows(rows);
 }
@@ -365,7 +382,27 @@ void SignalPanel::fillNr(const dec::nr::View& v, double now, const Theme& t) {
                                 a ? count(a->cellIdentity) : "", m.haveMib ? (m.mib.barred ? "yes" : "no") : "", fmt("%+.0f", m.offsetHz), std::to_string(c.hits), agoText(now, c.last)});
         age(row, now, c.last, t);
         rows.push_back(row);
-        addChanged(key, clockText(c.last) + "  SIB1  " + mhz(m.ssbHz, "%.2f") + " MHz, cell " + std::to_string(m.id) + "  " + count(m.sib1Bytes.size()) + " bytes", m.sib1Bytes, t);
+        addChanged(key, "", clockText(c.last) + "  SIB1  " + mhz(m.ssbHz, "%.2f") + " MHz, cell " + std::to_string(m.id) + "  " + count(m.sib1Bytes.size()) + " bytes", m.sib1Bytes, t);
+    }
+    grid.setRows(rows);
+}
+
+void SignalPanel::fillGsm(const dec::gsm::View& v, double now, const Theme& t) {
+    std::vector<DataGrid::Row> rows;
+    for (std::size_t i = 0; i < v.cells.size(); ++i) {
+        const dec::gsm::CellView& c = v.cells[i];
+        const dec::gsm::Cell& m = c.cell;
+        const std::string colour = std::to_string(m.ncc) + std::to_string(m.bcc), key = mhz(m.hz) + "/" + colour;
+        DataGrid::Row row(key, {mhz(m.hz), m.channel < 0 ? "" : std::to_string(m.channel), colour, fmt("%.0f", m.snrDb), m.haveInfo ? ownNetwork(m.info.mcc, m.info.mnc) : "(frame read)",
+                                m.haveInfo ? std::to_string(m.info.area) : "", m.haveInfo && m.info.cell >= 0 ? std::to_string(m.info.cell) : "", m.haveInfo ? (m.info.barred ? "yes" : "no") : "",
+                                fmt("%+.0f", m.offsetHz), std::to_string(c.hits), agoText(now, c.last)});
+        age(row, now, c.last, t);
+        rows.push_back(row);
+        for (std::size_t k = 0; k < m.messages.size(); ++k) {
+            const std::vector<unsigned char> sent(m.messages[k].begin(), m.messages[k].end());
+            // (one type may come in several parts, in turn: each is shown once)
+            addChanged(key, std::string(sent.begin(), sent.end()), clockText(c.last) + "  " + dec::gsm::messageName(m.messages[k]) + "  " + mhz(m.hz) + " MHz, BSIC " + colour + "  " + count(sent.size()) + " bytes", sent, t);
+        }
     }
     grid.setRows(rows);
 }

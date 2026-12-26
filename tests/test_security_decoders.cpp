@@ -1383,10 +1383,10 @@ void testDvbt2() {
 
 // The Observatory's decoders (spec D75): impossible samples, lengths and rates,
 // then noise.  What each reads from the air is attacked where its encoders
-// are: test_lte, test_nr, test_pager_ble, test_landmobile, test_sdars.
+// are: test_lte, test_nr, test_pager_ble, test_landmobile, test_sdars, test_gsm.
 void testObservatoryKinds() {
-    std::printf("\n-- LTE, 5G, Bluetooth, SiriusXM, pagers, TETRA, P25, DMR --\n");
-    const dec::Kind kinds[] = {dec::Kind::Lte, dec::Kind::Nr, dec::Kind::Ble, dec::Kind::Sdars, dec::Kind::Pager, dec::Kind::Tetra, dec::Kind::P25, dec::Kind::Dmr};
+    std::printf("\n-- LTE, 5G, Bluetooth, SiriusXM, pagers, TETRA, P25, DMR, GSM --\n");
+    const dec::Kind kinds[] = {dec::Kind::Lte, dec::Kind::Nr, dec::Kind::Ble, dec::Kind::Sdars, dec::Kind::Pager, dec::Kind::Tetra, dec::Kind::P25, dec::Kind::Dmr, dec::Kind::Gsm};
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity(), huge = 3e38f;
     const float bad[] = {nan, inf, -inf, huge, -huge, 2e19f, 1e-38f, 0};
     const double kDial = 1000e6;

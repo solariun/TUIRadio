@@ -37,6 +37,7 @@
 #include "../decoders/Ble.h"
 #include "../decoders/Dmr.h"
 #include "../decoders/Lte.h"
+#include "../decoders/Gsm.h"
 #include "../decoders/Nr.h"
 #include "../decoders/P25.h"
 #include "../decoders/Pager.h"
@@ -1862,6 +1863,7 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             switch (decoder_->kind()) {
                 case dec::Kind::Lte: v.lte = static_cast<dec::LteDecoder*>(decoder_.get())->view(); break;
                 case dec::Kind::Nr: v.nr = static_cast<dec::NrDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Gsm: v.gsm = static_cast<dec::GsmDecoder*>(decoder_.get())->view(); break;
                 case dec::Kind::Ble:
                     v.ble = static_cast<dec::BleDecoder*>(decoder_.get())->view();
                     static_cast<dec::BleDecoder*>(decoder_.get())->takePackets(packets);

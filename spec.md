@@ -37,6 +37,7 @@ and moved here with their history). **Author:** Gustavo Campos. **License:** GPL
 
 | Date | Change |
 |---|---|
+| 2026-12-26 | **GSM** (D79, R29.9, §6r.4, §6s), asked by Gustavo ("make the GSM one"), who had listed it with LTE, 5G and pagers: decoder `GSM` (`--decoder gsm`): every cell in 3.7 MHz, with network, area, cell, colour code and each System Information in hex; four GSM bands in the Observatory, whose cells count for the clock too. Only what the network tells every telephone. Closes P61. |
 | 2026-12-26 | **The signal decoders in database grids, with their bytes** (D78, §6s), asked by Gustavo: "in the BLE panel I would like a view of the devices found, and a sub-panel where I see in real time, like `hexdump -C`, hex and ASCII, all the packets"; "the same for the new decoders LTE, satellites, pagers"; "a table in Graphicx like a DB grid, use it for the pager messages too"; "the name for every column and name or counts for all the rows". Bluetooth, LTE, 5G, pagers, SiriusXM, TETRA, P25 and DMR have a grid and, where there are bytes, a hex and character view; the Observatory's and the emergency panel's lists are grids. D75's "Bluetooth addresses and names are never shown" ends at his request: on the screen only, never written. |
 | 2026-12-26 | **The Observatory's waterfall stands right under its wave** (§6r.2; reported by Gustavo with a picture): it took the frame's whole width while the wave starts after 7 columns of dB labels, so a carrier was in two places. Same indent as the main view (`test_observatory`, five widths). |
 | 2026-12-26 | **The Observatory's wave stands still no more** (§6r.2; reported by Gustavo: "the waterfall works but the wave works for less than a second and freezes"): from a band's second visit on it showed the average of the last sweep, which changes once a sweep. Now it is the live spectrum, as the waterfall is, and its axis holds the highest burst. `test_observatory`: 1 032 of 1 032 spectra left the old wave still, 0 the new. On the air: a whole tour of the 32 bands within reach in about 5 min 20 s. |
@@ -301,6 +302,7 @@ lock needs ≈ 25 dB-Hz however slow the loop, and the receiver needs only the c
 | D74 | **The tone waterfall has a live constellation at its right end, by default** (asked by Gustavo, 2026-12-18: "on the tone waterfall, please add a live constellation at the far right of that as the default for that panel"; he chose *the tone* over the RF channel and the decoder's symbols). The constellation is the **sound mixed down at one tone**: the decoder's tone when a decoder reports one (`DecoderStatus::toneHz`: PSK, CW, HELL, the FSK mark), else the strongest tone of the sound's spectrum; averaged over one symbol (the decoder's baud, else 10 ms), normalised to the average magnitude, and drawn as I/Q dots in the theme's accent colour (Graphicx `Scatter`; density colouring was tried and rejected: with few dots per spot the colormap's low end is too dark to see) with the last frames kept as a trail. The mixer's phase follows the **absolute sample index** of the sound (`AudioAnalyzer` counts every frame pushed), so a steady tone stays in one place from frame to frame instead of jumping. What each mode looks like (checked with Gustavo, who kept the one view for all modes, 2026-12-18): BPSK two clusters (QPSK four; dots every half symbol, so some fall between them at the phase flips; a tone error of 1 Hz turns the picture a quarter turn in 0.25 s), RTTY and other FSK a turning spot from the mark with a lump in the middle from the space, CW a spot while keyed, MFSK (FT8, JS8) and voice a blob. *Rejected for now:* a view per mode (the RTTY crossed-ellipse tuning scope for FSK, symbol-centre sampling for PSK): one view, kept general so it can be reused. It takes the right end of the tone waterfall's row (square on screen: twice as many columns as rows) whenever the row is wide enough, and goes when it is not. *Rejected:* the RF channel's IQ (needs a new tap in the receiver, and the panel shows the sound, not the channel); only a decoder's own symbols (most modes on this panel have none: the box would be empty); a phase that restarts every frame (a steady tone would spin from frame to frame). | 2026-12-18 |
 | D75 | **What esp32-space-observatory decodes becomes ordinary TUIRadio decoders, written again in C++11** (Gustavo, 2026-12-26). LTE, 5G NR, Bluetooth LE advertising and SiriusXM's carriers after it; PAGER, TETRA, P25 and DMR added for emergencies. Each states its input (D48) and works alone from the Decoder menu, `--decoder` and the library; what it knows is a typed view (`Decoder::view()`, gathered by `Radio::signalViews`), not text to parse again. A receiver too slow for LTE's 15.36 MS/s is asked for less (`Decoder::narrower`: 7.68, 3.84, 1.92). **Limits held on purpose:** receive only; broadcast and signalling sent in the clear only; no key, no decryption, no voice codec (an encrypted call is reported as encrypted); SiriusXM's programmes are not touched; Bluetooth addresses and names are never written (shown since D78). *Rejected:* running its Python and C tools (a dependency and foreign code to trust); its ESP32 hardware path (TUIRadio has receivers); reading anything addressed to one telephone. | 2026-12-26 |
 | D78 | **What a signal decoder heard is a grid of records with their bytes beside it** (Gustavo, 2026-12-26). One panel (`SignalPanel`) for eight decoders: a Graphicx `DataGrid` (named columns, a name or number for every row, keyed rows, so a selection survives the refresh) and a `hexdump -C` view: every Bluetooth packet, each cell's SIB1 when new or changed, each page's characters. Selecting a row filters the bytes; scrolling up holds them. Bluetooth senders are listed with address, kind of address, name, maker and service. **Privacy:** packets, addresses and names live in memory only, bounded (256 senders, 512 packets), end with the decoder, a silent sender after 2 minutes; they never enter `takeText`, so no log, headless output or emergency log has them; the Observatory keeps only makers and services. *Rejected:* a panel for each decoder (eight times the same); a hash in place of the address (two lines of one device could not be told apart by eye); drawing in the application (D30). | 2026-12-26 |
+| D79 | **GSM: the broadcast channel of every cell in 3.7 MHz, and nothing else** (Gustavo, 2026-12-26: "the same for LTE, satellites, pagers, GSM, 5G"). Kind `GSM`: each 200 kHz channel is looked at for the frequency correction burst, then its synchronisation burst (station colour, frame number) and System Information in frames 2 to 5 of the 51-multiframe (network, area, cell, barred). **Limits held on purpose:** the paging and access grant channels (which carry telephones' identities), traffic, SMS and anything ciphered are neither demodulated nor kept; no key, no A5. A cell is shown only when two synchronisation bursts agree or a block passes its 40-bit check. Written from the 3GPP documents (45.002, 45.003, 45.004, 44.018), no foreign code. *Rejected:* gr-gsm or airprobe (dependencies, and they read much more); one channel at a time (the user would have to know which channel carries the broadcast). | 2026-12-26 |
 | D76 | **The Observatory is a tour of one receiver, decided by a model without radio or screen** (`obs::Observatory`: given time, rate and spectra it returns orders). The table has every region's bands, also those that cannot be heard at the test site, so that anybody can use it; the region is the emergency panel's. A visit sweeps the band, then stays on a carrier with its decoder. The tour measures the receiver's clock on mobile cells (their frequency is known to parts in 10⁸) and corrects it while it runs. Everything the user had comes back at the end, except what they changed meanwhile. *Rejected:* a fixed list of frequencies (the strongest carrier of a band differs by town); keeping the measured correction for good without asking (it is said, Settings > PPM keeps it); touring a receiver somebody else uses over the network (refused). | 2026-12-26 |
 | D77 | **Satellites from orbits fetched only when asked** (the Orbits button). SGP4 / SDP4 in `Orbits.*`; the elements come from celestrak.org through the system's `curl` (no shell, fixed https addresses, nothing about the user in them), or from a file put there by hand. TUIRadio still opens no connection by itself. A file under 2 hours old is not asked for again: CelesTrak renews every 2 hours and shuts out who asks more. *Rejected:* a TLS library (D6); shipping orbits (stale within a week); fetching at start. **Open:** `SkyGlobe` computes the globe's picture in the application and shows it in a Graphicx `ImageView`; D30's intent (all drawing in Graphicx) would have it be a Graphicx widget (P57). | 2026-12-26 |
 | D49 | **The receiver's rate is never lowered for a decoder; only raised when it is too low.** The decoder needs `bandwidth × 1.15` (room for the anti-alias filters). At or above that the rate stays (a HackRF at 20 MS/s keeps its 20 MHz view while DVB-T2 runs: the core reads only the 7.8 MHz it needs). Below it, the rate becomes the decoder's exact rate if the receiver can run it (no resampling at all), else the lowest rate the receiver can run above the need; a receiver that cannot reach the need does not start the decoder and says why ("DVB-T2 needs 9.0 MS/s; the RTL-SDR reaches 3.2 MS/s"), with the offer of a receiver that can, if one is plugged in. A hardware baseband filter (HackRF, MSi) is set to the narrowest that holds the bandwidth; rate and filter come back when the decoder stops. Each source states the rates it can run (`Source::sampleRateRanges`). *Rejected:* dropping to the exact rate always (Gustavo: "it will not drop … it will only sample the part it needs"); rates hard-coded per decoder in the interface (three special cases, the rest unguarded). | Gustavo (2026-12-09). |
@@ -388,6 +390,7 @@ Layer, What this file does, How it fits in, Contributing). Commits carry no co-a
 | `src/app/WorldMap.h/.cpp`, `data/maps/world-50m.bin`, `data/maps/README.md`, `tools/mapgen.cpp` | the built-in world map (D45): its reader, the committed file and its source, the converter |
 | `docs/ADS-B.md` | how the ADS-B receiver works, its formats and limits |
 | `src/decoders/Lte*`, `Nr*` | LTE and 5G NR cells (D75, §6r.4): physical layer (`*Phy`), receiver (`*Rx`), decoder, encoders for the tests |
+| `src/decoders/Gsm*`, `tests/test_gsm.cpp` | GSM cells (D79): receiver (`GsmRx`), decoder, encoders for the tests |
 | `src/decoders/Ble*`, `Sdars*`, `Pager*` | Bluetooth LE advertising, SiriusXM's carriers, POCSAG / FLEX pagers, with their encoders (D75) |
 | `src/decoders/Tetra.*`, `P25.*`, `Dmr.*`, `LandMobile*` | the land mobile monitors, what they share, their encoders (D75) |
 | `src/decoders/SpeedX.h/.cpp`, `external/SpeedX` | the SpeedX monitor (§6g); SpeedX itself (submodule, MIT) built as `libspeedx` |
@@ -581,7 +584,10 @@ position; no address or name in its text. R29.5 SDARS: a
 carrier is shown only when its symbol line and fourth-power line stand and the control has neither. R29.6 PAGER:
 POCSAG 512 / 1200 / 2400 and FLEX 1600 / 3200 / 6400 at once, either polarity, up to two wrong bits a word corrected.
 R29.7 TETRA, P25, DMR: network, calls (group, caller, emergency, encrypted) from signalling in the clear. R29.8 Every
-one bounded in memory and time whatever is received.
+one bounded in memory and time whatever is received. R29.9 GSM: every cell in 3.7 MHz around the dial: carrier and channel
+number, colour code, SNR, frequency offset, frame number, System Information (network, area, cell, barred, each message's
+bytes). Shown only when two synchronisation bursts agree on colour and time, or a block passes its 40-bit check. Nothing
+sent to a telephone (paging, access grants) is demodulated, kept or shown.
 
 **R30 The Observatory (D76, D77).** R30.1 One screen (key `u`): every band's card, the band visited, cells, pagers and
 calls, networks, Bluetooth, 2.4 GHz channels, satellite radio, constellation, log, globe. R30.2 Tour, Hold, Pause, Next,
@@ -1811,7 +1817,7 @@ flowchart LR
 
 ### 6r.1 The bands
 
-`Observatory.cpp`'s table: 51 bands from 87.5 MHz to 5.85 GHz, each with its regions, group, decoder and how the carrier is
+`Observatory.cpp`'s table: 55 bands from 87.5 MHz to 5.85 GHz, each with its regions, group, decoder and how the carrier is
 picked. The region is the emergency panel's (by the locator, or chosen); without one all are visited. Bands beyond the
 receiver's reach are left out.
 
@@ -1820,7 +1826,7 @@ receiver's reach are left out.
 | none | swept only | FM, air, weather satellites, radiosondes, 406 MHz beacons, ISM, L and S band, Iridium, Wi-Fi at 5 GHz |
 | fixed | the one given | AIS 162.0, P2000 169.65, ADS-B 1090, GNSS 1575.42, Starlink direct to cell 1992.5, SiriusXM, BLE (its three channels in turn) |
 | strongest | the strongest carriers on the band's raster, by power over 20 kHz, the next ones at the next visit | pagers, TETRA, P25, DMR |
-| block | the next 12 MHz of the band's occupied blocks (the decoder finds the carriers in 13 MHz itself) | LTE, 5G |
+| block | the next 12 MHz of the band's occupied blocks (the decoder finds the carriers in 13 MHz itself); for GSM the next 3.5 MHz of its 3.7 | LTE, 5G, GSM |
 
 ### 6r.2 The tour
 
@@ -1854,6 +1860,7 @@ the figure when it differs by more than 0.7 ppm from theirs. TETRA and other nar
 |---|---|---|---|
 | LTE | IQ 15.36 MS/s, 13.3 MHz (or 7.68, 3.84, 1.92) | FDD and TDD cells; MIB, SIB1; Starlink's "direct to cell" the same way | anything sent to one telephone |
 | NR | IQ 15.36 MS/s | SS blocks at 15 and 30 kHz; MIB, SIB1 | SIB1 at another spacing than its block or mapping type B; 15 kHz blocks above 3 GHz; blocks off the raster |
+| GSM | IQ 4.333 MS/s, 3.7 MHz (or 2.167, 1.083), the receiver's centre between two channels | cells: colour code, frame number, System Information 1 to 4, 7, 8, 9, 13 and their parts | paging, access grants, traffic, SMS, anything ciphered (D79); a second cell on the same channel |
 | BLE | IQ 4 MS/s on 2402 / 2426 / 2480 | packets by type, maker, service; senders with address, name, level; every packet's bytes; drones' Remote ID | extended advertising's data (other channels), connections |
 | SDARS | IQ 7.68 MS/s | six carriers: found or not, MER, offset, constellation | the programmes (encrypted) |
 | PAGER | IQ 48 kS/s, 20 kHz | POCSAG and FLEX: address, function, text or numbers | |
@@ -1861,8 +1868,13 @@ the figure when it differs by more than 0.7 ppm from theirs. TETRA and other nar
 | P25 | IQ 48 kS/s, 14 kHz | NAC, trunking control channel, groups, callers, emergency | voice, phase 2 |
 | DMR | IQ 48 kS/s, 14 kHz | colour code, both slots, groups, callers, emergency | voice, data, talker alias |
 
-LTE and NR work on blocks in a thread of their own; samples that come meanwhile are dropped (a cell does not go away). In
-every search a cell found is tried again under wrong identities: one that also "decodes" there is noise and is not shown.
+GSM's receiver (`GsmRx.h`): a filter bank by FFT to two samples a symbol; the correction burst's tone (offset, time); the
+synchronisation burst's 64 known symbols give a five-tap channel by least squares, a max-log MAP equaliser of 16 states soft
+bits, then Viterbi and parity; frames 2 to 5 of each 51 the same way with their 26 known symbols. Blocks of 1.2 s: System
+Information 3 comes at least every 0.95 s.
+
+LTE, NR and GSM work on blocks in a thread of their own; samples that come meanwhile are dropped (a cell does not go away). In
+every LTE and NR search a cell found is tried again under wrong identities: one that also "decodes" there is noise and is not shown.
 
 ### 6r.5 The satellites
 
@@ -1909,20 +1921,21 @@ all fixed; the first two could be caused from the air:
 | One false cell could set the clock correction kept for later | kept only when two cells or more agree | `test_observatory` |
 
 An orbits answer with under half the satellites of the file here does not replace it. `test_security_decoders` feeds the
-eight decoders impossible samples, lengths and rates. **Left as is:** a `curl` older than 8.4 does not hold
+nine decoders impossible samples, lengths and rates. **Left as is:** a `curl` older than 8.4 does not hold
 `--max-filesize` to answers that do not say their length (the 40 s limit and the reader's own limits remain).
 
 Measured: E102–E105. Limits: P57–P60.
 
 ## 6s. The signal decoders' panel (D78)
 
-`SignalPanel` is the decoder panel of BLE, LTE, NR, PAGER, SDARS, TETRA, P25 and DMR (`PageSignals` in `Ui`).
+`SignalPanel` is the decoder panel of BLE, GSM, LTE, NR, PAGER, SDARS, TETRA, P25 and DMR (`PageSignals` in `Ui`).
 
 | Decoder | A row is | Bytes beside it |
 |---|---|---|
 | BLE | a sender: address, kind (public, static, private, one-time), name, maker, service, level, packets, last type, since, ago | every packet with a good checksum: header and payload, without whitening and checksum |
 | LTE | a cell: carrier, number, SNR, width, FDD / TDD, network, area, station / cell, barred, offset, times heard, ago | its SIB1 when new or changed |
 | NR | a cell: SS block, number, SNR, spacing, beam, network, area, identity, barred, offset, times heard, ago | its SIB1 |
+| GSM | a cell: carrier, channel number, colour code, SNR, network, area, cell, barred, offset, times heard, ago | each different System Information once (23 bytes) |
 | PAGER | a message: time, address, system, type, about, words lost, text (wrapped); urgent in red | its characters as decoded (not the code words) |
 | SDARS | a carrier, named: state, MER, symbol rate, offset, clock, its two lines | the decoder's lines |
 | TETRA, P25, DMR | a call: time, to, from, kind, slot, state, carrier, length, detail; emergencies in red | the decoder's lines |
@@ -1938,7 +1951,7 @@ Measured: E102–E105. Limits: P57–P60.
 - **Security:** names pass `safeText`; the hex view prints 0x20 to 0x7E only; tables, queues and text are bounded
   whatever is sent (700 invented senders in `test_pager_ble`).
 
-Measured: E106. Limit: P61.
+Measured: E106, E107.
 
 ## 6h. The decoder input contract (as built, D48–D50)
 
@@ -2147,6 +2160,7 @@ All on 2026-11-25, macOS (Apple clang 21), unless stated.
 | E102 | The decoders of D75 on made-up signals (2026-12-26; `test_lte`, `test_nr`, `test_pager_ble`, `test_landmobile`, `test_sdars`) | all pass (297 checks). NR, 20 cells each: MIB / SIB1 read at −5 dB 20 / 20, −6 dB 20 / 18, −7 dB 16 / 1 (15 kHz); 19 / 19, 17 / 15, 14 / 0 (30 kHz); a search takes 0.3–0.7 s for a 100 ms block on an M4. |
 | E103 | Live, HackRF One, VHF/UHF antenna indoors, Europe (2026-12-26) | **Read on the air:** LTE cells of three operators with SIB1; 5G cells with 15 kHz blocks (MIB and SIB1); TETRA networks (identity, slots; their calls are encrypted); FLEX pages, urgent ones marked; Bluetooth LE packets (hundreds in 12 s); a DMR carrier. LTE offsets after the clock correction 0.0 kHz (the board: ≈ −10.5 ppm). After the tour the dial, rate and mute were as before. **Not heard here, so on made-up signals only:** 5G at 30 kHz, Starlink direct to cell, SiriusXM, P25, DMR voice calls and Tier III, TETRA calls in the clear. No real identity, position or page text is kept in this repository. |
 | E106 | The signal decoders' panel (2026-12-26; `test_signal_panel`, `test_pager_ble`) | 34 checks and the Bluetooth ones pass: every sender with name, maker, service; every packet byte for byte on three channels; one row's bytes; held while scrolled; 8 decoders at 6 sizes. A place with 200 devices and 45 packets a second: 0.4 ms a picture at 220 x 60. Live, HackRF One, 20 s each: 13 senders and their packets on 2402 MHz at about 39 a second, none dropped; an LTE cell with its SIB1 again at each change; no page came in 25 s, so the pager grid is proven on made-up messages only. |
+| E107 | GSM (2026-12-26; `test_gsm`, `test_signal_panel`) | **Made-up cells:** all eight colour codes; 12 of 12 found from 0 dB SNR on, every block read from 3 dB (44 of 60 at 1 dB); clock errors to ±25 ppm, echoes to 3.5 symbols, 4.333 / 2.167 / 1.083 MS/s, a cell 20 dB under one 400 kHz away; offset within 25 Hz. Silence, noise, carriers, correction tones alone and impossible samples: no cell. Marked paging and access grants never come out, even in the broadcast block's place. A 1.2 s block takes 0.14 s (Apple silicon). ASan and UBSan clean. **On the air**, HackRF One, VHF/UHF antenna indoors, Europe: 18 cells in one pass over 925 to 961 MHz, 15 with their network, area and cell; in the program 7 cells of an operator in 20 s with their messages in the grid, nothing dropped. The clock error measured on them (+9.9 ppm) is the one LTE cells at 806 MHz give. 947 to 961 MHz gave none at either of two gains, and 1805 to 1880 MHz none. |
 | E104 | The Observatory, the book, the program (2026-12-26; `test_observatory`) | all pass (43 checks): the band table, the tour, carriers, the clock, a slow receiver, a clock set back, the screen at three sizes, and the whole program on the demo band: opened, closed, dial, mode, filter, rate, mute, FFT and clock back; a correction made meanwhile kept. |
 | E105 | Orbits (2026-12-26; `test_orbits`) | 66 checks pass: SGP4 / SDP4 against the published verification vectors, passes, the globe, and the fetch with a `curl` of the test's own (found in the second folder of `PATH`, refused, received, too soon). The seven real addresses answered 200; later the same day the server answered 503, which the program reports. A fetch from the Orbits button then brought 1 538 satellites, on the globe and in the Overhead table. |
 | E100 | HackRF tuning glitch and firmware 2026.01.3 (D73), live, macOS, M4 (2026-12-18) | HackRF One r10, VHF/UHF antenna, TV 33 (570 MHz, DVB-T2). *In TUIRadio, while shifted:* dial, `Radio::center_` and the board's frequency all 570 MHz at 10 MS/s (lldb on a `-g` build), the spectrum rotated by -2.857 MHz with TV 33's lower edge wrapped to the right, the decoder unlocked; the same 570 MHz sent again by lldb: centred at once. *Probe* (scratch tool on the driver: random retunes 569.999–570.001 MHz and rate changes 9.143/10/16/20 MS/s while streaming, auto gain on, TV 33's upper band against its lower band after each step; bad = about -25 dB, good = -3 dB). **Firmware 2024.02.1:** 10/300, 7/800, 1/800, 27/800, 35/800, 100/800, 105/800, 118/800 bad (rising as the board warmed, about 2 % to 15 % per 100 tunes over ten minutes); every RFFC5071 and MAX2837 register the firmware keeps identical on good and bad tunes (only the gain register moved, with the auto gain); the RFFC5071 readback (READSEL 0001) `0x01c9`, its lock bit 0 on good and bad; sent twice back to back no better; sent again ~30 ms after a bad tune: 26 of 27 fixed in one run, about 80 % in the warm runs. **Firmware 2026.01.3** (flashed by Gustavo, `hackrf_spiflash`), the same probe, 5 x 800 back to back from cold: **0 bad in 4000**, the worst step -5.3 dB. |
@@ -2227,7 +2241,7 @@ All on 2026-11-25, macOS (Apple clang 21), unless stated.
 | P57 | **The globe is drawn in the application** (`SkyGlobe` makes its picture; `make check-no-render` passes, D30's intent does not). | A globe widget in Graphicx. |
 | P58 | **Decoders of D75 not proven on the air** (no such signals at the test site, E103): 5G at 30 kHz, Starlink direct to cell, SiriusXM, P25, DMR voice and Tier III, TETRA calls in the clear. Readings of the standards to confirm there: P25's emergency alarm against a denial (same opcode), TETRA's security class and priority 15, Tier III layouts. | Recordings or a run in another region. |
 | P59 | **LTE and 5G public warnings are not read** (SIB10–12, SIB6–8: NL-Alert, WEA, ETWS). | The scheduling in SIB1, then those blocks: broadcast to everybody, so within D75's limits. |
-| P61 | **There is no GSM decoder**: GSM bands are visited, only LTE is read in them. | FCCH / SCH and the BCCH's System Information 3 (network, area, cell): broadcast, so within D75's limits. |
+| P61 | **GSM decoder: done** (D79, E107). Left: of two cells on one channel only the first found is read; 850, 1800 and 1900 MHz are not proven on the air; its SNR figure ends near 20 dB (the equaliser's own error). | Another region, a recording. |
 | P60 | **P25 phase 2 and simulcast are not decoded.** | A TDMA receiver; an equaliser. |
 
 ## 12. Plan: the next phases
@@ -2256,5 +2270,7 @@ parametric stereo. **RNNoise**: a small neural network that separates voice from
 **MIB / SIB1**: what a mobile cell broadcasts to every telephone: its frame and width; its network, area and number.
 **SS block**: 5G's synchronisation signals with the MIB. **D2C**: direct to cell, satellites that ordinary telephones
 hear. **POCSAG / FLEX**: the two pager systems. **P2000**: the Dutch fire and ambulance pagers. **TETRA / P25 / DMR**:
-digital radio of police, fire services and companies. **SDARS**: North America's satellite radio (SiriusXM). **TLE**: two
+digital radio of police, fire services and companies. **ARFCN**: a GSM
+channel's number. **BSIC**: a GSM cell's colour code, two digits (network, station). **System Information**: what a GSM cell tells
+every telephone, 23 bytes a message. **SDARS**: North America's satellite radio (SiriusXM). **TLE**: two
 lines with a satellite's orbit; **SGP4 / SDP4**: the theory that moves it. **ppm**: a clock's error in millionths.

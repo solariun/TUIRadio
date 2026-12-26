@@ -174,6 +174,28 @@ void cells() {
     check(n.test.contains("Identity") && n.test.contains("987654") && n.test.contains("4321") && n.test.contains("001-01") && n.test.contains("|5G SIB1|"), "5G: a cell's row and its bytes", n.test.text());
 }
 
+void gsmCells() {
+    demo::World w;
+    Screen s(dec::Kind::Gsm);
+    const app::SignalViews v = w.views(dec::Kind::Gsm, 947.4e6, kNow);
+    s.show(v);
+    s.show(v);
+    check(s.test.contains("ARFCN") && s.test.contains("BSIC") && s.test.contains("947.4") && s.test.contains("001-01") && s.test.contains("(frame read)") && s.test.contains("3 rows"), "GSM: a row for each cell",
+          s.test.text());
+    check(countOf(s.panel.bytes.text(), "  SI3  ") == 2 && countOf(s.panel.bytes.text(), "  SI4  ") == 2 && s.panel.bytes.text().find("49 06 1B") != std::string::npos, "GSM: each System Information once",
+          s.panel.bytes.text());
+    std::shared_ptr<dec::gsm::View> g(new dec::gsm::View(*v.gsm));
+    g->cells[0].cell.info.cell = 7;
+    g->cells[0].cell.messages[0] = dec::gsm::buildInfo3(g->cells[0].cell.info);
+    app::SignalViews u;
+    u.gsm = g;
+    s.show(u);
+    check(countOf(s.panel.bytes.text(), "  SI3  ") == 3, "GSM: again when it changed");
+    s.panel.grid.select(s.panel.grid.row(1).key);
+    s.show(u);
+    check(countOf(s.panel.bytes.text(), "  SI") == 2, "GSM: the bytes of the selected cell only", s.panel.bytes.text());
+}
+
 void messages() {
     demo::World w;
     Screen s(dec::Kind::Pager);
@@ -206,8 +228,8 @@ void others() {
         l.show(w.views(land[i], 390e6, kNow));
         check(l.test.contains("From") && l.test.contains("1001") && l.test.contains("1 row"), std::string(dec::kindName(land[i])) + ": a call's row", l.test.text());
     }
-    const dec::Kind all[] = {dec::Kind::Ble, dec::Kind::Lte, dec::Kind::Nr, dec::Kind::Pager, dec::Kind::Sdars, dec::Kind::Tetra};
-    for (int i = 0; i < 6; ++i) {
+    const dec::Kind all[] = {dec::Kind::Ble, dec::Kind::Lte, dec::Kind::Nr, dec::Kind::Pager, dec::Kind::Sdars, dec::Kind::Tetra, dec::Kind::Gsm};
+    for (int i = 0; i < 7; ++i) {
         Screen e(all[i]);
         e.show(app::SignalViews());
         check(e.test.contains("0 rows"), std::string(dec::kindName(all[i])) + ": nothing heard yet");
@@ -246,6 +268,7 @@ int main(int argc, char** argv) {
     hex();
     bluetooth();
     cells();
+    gsmCells();
     messages();
     others();
     if (argc > 1) pictures(argv[1]);

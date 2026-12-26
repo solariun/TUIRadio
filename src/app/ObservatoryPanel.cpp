@@ -246,9 +246,9 @@ void ObservatoryPanel::update(const obs::Observatory& o, const SignalBook& b, co
     pause.active = !on;
     crisis.active = o.crisis();
     progress.setValue(on ? o.progress(now) : 0);
-    std::size_t lte = 0, nr = 0, space = 0;
-    for (std::size_t i = 0; i < b.cells.size(); ++i) (b.cells[i].satellite ? space : b.cells[i].tech == "5G" ? nr : lte)++;
-    counters.setText(fmt("tours %.0f", static_cast<double>(o.tours())) + fmt("  LTE %.0f", static_cast<double>(lte)) + fmt("  5G %.0f", static_cast<double>(nr)) +
+    std::size_t lte = 0, nr = 0, gsm = 0, space = 0;
+    for (std::size_t i = 0; i < b.cells.size(); ++i) (b.cells[i].satellite ? space : b.cells[i].tech == "5G" ? nr : b.cells[i].tech == "GSM" ? gsm : lte)++;
+    counters.setText(fmt("tours %.0f", static_cast<double>(o.tours())) + fmt("  GSM %.0f", static_cast<double>(gsm)) + fmt("  LTE %.0f", static_cast<double>(lte)) + fmt("  5G %.0f", static_cast<double>(nr)) +
                      fmt("  from space %.0f", static_cast<double>(space)) + fmt("  identities %.0f", static_cast<double>(b.sib1s)) +
                      fmt("  pages %.0f", static_cast<double>(b.pages)) + (b.pagesUrgent ? fmt(" (%.0f urgent)", static_cast<double>(b.pagesUrgent)) : "") +
                      fmt("  networks %.0f", static_cast<double>(b.networks.size())) + fmt("  Bluetooth %.0f", static_cast<double>(b.blePackets)) +

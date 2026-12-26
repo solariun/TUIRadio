@@ -88,11 +88,12 @@ private:
     void add(const Record& r, const gfx::Theme& t);
     void show(const Record& r, const gfx::Theme& t);
     void rebuild(const gfx::Theme& t);
-    // The bytes behind `key` when they are new or changed.
-    void addChanged(const std::string& key, const std::string& heading, const std::vector<unsigned char>& bytes, const gfx::Theme& t);
+    // The bytes of the row `key` when `what` of them is new or changed.
+    void addChanged(const std::string& key, const std::string& what, const std::string& heading, const std::vector<unsigned char>& bytes, const gfx::Theme& t);
     void fillBle(const dec::BleView& v, double now, const gfx::Theme& t);
     void fillLte(const dec::LteView& v, double now, const gfx::Theme& t);
     void fillNr(const dec::nr::View& v, double now, const gfx::Theme& t);
+    void fillGsm(const dec::gsm::View& v, double now, const gfx::Theme& t);
     void fillPager(const dec::PagerView& v, const gfx::Theme& t);
     void fillSdars(const dec::sdars::View& v, const gfx::Theme& t);
     void fillLand(const dec::lmr::View& v, double now, const gfx::Theme& t);

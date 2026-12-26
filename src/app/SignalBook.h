@@ -36,7 +36,7 @@ namespace app {
 
 struct CellRow {
     CellRow() : hz(0), id(0), snrDb(0), widthMhz(0), offsetHz(0), first(0), last(0), decoded(0), satellite(false) {}
-    std::string tech;     // "LTE", "LTE TDD", "5G"
+    std::string tech;     // "GSM", "LTE", "LTE TDD", "5G"
     double hz;
     int id;
     double snrDb, widthMhz, offsetHz;
@@ -116,6 +116,7 @@ public:
 private:
     void lte(const dec::LteView& v, double now, obs::Observatory& o);
     void nr(const dec::nr::View& v, double now, obs::Observatory& o);
+    void gsm(const dec::gsm::View& v, double now, obs::Observatory& o);
     void ble(const dec::BleView& v, double now, obs::Observatory& o);
     void pager(const dec::PagerView& v, double now, obs::Observatory& o);
     void land(const dec::lmr::View& v, double now, obs::Observatory& o);
@@ -128,7 +129,7 @@ private:
     SignalViews last_;        // the views last read: a view changes as a whole
     std::map<std::string, unsigned long long> bleMakersBefore_, bleServicesBefore_;
     unsigned long long blePacketsBefore_, pagesBefore_;
-    double dialHz_, landEventAt_, lteLast_, nrLast_;
+    double dialHz_, landEventAt_, lteLast_, nrLast_, gsmLast_;
     std::vector<unsigned> heardSatellites_;
     std::vector<double> clock_;
     std::set<int> clockCells_;

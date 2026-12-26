@@ -51,6 +51,7 @@
 #include "Js8.h"
 #include "FreeDv.h"
 #include "Gnss.h"
+#include "Gsm.h"
 #include "Lte.h"
 #include "Nr.h"
 #include "Ble.h"
@@ -221,6 +222,7 @@ InputSpec inputFor(Kind kind, double hz) {
         case Kind::Tetra: return iqInput(hz, kTetraBand, kTetraRate, kNarrowBlock, false);
         case Kind::P25:
         case Kind::Dmr: return iqInput(hz, kLandMobileBand, kNarrowRate, kNarrowBlock, false);
+        case Kind::Gsm: return GsmDecoder::inputAt(hz, 0);
     }
     return s;
 }
@@ -241,8 +243,8 @@ double Decoder::clockErrorPpm() const { return std::numeric_limits<double>::quie
 
 namespace {
 const char* const kNames[] = {"CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME", "AX25",
-                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2", "MTX", "JS8", "FREEDV", "DATV", "GNSS", "LTE", "NR", "BLE", "SDARS", "PAGER", "TETRA", "P25", "DMR"};
-const int kCount = 39;
+                              "ACARS", "VDL2", "AIS", "FT8", "FT4", "WSPR", "DAB", "DRM", "VARA", "ADSB", "SPEEDX", "LORA", "MESHTASTIC", "DSTAR", "ISDBT", "DVBT2", "MTX", "JS8", "FREEDV", "DATV", "GNSS", "LTE", "NR", "BLE", "SDARS", "PAGER", "TETRA", "P25", "DMR", "GSM"};
+const int kCount = 40;
 }  // namespace
 
 const char* kindName(Kind kind) {
@@ -252,7 +254,7 @@ const char* kindName(Kind kind) {
 
 const char* kindTitle(Kind kind) {
     static const char* const kTitles[] = {"CW",  "RTTY", "PSK", "NAVTEX", "DSC",  "Hell", "Fax",    "SSTV",   "Time",       "AX.25",  "ACARS",  "VDL2",  "AIS",
-                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2", "MTX", "JS8", "FreeDV", "DATV", "GNSS", "LTE", "5G NR", "Bluetooth LE", "SiriusXM", "Pager", "TETRA", "P25", "DMR"};
+                                          "FT8", "FT4",  "WSPR", "DAB",   "DRM",  "VARA", "ADS-B",  "SpeedX", "LoRa",       "Meshtastic", "D-STAR", "ISDB-T", "DVB-T2", "MTX", "JS8", "FreeDV", "DATV", "GNSS", "LTE", "5G NR", "Bluetooth LE", "SiriusXM", "Pager", "TETRA", "P25", "DMR", "GSM"};
     const int i = static_cast<int>(kind);
     return i >= 0 && i < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[i] : "?";
 }
@@ -280,6 +282,7 @@ bool parseKind(const std::string& name, Kind& kind) {
     if (up == "AFSK" || up == "AFSK1200") up = "AX25";
     if (up == "GPS" || up == "GPS L1" || up == "L1" || up == "GNSS L1") up = "GNSS";
     if (up == "4G" || up == "LTE-FDD" || up == "LTE-TDD" || up == "D2C" || up == "STARLINK") up = "LTE";
+    if (up == "2G" || up == "BCCH") up = "GSM";
     if (up == "5G" || up == "5GNR" || up == "5G NR") up = "NR";
     if (up == "BLUETOOTH" || up == "BLUETOOTH LE" || up == "BTLE") up = "BLE";
     if (up == "SIRIUSXM" || up == "SIRIUS" || up == "XM") up = "SDARS";
@@ -477,6 +480,7 @@ std::unique_ptr<Decoder> makeDecoder(Kind kind) {
         case Kind::Tetra: return std::unique_ptr<Decoder>(new TetraDecoder());
         case Kind::P25: return std::unique_ptr<Decoder>(new P25Decoder());
         case Kind::Dmr: return std::unique_ptr<Decoder>(new DmrDecoder());
+        case Kind::Gsm: return std::unique_ptr<Decoder>(new GsmDecoder());
     }
     return std::unique_ptr<Decoder>();
 }

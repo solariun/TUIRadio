@@ -332,7 +332,7 @@ struct Ui::Impl {
     bool decoderShown;
     DecoderPage decoderPage;
     TextView decText;            // text decoders
-    SignalPanel decSignals;      // Bluetooth, LTE, 5G, pagers, satellite radio, TETRA, P25, DMR (D78)
+    SignalPanel decSignals;      // Bluetooth, GSM, LTE, 5G, pagers, satellite radio, TETRA, P25, DMR (D78)
     StripView decStrip;          // Hellschreiber
     RasterView decPicture;       // weather fax, SSTV
     unsigned pictureId;          // the picture being received (a new id = a new picture)
@@ -4327,6 +4327,7 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Gnss: name = "GNSS (GPS position, 1575.42 MHz)"; break;
             case dec::Kind::Lte: name = "LTE cells and Starlink direct to cell"; break;
             case dec::Kind::Nr: name = "5G NR cells"; break;
+            case dec::Kind::Gsm: name = "GSM cells (what the network tells every phone)"; break;
             case dec::Kind::Ble: name = "Bluetooth LE advertising, drone Remote ID"; break;
             case dec::Kind::Sdars: name = "SiriusXM carriers (programmes are encrypted)"; break;
             case dec::Kind::Pager: name = "Pagers (POCSAG, FLEX: fire, ambulance, hospitals)"; break;

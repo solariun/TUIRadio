@@ -239,7 +239,7 @@ void testBandPlans() {
             for (size_t i = 0; i < c.size(); ++i)
                 if (c[i].name.empty() ||
                     !(c[i].hz >= 100e3 && c[i].hz <= (kind == dec::Kind::Datv ? kKuBandTopHz : kind == dec::Kind::Gnss ? kL1BandTopHz
-                                                       : kind == dec::Kind::Lte || kind == dec::Kind::Nr ? kMobileTopHz
+                                                       : kind == dec::Kind::Lte || kind == dec::Kind::Nr || kind == dec::Kind::Gsm ? kMobileTopHz
                                                        : kind == dec::Kind::Ble || kind == dec::Kind::Sdars ? kIsmTopHz : kChannelTopHz)))
                     bad += std::string(" ") + dec::kindName(kind) + ":" + c[i].name;
         }

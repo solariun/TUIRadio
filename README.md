@@ -108,7 +108,7 @@ ago. The idea, the arrangement and several decoders' methods come from
 |---|---|
 | Bands | a card for each band your receiver reaches: its spectrum, how full it is, what was heard. A click stays on it |
 | The band visited | the live spectrum over the last sweep's highest and floor, the carrier being decoded, a waterfall that starts with the earlier visits |
-| Mobile cells | LTE and 5G: frequency, number, network, area, strength |
+| Mobile cells | GSM, LTE and 5G: frequency, number, network, area, strength |
 | Pagers, calls, alarms | pager messages, radio calls; what is urgent in red |
 | Radio networks | TETRA, P25 and DMR: name, calls, how many encrypted |
 | Sky, Overhead | the turning globe and the satellites above you (**Orbits** fetches their orbits; the locator says where you are) |
@@ -121,7 +121,8 @@ locator), *Crisis* (only safety, pagers, aircraft, ships and mobile networks), *
 the dial, mode, rate, sound and gain as they were. The receiver is muted while it tours.
 
 * It works with any receiver; bands beyond its reach are left out. A HackRF One reaches all of them. LTE and 5G want
-  15.36 MS/s; LTE makes do with less (an RTL-SDR at 1.92 MS/s reads the cell, not its network), 5G does not.
+  15.36 MS/s; LTE makes do with less (an RTL-SDR at 1.92 MS/s reads the cell, not its network), 5G does not. GSM wants
+  5 MS/s for all of its 3.7 MHz; an RTL-SDR reads half of that at a time.
 * It measures your receiver's clock on mobile cells, corrects it while it tours and tells you the figure:
   *Settings > PPM correction* keeps it.
 * **Orbits** is the only thing in TUIRadio that goes to the internet, and only when you press it: the system's `curl`
@@ -161,6 +162,7 @@ programme guide and the station's clock)). Or tune anywhere and press **A**.
 |---|---|---|
 | `lte` | 4G cells: network, area, cell, bandwidth, frequency offset; Starlink's direct to cell too | 796M, 806M, 816M (Europe); 751M (US) |
 | `nr` | 5G cells: the same | 773M (Europe, band n28); 634.5M (US) |
+| `gsm` | GSM (2G) cells: network, area, cell, colour code and every System Information message in hex; nothing sent to a phone | 926.8M, 937M, 947.4M (Europe, Asia); 881.4M (Americas) |
 | `pager` | POCSAG 512 / 1200 / 2400 and FLEX 1600 / 3200 / 6400 at once: fire and ambulance alerts, hospitals | 169.65M (Netherlands, P2000); 152.0075M, 929.6625M (US) |
 | `tetra` | TETRA: network, slots, calls sent in the clear, emergency priority | 390–395M, 420–430M (Europe) |
 | `p25` | P25 phase 1, trunked or not: groups, callers, emergency | 769–775M, 851–861M (US) |
@@ -169,13 +171,13 @@ programme guide and the station's clock)). Or tune anywhere and press **A**.
 | `sdars` | SiriusXM's satellite carriers: there or not, and how clean (the programmes are encrypted) | 2330.207M (North America) |
 
 The side list has a tab with the known channels of each. TETRA needs your receiver's clock right to about 2 kHz: set
-*Settings > PPM correction* (the Observatory measures it). Proven on the air: LTE, 5G at 15 kHz spacing, FLEX, TETRA's
+*Settings > PPM correction* (the Observatory measures it). Proven on the air: GSM at 900 MHz, LTE, 5G at 15 kHz spacing, FLEX, TETRA's
 network signalling, Bluetooth; so far only on made-up signals: P25, DMR calls, 5G at 30 kHz, direct to cell and SiriusXM.
 
 Each of these shows a grid of what it heard, like a database program's: every column has its title, every row its
 number or name. Click a title to sort (again: the other way; a third time: as it came), scroll with the wheel. Beside it,
 or under it in a small window, are the bytes as `hexdump -C` shows them, hex and characters: every Bluetooth packet as it
-comes, each cell's SIB1, each page. **Click a row** to see only its bytes, `Esc` or another click for all; scroll up in
+comes, what each cell broadcasts (SIB1, System Information), each page. **Click a row** to see only its bytes, `Esc` or another click for all; scroll up in
 the bytes to hold them, back to the end to go on. A phone changes its Bluetooth address about every quarter of an hour, so
 it can take more than one row.
 
@@ -893,7 +895,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-msisdr`](src/msisdr/README.md) | the MSi2500 / MSi001 driver: MSI.SDR, SDRplay RSP1 (no libmirisdr) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
-| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, JS8 (JS8Call), FreeDV (1600, 700D, 700E), DAB/DAB+, DRM, VARA HF, LTE and 5G cells, Bluetooth LE advertising, SiriusXM carriers, POCSAG / FLEX pagers, TETRA, P25, DMR, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, JS8 (JS8Call), FreeDV (1600, 700D, 700E), DAB/DAB+, DRM, VARA HF, GSM, LTE and 5G cells, Bluetooth LE advertising, SiriusXM carriers, POCSAG / FLEX pagers, TETRA, P25, DMR, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-gnss`](src/gnss/README.md) | a GPS L1 C/A receiver: codes, acquisition, tracking, LNAV, orbits, ionosphere / troposphere, PVT with integrity, interference excision, NMEA, the store, and a sky simulator for tests |
 | [`libtuiradio-dtv`](src/dtv/README.md) | digital TV: an ISDB-T one-seg receiver (OFDM, TMCC, de-interleavers, Viterbi, Reed-Solomon) and a DVB-T2 receiver (P1, L1, pilots, rotated constellations, LDPC / BCH with worker threads), their modulators for tests, MPEG transport stream and PSI/SI tables (ISDB and DVB: Annex A text, channel numbers, CA), a DVB-S / DVB-S2 receiver for amateur TV (symbol-rate search, PL header, LDPC / BCH, Viterbi), an H.264 decoder (Baseline, Main and High, progressive: CAVLC and CABAC, B slices, 8x8 transforms, scaling matrices), an HEVC Main / Main 10 decoder (tiles on threads), LATM / ADTS audio framing |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg; the Codec 2 speech codec |

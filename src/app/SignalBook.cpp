@@ -16,6 +16,7 @@
 #include "../decoders/Ble.h"
 #include "../decoders/LandMobile.h"
 #include "../decoders/Lte.h"
+#include "../decoders/Gsm.h"
 #include "../decoders/Nr.h"
 #include "../decoders/Pager.h"
 #include "../decoders/Sdars.h"
@@ -72,7 +73,7 @@ void SignalBook::clear() {
     bleMakersBefore_.clear();
     bleServicesBefore_.clear();
     blePacketsBefore_ = pagesBefore_ = 0;
-    lteLast_ = nrLast_ = 0;
+    lteLast_ = nrLast_ = gsmLast_ = 0;
     landEventAt_ = dialHz_ = 0;
     heardSatellites_.clear();
     clock_.clear();
@@ -88,6 +89,7 @@ void SignalBook::take(const SignalViews& v, double now, double dialHz, obs::Obse
     dialHz_ = dialHz;
     if (v.lte && v.lte != last_.lte) lte(*v.lte, now, o);
     if (v.nr && v.nr != last_.nr) nr(*v.nr, now, o);
+    if (v.gsm && v.gsm != last_.gsm) gsm(*v.gsm, now, o);
     if (v.ble && v.ble != last_.ble) ble(*v.ble, now, o);
     if (v.sdars && v.sdars != last_.sdars) sdars(*v.sdars, now, o);
     if (v.pager && v.pager != last_.pager) pager(*v.pager, now, o);
@@ -198,6 +200,43 @@ void SignalBook::nr(const dec::nr::View& v, double now, obs::Observatory& o) {
         if (!c.cell.points.empty()) {
             points = c.cell.points;
             pointsOf = "5G broadcast channel";
+        }
+    }
+    this->heard(now, heard, o);
+}
+
+void SignalBook::gsm(const dec::gsm::View& v, double now, obs::Observatory& o) {
+    if (v.last == gsmLast_) return;
+    gsmLast_ = v.last;
+    unsigned long long heard = 0;
+    for (std::size_t i = v.cells.size(); i-- > 0;) {
+        const dec::gsm::CellView& c = v.cells[i];
+        if (c.last != v.last || v.last == 0) continue;
+        ++heard;
+        bool fresh;
+        const int colour = c.cell.ncc * 10 + c.cell.bcc;  // (as a BSIC is written)
+        CellRow& r = cell("GSM", c.cell.hz, colour, now, fresh);
+        r.snrDb = c.cell.snrDb;
+        r.offsetHz = c.cell.offsetHz;
+        r.widthMhz = dec::gsm::kRasterHz / 1e6;
+        r.decoded = std::max(r.decoded, c.cell.haveInfo ? 3 : 2);
+        clockSample(now, c.cell.offsetHz / c.cell.hz * 1e6, c.cell.channel * 100 + colour);
+        if (c.cell.haveInfo) {
+            const dec::gsm::Info& n = c.cell.info;
+            const std::string name = dec::mobileNetworkName(n.mcc, n.mnc);
+            const bool first = r.network.empty();
+            r.network = n.mcc + "-" + n.mnc + (name.empty() ? "" : " " + name);
+            r.place = "area " + std::to_string(n.area) + (n.cell < 0 ? "" : ", cell " + std::to_string(n.cell));
+            if (first) {
+                ++sib1s;
+                o.event(now, obs::Group::Mobile, "gsm " + r.network + r.place, "GSM " + r.network + " on " + format("%.1f MHz", r.hz / 1e6) + (n.barred ? ", barred" : ""));
+            }
+        } else if (fresh)
+            o.event(now, obs::Group::Mobile, "cell GSM" + format("%.1f", r.hz / 1e6) + "/" + std::to_string(r.id),
+                    "GSM cell " + std::to_string(r.id) + " on " + format("%.1f MHz", r.hz / 1e6));
+        if (!c.cell.points.empty()) {
+            points = c.cell.points;
+            pointsOf = "GSM synchronisation";
         }
     }
     this->heard(now, heard, o);

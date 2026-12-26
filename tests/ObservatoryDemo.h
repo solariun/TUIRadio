@@ -26,6 +26,8 @@
 #include "decoders/Ble.h"
 #include "decoders/LandMobile.h"
 #include "decoders/Lte.h"
+#include "decoders/GsmEncoders.h"
+#include "decoders/Gsm.h"
 #include "decoders/Nr.h"
 #include "decoders/Pager.h"
 #include "decoders/Sdars.h"
@@ -101,6 +103,33 @@ public:
             c.cell.points = qpsk(0.15);
             n->cells.push_back(c);
             v.nr = n;
+        } else if (kind == dec::Kind::Gsm) {
+            std::shared_ptr<dec::gsm::View> g(new dec::gsm::View());
+            for (int i = 0; i < 3; ++i) {
+                dec::gsm::CellView c;
+                c.last = g->last = now;
+                c.first = now - 60;
+                c.hits = 12;
+                c.cell.hz = std::floor(hz / 200e3) * 200e3 + (i - 1) * 1e6;
+                c.cell.channel = dec::gsm::channelNumber(c.cell.hz);
+                c.cell.ncc = 5;
+                c.cell.bcc = 2 * i + 1;
+                c.cell.snrDb = 18 - 5 * i;
+                c.cell.offsetHz = -210 + i;
+                c.cell.syncs = 26;
+                c.cell.haveInfo = i < 2;
+                c.cell.info.mcc = "001";
+                c.cell.info.mnc = "01";
+                c.cell.info.area = 1;
+                c.cell.info.cell = 100 + i;
+                c.cell.info.barred = i == 1;
+                if (i < 2) {
+                    c.cell.messages.push_back(dec::gsm::buildInfo3(c.cell.info));
+                    c.cell.messages.push_back(dec::gsm::buildInfo4(c.cell.info));
+                }
+                g->cells.push_back(c);
+            }
+            v.gsm = g;
         } else if (kind == dec::Kind::Ble) {
             std::shared_ptr<dec::BleView> b(new dec::BleView());
             b->serial = serial_;

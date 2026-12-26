@@ -56,6 +56,7 @@ namespace dec {
 struct LteView;    // decoders/Lte.h
 struct PagerView;  // decoders/Pager.h
 namespace nr { struct View; }     // decoders/Nr.h
+namespace gsm { struct View; }    // decoders/Gsm.h
 namespace sdars { struct View; }  // decoders/Sdars.h
 namespace lmr { struct View; }    // decoders/LandMobile.h
 struct TvInfo;  // decoders/IsdbtTv.h
@@ -140,6 +141,7 @@ struct AudioView {
 struct SignalViews {
     std::shared_ptr<const dec::LteView> lte;
     std::shared_ptr<const dec::nr::View> nr;
+    std::shared_ptr<const dec::gsm::View> gsm;
     std::shared_ptr<const dec::BleView> ble;
     std::shared_ptr<const dec::sdars::View> sdars;
     std::shared_ptr<const dec::PagerView> pager;
@@ -280,7 +282,7 @@ public:
     double adsbMessageRate() const;  // Mode S messages a second (0 when off)
     // JS8: band activity, stations and messages (empty when JS8 is off).
     std::shared_ptr<const dec::Js8View> js8View() const;
-    // LTE, 5G, Bluetooth, SiriusXM, pagers, TETRA, P25, DMR (D75).
+    // GSM, LTE, 5G, Bluetooth, SiriusXM, pagers, TETRA, P25, DMR (D75).
     SignalViews signalViews() const;
     // GNSS (D62): the receiver's view (satellites, fix, scopes) and the data
     // a warm / hot start needs, for gnss.ini (null when GNSS is off / before

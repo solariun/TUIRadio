@@ -53,14 +53,18 @@ const Band kBands[] = {
     {"LTE 850", 869, 894, R2 | R3, Group::Mobile, "LTE", Pick::Block, 0, 100, "bands 5, 26"},
     {"ISM 868 MHz", 863, 870, R1, Group::Sensors, "", Pick::None, 0, 100, "LoRa, alarms, meters"},
     {"ISM 915 MHz", 902, 928, R2 | R3, Group::Sensors, "", Pick::None, 0, 200, "LoRa, meters, tags"},
-    {"GSM, LTE 900", 925, 960, R1 | R3, Group::Mobile, "LTE", Pick::Block, 0, 100, "band 8"},
+    {"GSM 850", 869, 894, R2, Group::Mobile, "GSM", Pick::Block, 0, 200, "second generation cells"},
+    {"GSM 900", 925, 960, R1 | R3, Group::Mobile, "GSM", Pick::Block, 0, 200, "second generation cells, trains"},
+    {"LTE 900", 925, 960, R1 | R3, Group::Mobile, "LTE", Pick::Block, 0, 100, "band 8"},
     {"Aircraft ADS-B", 1088, 1092, ALL, Group::Air, "ADSB", Pick::Fixed, 1090, 1000, "positions of aircraft"},
     {"L band satellites", 1525, 1559, ALL, Group::Space, "", Pick::None, 0, 10, "Inmarsat: distress and weather to ships"},
     {"GPS, Galileo, BeiDou", 1559, 1591, ALL, Group::Space, "GNSS", Pick::Fixed, 1575.42, 1000, "below the noise: only a decoder sees it"},
     {"GLONASS", 1597, 1606, ALL, Group::Space, "", Pick::None, 0, 562.5, "below the noise"},
     {"Iridium", 1616, 1626.5, ALL, Group::Space, "", Pick::None, 0, 41.667, "satellite telephones, bursts"},
     {"Weather satellites L", 1670, 1710, ALL, Group::Space, "", Pick::None, 0, 100, "HRPT, GOES, Meteosat"},
+    {"GSM 1800", 1805, 1880, R1 | R3, Group::Mobile, "GSM", Pick::Block, 0, 200, "second generation cells"},
     {"LTE 1800", 1805, 1880, R1 | R3, Group::Mobile, "LTE", Pick::Block, 0, 100, "band 3"},
+    {"GSM 1900", 1930, 1990, R2, Group::Mobile, "GSM", Pick::Block, 0, 200, "second generation cells"},
     {"PCS 1900", 1930, 1990, R2, Group::Mobile, "LTE", Pick::Block, 0, 100, "bands 2, 25"},
     {"Starlink direct to cell", 1990, 1995, R2 | R3, Group::Space, "LTE", Pick::Fixed, 1992.5, 100, "satellites that telephones hear"},
     {"LTE, 5G 2100", 2110, 2170, R1 | R3, Group::Mobile, "LTE", Pick::Block, 0, 100, "band 1"},
@@ -93,6 +97,7 @@ const double kFlatDb = 0.05;
 const double kCarrierHz = 20e3;           // about the width of a narrow channel's signal
 const std::size_t kCandidates = 8;
 const double kWalkHz = 12e6;              // the LTE / 5G decoders' width, a little less
+const double kGsmWalkHz = 3.5e6;          // the GSM decoder's
 const int kDecodesAVisit = 3;
 const double kMinSampleRate = 1e6;
 const int kMaxSteps = 200;
@@ -465,7 +470,7 @@ bool Observatory::startDecode(double now) {
         if (b.band.pick == Pick::Block) {
             // The decoder finds the carriers inside its own width: walk the band.
             const double low = b.band.low * 1e6, width = (b.band.high - b.band.low) * 1e6;
-            const std::size_t steps = static_cast<std::size_t>(std::max(1.0, std::ceil(width / kWalkHz)));
+            const std::size_t steps = static_cast<std::size_t>(std::max(1.0, std::ceil(width / (kind == dec::Kind::Gsm ? kGsmWalkHz : kWalkHz))));
             const double raster = b.band.rasterKhz * 1e3;
             hz = std::floor((low + width * (static_cast<double>(b.next++ % steps) + 0.5) / static_cast<double>(steps)) / raster + 0.5) * raster;
         } else {

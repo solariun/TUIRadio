@@ -52,6 +52,9 @@ const Row kLte[] = {{"Band 20 low (EU)", 796000},     {"Band 20 middle (EU)", 80
                     {"Band 5 (Americas)", 881500},   {"Band 12 (US)", 737500},        {"Band 13 (US)", 751000},
                     {"Band 14 FirstNet", 763000},    {"Band 2 PCS", 1960000},         {"Band 66 AWS", 2145000},
                     {"Starlink direct to cell", 1992500}, {"Band 40 (Asia)", 2350000}, {"Band 41 (US)", 2593000}};
+const Row kGsm[] = {{"GSM 900 low", 937000},     {"GSM 900 middle", 947400},   {"GSM 900 high", 957800},
+                    {"E-GSM 900", 926800},       {"GSM 1800 low", 1807000},    {"GSM 1800 middle", 1842400},
+                    {"GSM 1800 high", 1878000},  {"GSM 850 (Americas)", 881400}, {"GSM 1900 (Americas)", 1960000}};
 const Row kNr[] = {{"n28 (EU, Asia)", 773000},   {"n1", 2140000},              {"n3", 1842500},
                    {"n78 low", 3420000},         {"n78 middle", 3550000},      {"n78 high", 3700000},
                    {"n71 (US)", 634500},         {"n41 (US)", 2593000},        {"n77 C band (US)", 3840000},
@@ -225,6 +228,7 @@ std::vector<Channel> make(dec::Kind k) {
         case dec::Kind::Gnss: return ROWS(kGnss);
         case dec::Kind::Lte: return ROWS(kLte);
         case dec::Kind::Nr: return ROWS(kNr);
+        case dec::Kind::Gsm: return ROWS(kGsm);
         case dec::Kind::Ble: return ROWS(kBle);
         case dec::Kind::Sdars: return ROWS(kSdars);
         case dec::Kind::Pager: return ROWS(kPager);
@@ -279,6 +283,7 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Gnss: return "GPS L1 C/A: an active antenna on the bias-tee";
         case dec::Kind::Lte: return "LTE: every carrier in 13 MHz around the dial is found";
         case dec::Kind::Nr: return "5G: every cell in 13 MHz around the dial is found";
+        case dec::Kind::Gsm: return "GSM: every cell in 3.7 MHz around the dial is found";
         case dec::Kind::Ble: return "Bluetooth LE's three advertising channels";
         case dec::Kind::Sdars: return "North America: the satellites' carriers";
         case dec::Kind::Pager: return "paging: fire, ambulance, hospitals; look up your region's";
