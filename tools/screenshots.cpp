@@ -26,6 +26,7 @@
 //      dab.png           the DAB decoder's station list
 //      vara.png          the VARA HF decoder panel (timeline, text, tones, spectrogram)
 //      adsb.png          the ADS-B flight map, aircraft table and events
+//      emergency.png     the emergency panel on its first channel
 //      gnss.png          the GNSS screen after a simulated cold start (the
 //                        demo has no GPS sky: gnss::SkySimulator, São Paulo)
 //      narrow.png        an 80 x 30 window (the bar on two rows)
@@ -358,6 +359,17 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 30 && !screen.contains("6 on the map"); ++i) run(ui, screen, 1);
         run(ui, screen, 20);  // trails
         shot(ui, "adsb", 0, controlRow(screen) + 1, kShotCols, kShotRows - 2 - controlRow(screen));
+        ui.app().trigger("decoder.off");
+
+        ui.app().trigger("emergency");  // (its log and recording go to the temporary folder)
+        run(ui, screen, 0.5);
+        screen.key('1');
+        run(ui, screen, 0.5);
+        screen.key('A');  // AUTO finds the demo's PSK125 station, as in test_emergency
+        for (int i = 0; i < 45 && !screen.contains(" FORM "); ++i) run(ui, screen, 1);
+        run(ui, screen, 1);
+        shot(ui, "emergency", 0, 0, kShotCols, kShotRows);
+        ui.app().trigger("emergency");
         ui.app().trigger("decoder.off");
     }
     {

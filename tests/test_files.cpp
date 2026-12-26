@@ -228,8 +228,8 @@ void testBandPlans() {
     {
         // Every decoder lists its channels (SpeedX, MTX: none yet), each a real frequency with a name
         // (DATV's are reached through an LNB, D56: up to the Ku band's top; GNSS's is
-        // GPS L1, 1575.42 MHz, D62).
-        const double kChannelTopHz = 1.1e9, kKuBandTopHz = 12.75e9, kL1BandTopHz = 1.6e9;
+        // GPS L1, 1575.42 MHz, D62; mobile cells, Bluetooth and satellite radio are higher, D75).
+        const double kChannelTopHz = 1.1e9, kKuBandTopHz = 12.75e9, kL1BandTopHz = 1.6e9, kMobileTopHz = 5e9, kIsmTopHz = 2.5e9;
         std::string empty, bad;
         for (int k = 0; k < static_cast<int>(dec::allKinds().size()); ++k) {
             const dec::Kind kind = static_cast<dec::Kind>(k);
@@ -238,7 +238,9 @@ void testBandPlans() {
             if (app::channelsNote(kind).empty()) bad += std::string(" ") + dec::kindName(kind) + "(note)";
             for (size_t i = 0; i < c.size(); ++i)
                 if (c[i].name.empty() ||
-                    !(c[i].hz >= 100e3 && c[i].hz <= (kind == dec::Kind::Datv ? kKuBandTopHz : kind == dec::Kind::Gnss ? kL1BandTopHz : kChannelTopHz)))
+                    !(c[i].hz >= 100e3 && c[i].hz <= (kind == dec::Kind::Datv ? kKuBandTopHz : kind == dec::Kind::Gnss ? kL1BandTopHz
+                                                       : kind == dec::Kind::Lte || kind == dec::Kind::Nr ? kMobileTopHz
+                                                       : kind == dec::Kind::Ble || kind == dec::Kind::Sdars ? kIsmTopHz : kChannelTopHz)))
                     bad += std::string(" ") + dec::kindName(kind) + ":" + c[i].name;
         }
         check(empty.empty() && bad.empty() && app::channelsFor(dec::Kind::SpeedX).empty() && app::channelsFor(dec::Kind::Mtx).empty(),

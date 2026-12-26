@@ -37,6 +37,7 @@ and moved here with their history). **Author:** Gustavo Campos. **License:** GPL
 
 | Date | Change |
 |---|---|
+| 2026-12-26 | **The Observatory, eight decoders, the crisis watch and the satellites' orbits** (D75–D77, §6r, §6p), asked by Gustavo with a link to esp32-space-observatory (Keven Crick, GPL-3.0): "understand what it does and put it into TUIRadio in a panel only for it, and if there are decoders add them too"; then "add all you can, so that others in other areas can use it", "the animations and the signals, everything … rich and complete", pagers and police / fire radio "and everything useful in a moment of crisis and emergency", "also in the emergency panel". **What changed:** decoders **LTE, NR (5G), BLE, SDARS, PAGER, TETRA, P25, DMR** with the encoders their tests need; `Observatory`, `SignalBook`, `ObservatoryPanel`, `SkyModel`, `SkyGlobe`, `Orbits`; the toolbar's **Observatory** button (key `u`); **Crisis watch** in the emergency panel and eight new channels. **Fixed on the way:** a narrow IQ decoder tuned beside the centre of a HackRF at 4 MS/s or more was deaf, because the baseband filter was set to the channel's width (AIS, VDL2, D-STAR and LoRa had it too); an aircraft in an emergency could sit below the ADS-B table's last visible row (now first). **Moved:** the decoders' own views (ADS-B, TV, FT8, pictures) from the Decoder menu, which had grown past the screen, to the View menu. **Reviews:** correctness (16 findings, all fixed, §6r.7) and security (§6r.8). |
 | 2026-12-17 | **One minimal view everywhere: the DVB-T2 strip** (D72, §6p), asked by Gustavo with a screenshot of the DVB-T2 strip: "this minimal waterfall + waves from DVB-T2 must be the default for minimal waterfall on all decoder or modes, if it gets minimal that is what it must be". **Before:** with Tones on, the strip over a big view (FT8 / FT4 dashboard and map, JS8) had no sound (it stayed in the audio panel); the band view at its least squeezed the spectrum to one row (the band plan and the axis, no trace); Tones on in a window too short for the audio panel showed no sound at all. **Now:** every strip is `[ band 3/4 | sound 1/4 ]` (the sound unless `v` hides it), the spectrum keeps the strip's 4 rows in the band view too, the band view's least is the strip's 9 rows (`kMinBandRows` = `kStripRows`), and wherever the audio panel is not shown under the band view (Tones on or off) the band view carries the sound in its right quarter. Tests: `test_emergency` (Tones on, a short window: the sound in the band view's quarter and the spectrum's trace kept; FT8 dashboard with Tones on: the strip carries the sound; its axis labels round and apart: the narrow quarter had run them together, `0 5001k1.5k…`), `test_tone_waterfall` (bar 2 dragged up 4, not 6: the band view's least is now 9 rows; the big panel has no audio panel under the tone waterfall). |
 | 2026-12-18 | **A live constellation in the tone waterfall** (D74, §6o), asked by Gustavo ("please add a live constellation at the far right of that as the default for that panel"; the tone, chosen over the RF channel). The sound mixed down at the decoder's tone (or the strongest one), averaged over a symbol, drawn as density dots with a short trail at the tone waterfall's right end. New: `AudioAnalyzer::recent`, `dsp::toneConstellation`, `Radio::toneIq`. |
 | 2026-12-18 | **Old HackRF firmware is warned about** (D73, E100), asked by Gustavo after his HackRF One kept landing TV 33 2.857 MHz off ("if I put the 570 and just slightly move to 570.000.100 it shift offset totally out"). The cause was the board (firmware 2024.02.1), not TUIRadio: proved with a probe that retuned it thousands of times while measuring where the channel really landed; firmware 2026.01.3 cured it (E100). New: `HackRf::firmwareAdvice`, `Source::advice`, `Radio::sourceAdvice`; the headline in the status bar while that receiver is in use, the whole text as a notice once per receiver (start, any switch, reconnect), and a `warning:` line in `--headless` / `--server`. Tests: `test_hackrf` (versions older, equal, newer, unparsable, cut short, a huge year; the simulated board on 2024.02.1 warned), `test_ui_layout` (a receiver with advice switched in: the notice shown; a later notice replaces it and the headline stays in the status bar; back on the demo band the headline goes; the check fails with the interface's call removed). |
@@ -295,6 +296,9 @@ lock needs ≈ 25 dB-Hz however slow the loop, and the receiver needs only the c
 | D72 | **The minimal view is the DVB-T2 strip, in every mode** (Gustavo, 2026-12-17, with a screenshot of it: "if it gets minimal that is what it must be"). The strip is the spectrum's 4 rows (band plan, trace, axis) over the band waterfall, and the sound's spectrum in its right quarter: `[ band 3/4 | sound 1/4 ]`. It is the same over every big view (TV, ADS-B, GNSS, a big picture, the emergency panel, and now the FT8 / FT4 dashboard and map and JS8 with Tones on), and the band view at its least takes that form: the spectrum never under 4 rows, the band view never under 9 (the strip's), the sound on its right whenever the audio panel is not under it. The sound's spectrum is one widget: where a strip carries it, the audio panel under it hides (levels and scope with it). `v` hides the sound everywhere. *Replaces* D61 revised's "only where no tone waterfall shows the sound". *Rejected:* the band view taking the strip form, and hiding the audio panel, whenever it is at its least (the rows the audio panel gives back make the band view more than its least, so the two would flip every frame); a second sound spectrum in the strip (the same picture twice on one screen). | 2026-12-17 |
 | D73 | **A HackRF on firmware older than 2026.01.3 is warned about** (asked by Gustavo, 2026-12-18: "Yes, add the warning", after E100). On firmware 2024.02.1 his HackRF One sometimes landed **2.857 MHz off** after a retune or a rate change: the picture rotated by -2.857 MHz (wrapped round the span) and DVB-T2 lost lock, more often as the board warmed (1 in 800 tunes cold, up to 118 in 800 warm); the firmware wrote the same registers on good and bad tunes, and no lock bit the computer can read showed it. Firmware **v2026.01.3** ("Fix mixer frequency lock failures") cured it: 0 in 4000 tunes, cold to warm. The driver reads the firmware version at open (`HackRf::firmwareVersion`); `HackRf::firmwareAdvice(version)` gives a warning for a version `YYYY.MM.N` older than 2026.01.3 and nothing for anything else (`git-…`, `local-…`: a build from source, newer or not, cannot be told). `Source::advice()` carries it as "headline: details". The interface shows the **headline in the status bar**, after the receiver's name in the warning colour, for as long as that receiver is in use, and **the whole text as a notice** (20 s) once per receiver: at start, after a switch by any path (Device menu, a decoder's offer, the server) and after a reconnect; it watches the receiver in use each frame, so no path can miss it. `--headless` and `--server` print it as a `warning:` line. *Why the status bar too:* Graphicx keeps one notice, and the next one replaces it at once (at start the decoder's own notices come within a second). *Rejected:* checking a lock bit after each tune and tuning again (none of the RFFC5071 readback or the cached MAX2837 registers differs on a bad tune, E100); always sending a tune twice (back to back it did not help, 27 bad in 800; a re-send after ~30 ms fixed about 80 %, not all); refusing old firmware (the board works, the fault is intermittent and the user may not be able to flash it now); detecting the rotated spectrum (works only on a strong known signal). | 2026-12-18 |
 | D74 | **The tone waterfall has a live constellation at its right end, by default** (asked by Gustavo, 2026-12-18: "on the tone waterfall, please add a live constellation at the far right of that as the default for that panel"; he chose *the tone* over the RF channel and the decoder's symbols). The constellation is the **sound mixed down at one tone**: the decoder's tone when a decoder reports one (`DecoderStatus::toneHz`: PSK, CW, HELL, the FSK mark), else the strongest tone of the sound's spectrum; averaged over one symbol (the decoder's baud, else 10 ms), normalised to the average magnitude, and drawn as I/Q dots in the theme's accent colour (Graphicx `Scatter`; density colouring was tried and rejected: with few dots per spot the colormap's low end is too dark to see) with the last frames kept as a trail. The mixer's phase follows the **absolute sample index** of the sound (`AudioAnalyzer` counts every frame pushed), so a steady tone stays in one place from frame to frame instead of jumping. What each mode looks like (checked with Gustavo, who kept the one view for all modes, 2026-12-18): BPSK two clusters (QPSK four; dots every half symbol, so some fall between them at the phase flips; a tone error of 1 Hz turns the picture a quarter turn in 0.25 s), RTTY and other FSK a turning spot from the mark with a lump in the middle from the space, CW a spot while keyed, MFSK (FT8, JS8) and voice a blob. *Rejected for now:* a view per mode (the RTTY crossed-ellipse tuning scope for FSK, symbol-centre sampling for PSK): one view, kept general so it can be reused. It takes the right end of the tone waterfall's row (square on screen: twice as many columns as rows) whenever the row is wide enough, and goes when it is not. *Rejected:* the RF channel's IQ (needs a new tap in the receiver, and the panel shows the sound, not the channel); only a decoder's own symbols (most modes on this panel have none: the box would be empty); a phase that restarts every frame (a steady tone would spin from frame to frame). | 2026-12-18 |
+| D75 | **What esp32-space-observatory decodes becomes ordinary TUIRadio decoders, written again in C++11** (Gustavo, 2026-12-26). LTE, 5G NR, Bluetooth LE advertising and SiriusXM's carriers after it; PAGER, TETRA, P25 and DMR added for emergencies. Each states its input (D48) and works alone from the Decoder menu, `--decoder` and the library; what it knows is a typed view (`Decoder::view()`, gathered by `Radio::signalViews`), not text to parse again. A receiver too slow for LTE's 15.36 MS/s is asked for less (`Decoder::narrower`: 7.68, 3.84, 1.92). **Limits held on purpose:** receive only; broadcast and signalling sent in the clear only; no key, no decryption, no voice codec (an encrypted call is reported as encrypted); SiriusXM's programmes are not touched; Bluetooth addresses and names are never kept, shown or written. *Rejected:* running its Python and C tools (a dependency and foreign code to trust); its ESP32 hardware path (TUIRadio has receivers); reading anything addressed to one telephone. | 2026-12-26 |
+| D76 | **The Observatory is a tour of one receiver, decided by a model without radio or screen** (`obs::Observatory`: given time, rate and spectra it returns orders). The table has every region's bands, also those that cannot be heard at the test site, so that anybody can use it; the region is the emergency panel's. A visit sweeps the band, then stays on a carrier with its decoder. The tour measures the receiver's clock on mobile cells (their frequency is known to parts in 10⁸) and corrects it while it runs. Everything the user had comes back at the end, except what they changed meanwhile. *Rejected:* a fixed list of frequencies (the strongest carrier of a band differs by town); keeping the measured correction for good without asking (it is said, Settings > PPM keeps it); touring a receiver somebody else uses over the network (refused). | 2026-12-26 |
+| D77 | **Satellites from orbits fetched only when asked** (the Orbits button). SGP4 / SDP4 in `Orbits.*`; the elements come from celestrak.org through the system's `curl` (no shell, fixed https addresses, nothing about the user in them), or from a file put there by hand. TUIRadio still opens no connection by itself. A file under 2 hours old is not asked for again: CelesTrak renews every 2 hours and shuts out who asks more. *Rejected:* a TLS library (D6); shipping orbits (stale within a week); fetching at start. **Open:** `SkyGlobe` computes the globe's picture in the application and shows it in a Graphicx `ImageView`; D30's intent (all drawing in Graphicx) would have it be a Graphicx widget (P57). | 2026-12-26 |
 | D49 | **The receiver's rate is never lowered for a decoder; only raised when it is too low.** The decoder needs `bandwidth × 1.15` (room for the anti-alias filters). At or above that the rate stays (a HackRF at 20 MS/s keeps its 20 MHz view while DVB-T2 runs: the core reads only the 7.8 MHz it needs). Below it, the rate becomes the decoder's exact rate if the receiver can run it (no resampling at all), else the lowest rate the receiver can run above the need; a receiver that cannot reach the need does not start the decoder and says why ("DVB-T2 needs 9.0 MS/s; the RTL-SDR reaches 3.2 MS/s"), with the offer of a receiver that can, if one is plugged in. A hardware baseband filter (HackRF, MSi) is set to the narrowest that holds the bandwidth; rate and filter come back when the decoder stops. Each source states the rates it can run (`Source::sampleRateRanges`). *Rejected:* dropping to the exact rate always (Gustavo: "it will not drop … it will only sample the part it needs"); rates hard-coded per decoder in the interface (three special cases, the rest unguarded). | Gustavo (2026-12-09). |
 | D48 | **A decoder says what it needs; the program provides it.** `dec::InputSpec Decoder::input(double dialHz) const`: `iq` (complex samples) or audio; for audio the modulation (`mode`, `filterHz`, `shiftHz`, what `DecoderPlan` held); `channelHz` (the centre it wants, e.g. DVB-T2 snaps the dial to the TV channel); `bandwidthHz` (the spectrum it needs); `rate` (the exact rate it is given, S/s) and `block` (samples per call: the data always the same length); `dcInside` (the receiver's DC may sit in the channel: DAB, DVB-T2, ADS-B — else the receiver is tuned beside it when there is room). `processIq` then always receives `block` samples at `rate`, already centred: `centerHz` = `channelHz`. Decoders keep accepting other rates for programs that use the library directly. *Rejected:* a fixed list of rates in the program (every new decoder a new special case); the decoder tuning the receiver itself (decoders stay free of receiver code and run on files and tests). | Gustavo (2026-12-09): "apply it to all decoders". |
 | D47 | **SpeedX is linked, not ported; TUIRadio adds only the listener.** SpeedX is Gustavo's own living protocol: its modem, formats and receiver come from its repository as a submodule (`main`), built as one more static library, so a SpeedX change reaches TUIRadio by moving the submodule. What SpeedX has no code for — hearing other stations' links — is TUIRadio's (`SpeedX.cpp`), following `Engine::onData` / `deliverSlots` / `onBroadcast` for every pair of stations. Only the files the receiver needs are built (not its audio, radio, KISS or TUI). For the SDR profiles the IQ is turned into SpeedX's real form (the positive band only, as its HackRF link does) so the same streaming receiver serves every profile. Datagrams are rebuilt only from a session's start (CALL / ACCEPT or slot 0): a slot heard mid-stream may start inside a datagram. *Rejected:* copying SpeedX's sources in (they would drift); a burst-by-burst `receiveIQ` over sliding windows for the SDR profiles (each burst seen many times, reported by a second rule). | Gustavo (2026-12-02): "add it as a submodule … link its libspeedx … add a SpeedX decoder to TUIRadio". |
@@ -348,6 +352,8 @@ Layer, What this file does, How it fits in, Contributing). Commits carry no co-a
 | `src/app/RatePlan.*` | `app::planRate`, `planFilter`, `rateWords`: the receiver's rate and filter for a decoder (D49, §6h) |
 | `src/app/Ui.*` | the terminal interface |
 | `src/dsp/ToneWaterfall.*`, `src/app/ToneDecodes.*` | the tone waterfall's rows and each decode's colour and label (D58, §6o) |
+| `src/app/Observatory.*`, `SignalBook.*`, `ObservatoryPanel.*` | the Observatory (D76, §6r): the band table and the tour; what the decoders heard; the screen |
+| `src/app/SkyModel.*`, `SkyGlobe.*`, `Orbits.*` | the satellites (D77, §6r.5): the orbits' file and its fetching; the globe; TLE / OMM reading, SGP4 / SDP4, look angles, Doppler, passes |
 | `src/app/Emergency.*` | the emergency panel's logic: channels, region, CRC-16, flmsg wrap scanner, log and form files (D61, §6p) |
 | `src/app/Bands.*`, `Options.*`, `main.cpp` | band plan and frequency text, command line, entry point, headless mode |
 | `src/decoders/Decoder.h/.cpp` | the decoder interface, `Kind`, `Status`, `makeDecoder` |
@@ -362,6 +368,7 @@ Layer, What this file does, How it fits in, Contributing). Commits carry no co-a
 | `tests/test_dsp.cpp`, `tests/test_decoders_fsk.cpp`, `tests/test_decoders_psk.cpp` | self-tests (PASS/FAIL lines, exit code) |
 | `tests/test_tone_waterfall.cpp` | the tone waterfall: rows, classes, the screen (`--dump` prints it) |
 | `tests/test_emergency.cpp` | the emergency panel: channels, region, CRC-16, wrap scanner, files, the screen |
+| `tests/test_lte.cpp`, `test_nr.cpp`, `test_pager_ble.cpp`, `test_landmobile.cpp`, `test_sdars.cpp`, `test_orbits.cpp`, `test_observatory.cpp`, `ObservatoryDemo.h` | the decoders of D75 on made-up signals; the orbits against published vectors, the fetch with a `curl` of its own; the tour, the book, the screen and the whole program in an invented world |
 | `tests/test_channel_feed.cpp`, `tests/test_decoder_input.cpp` | the decoder input contract: the feed's accuracy and throughput; the rate plan, the table, the Radio with fake receivers (§6h) |
 | `src/decoders/Dab*.{h,cpp}`, `Drm*.{h,cpp}` | DAB/DAB+ and DRM receivers, their transmitters (demo, tests) and demo data |
 | `src/codecs/` | libtuiradio-codecs: `Aac.h` (`codec::AacDecoder`), `Mp2.h` (`codec::Mp2Decoder`), the FAAD2 port (`Aac*.cpp`/`.h`, internal) |
@@ -375,6 +382,9 @@ Layer, What this file does, How it fits in, Contributing). Commits carry no co-a
 | `src/decoders/Adsb.h/.cpp`, `AdsbEncoders.h/.cpp` | the Mode S / ADS-B receiver (§6f) and its frame builders and pulse synthesiser |
 | `src/app/WorldMap.h/.cpp`, `data/maps/world-50m.bin`, `data/maps/README.md`, `tools/mapgen.cpp` | the built-in world map (D45): its reader, the committed file and its source, the converter |
 | `docs/ADS-B.md` | how the ADS-B receiver works, its formats and limits |
+| `src/decoders/Lte*`, `Nr*` | LTE and 5G NR cells (D75, §6r.4): physical layer (`*Phy`), receiver (`*Rx`), decoder, encoders for the tests |
+| `src/decoders/Ble*`, `Sdars*`, `Pager*` | Bluetooth LE advertising, SiriusXM's carriers, POCSAG / FLEX pagers, with their encoders (D75) |
+| `src/decoders/Tetra.*`, `P25.*`, `Dmr.*`, `LandMobile*` | the land mobile monitors, what they share, their encoders (D75) |
 | `src/decoders/SpeedX.h/.cpp`, `external/SpeedX` | the SpeedX monitor (§6g); SpeedX itself (submodule, MIT) built as `libspeedx` |
 | `src/decoders/Mtx.h/.cpp`, `external/MTX` | the MTX monitor (§6i); MTX itself (submodule, MIT) built as `libmtx` |
 | `tests/data/` | codec reference streams and hashes, the live DAB log |
@@ -382,7 +392,7 @@ Layer, What this file does, How it fits in, Contributing). Commits carry no co-a
 | `Makefile`, `README.md`, `spec.md`, `.gitignore` | build, user guide, this file |
 | `env.sh` | installs what `make delivery` needs (macOS: cross toolchains into `toolchains/`; apt on Debian/Ubuntu; D60) |
 | `.github/workflows/release.yml` | on a pushed `v*` tag: `make delivery` on three native runners, binaries and `SHA256SUMS` attached to the release (D60) |
-| `LICENSE`, `licenses/` | GPL-3.0 text; notices of FAAD2, pl_mpeg, Dream, RNNoise, ft8_lib, Journaline, webrtlsdr, signals, vara-by-ear, SpeedX (MIT), MTX (MIT) |
+| `LICENSE`, `licenses/` | GPL-3.0 text; notices of FAAD2, pl_mpeg, Dream, RNNoise, ft8_lib, Journaline, webrtlsdr, signals, vara-by-ear, SpeedX (MIT), MTX (MIT), esp32-space-observatory (GPL-3.0-only), Sionna (Apache-2.0) |
 
 ### 1.2 Make targets (as built)
 
@@ -557,6 +567,22 @@ AX.25 frames read as AX.25. R27.4 SpeedX's code used unchanged from its reposito
 port), audio at any rate from 8 kHz. R28.2 Each frame once: mode, sender id (the header's seq byte), codewords good of
 all, SNR, frequency offset, clock error. R28.3 Its payload read as MTX's link layer writes it: the link report, the link
 frames (AX.25 read as AX.25), or the on-air test pattern's ID line. R28.4 MTX's code used unchanged from its repository.
+
+**R29 Decoders of D75.** R29.1 LTE: every cell in 13 MHz around the dial: carrier, cell number, SNR, frequency offset,
+MIB (bandwidth, antennas, frame), SIB1 (networks, area, cell). R29.2 NR: every SS block in 13 MHz: the same from MIB
+and SIB1. R29.3 No cell is shown that a wrong-identity control does not refuse. R29.4 BLE: CRC-checked advertising
+tallied by type, maker and service, open drone Remote ID with its position; no address or name kept. R29.5 SDARS: a
+carrier is shown only when its symbol line and fourth-power line stand and the control has neither. R29.6 PAGER:
+POCSAG 512 / 1200 / 2400 and FLEX 1600 / 3200 / 6400 at once, either polarity, up to two wrong bits a word corrected.
+R29.7 TETRA, P25, DMR: network, calls (group, caller, emergency, encrypted) from signalling in the clear. R29.8 Every
+one bounded in memory and time whatever is received.
+
+**R30 The Observatory (D76, D77).** R30.1 One screen (key `u`): every band's card, the band visited, cells, pagers and
+calls, networks, Bluetooth, 2.4 GHz channels, satellite radio, constellation, log, globe. R30.2 Tour, Hold, Pause, Next,
+Auto, Crisis, Orbits. R30.3 The user's dial, mode, filter, rate, gain, mute, FFT and clock come back at its end; what the
+user changed meanwhile stays. R30.4 No band outside the receiver's reach is visited; a decoder it is too slow for is not
+asked again. R30.5 No connection is opened unless Orbits is pressed. R30.6 The emergency panel's Crisis watch runs the
+same tour on the safety, pager, mobile, air and sea bands and writes what is urgent into the emergency log.
 
 **R8 Headless.** `--headless N`: one status line per second for N seconds (level, noise, measured rate, DSP load,
 sound queue and gaps, drops, stereo, overload, RDS, strongest spectrum peaks).
@@ -1323,6 +1349,16 @@ flowchart LR
 The sound's frequency axis keeps a label every 6 columns at least (`kAudioTickColumns`): in a narrow quarter it shows fewer labels, a divisor of the round divisions so each label stays a multiple of the round step (3.5 kHz in a quarter: `0 … 3.5k`; 6 kHz: `0 2k 4k 6k`). The tone waterfall's scale keeps the full round divisions (`audioSpanTicks`).
 
 
+**What D75 adds (2026-12-26).** *Channels:* 169.650 MHz pagers (R1, PAGER), 769.24375 MHz 7CALL50 (R2, P25), 155.7525 and
+453.2125 MHz VCALL10 / UCALL40 (R2, NFM), 518 kHz NAVTEX, 2187.5 and 8414.5 kHz DSC, 162.000 MHz AIS (all); a channel's
+decoder starts with it. *Crisis watch* (the button beside the region): the Observatory's tour (§6r) over the crisis
+bands, in this panel; **Pagers, calls, alarms** shows what was heard, urgent in red, and the networks' line says how many
+mobile, TETRA, P25 and DMR networks are on the air (none left is news in itself). While a session is open each alert is
+written to the emergency log: **pager texts can hold personal details, and the log is a file on this computer** (mode
+0600, never sent). The tour mutes the receiver, so the recording is silent meanwhile: said, and logged (`WATCH`). A tune,
+a decoder or a note works as before; tuning pauses the watch.
+
+
 Measured: E90.
 
 ## 6q. GNSS: GPS L1 C/A positioning (D62–D67)
@@ -1741,6 +1777,132 @@ writes a simulated sky to check it, and its orbits to FILE.nav (RINEX 3) for `--
 it. A wide Doppler window makes Deep search slow (R6q.17). Coarse time needs orbits from outside: TUIRadio
 does not download them (TLS would be a dependency, D62).
 
+## 6r. The Observatory (D75–D77)
+
+**In plain words.** One receiver cannot hear everything at once, but it can look at one band after another. The
+Observatory does that by itself: some seconds of FM, the emergency services, the pagers, the mobile networks, aircraft,
+Bluetooth, satellites, and round again. One screen keeps what was found: who sends, on what frequency, how strong, how
+long ago. It is a way to see at a glance which networks are alive, which matters most when some of them are not. The
+**Observatory** button (key `u`) opens it; `u` or `Esc` closes it and gives the radio back as it was.
+
+The idea, the arrangement of the screen and the methods of four decoders come from
+[esp32-space-observatory](https://github.com/Keven-Crick/esp32-space-observatory) by Keven Crick (GPL-3.0-only). That
+project uses an ESP32 as its radio, C and Python programs and a web page; here it is C++11 in one program, on any
+receiver TUIRadio has. The files that follow its code keep its licence (GPL-3.0-only), so the program as a whole is under
+GPL version 3.
+
+```mermaid
+flowchart LR
+  UI["Ui: each frame"] -->|spectrum| OBS["Observatory<br/>bands, tour"]
+  OBS -->|"order: tune, decoder"| RADIO[Radio]
+  RADIO -->|"signalViews()"| BOOK["SignalBook<br/>cells, pages, calls, makers"]
+  BOOK -->|"heard, clock error"| OBS
+  SKY["SkyModel<br/>orbits, who is up"] --> PANEL
+  OBS --> PANEL[ObservatoryPanel]
+  BOOK --> PANEL
+  BOOK -->|urgent| EMG["emergency panel, log"]
+```
+
+### 6r.1 The bands
+
+`Observatory.cpp`'s table: 51 bands from 87.5 MHz to 5.85 GHz, each with its regions, group, decoder and how the carrier is
+picked. The region is the emergency panel's (by the locator, or chosen); without one all are visited. Bands beyond the
+receiver's reach are left out.
+
+| Pick | Carrier | Bands |
+|---|---|---|
+| none | swept only | FM, air, weather satellites, radiosondes, 406 MHz beacons, ISM, L and S band, Iridium, Wi-Fi at 5 GHz |
+| fixed | the one given | AIS 162.0, P2000 169.65, ADS-B 1090, GNSS 1575.42, Starlink direct to cell 1992.5, SiriusXM, BLE (its three channels in turn) |
+| strongest | the strongest carriers on the band's raster, by power over 20 kHz, the next ones at the next visit | pagers, TETRA, P25, DMR |
+| block | the next 12 MHz of the band's occupied blocks (the decoder finds the carriers in 13 MHz itself) | LTE, 5G |
+
+### 6r.2 The tour
+
+| Rule | Value |
+|---|---|
+| Sweep | tunings 75 % of the span apart; 0.2 s to settle, 4 spectra kept (average and highest); 2 s without a spectrum, or a clock set back: go on; planned again if the rate changes |
+| Stay | 5 s (7 when something is heard); narrow channels 4 / 9 s; pagers 14 s; GNSS 20 s; up to 3 carriers a visit |
+| Order | bands in turn; while the receiver's clock is unknown an LTE band first |
+| Hold / Pause / Next | one band again and again (swept anew every 60 s) / the dial is the user's / the next band now. Tuning or choosing a decoder by hand pauses; Crisis while paused stays paused |
+| Rate | a board that reaches 8 MS/s or more is raised, to 16 MS/s at most, for the tour (not while shared); FFT at least 8192 |
+| Too slow | a decoder the receiver refuses is marked: its band is only swept from then on, without a question to the user |
+| Shared | with clients connected the tour does not start; one that connects ends it |
+| End | dial, mode, filter, squelch, gain, rate, FFT, mute, clock as before, except what the user changed during the tour; quitting in the middle saves the user's, not the tour's |
+
+### 6r.3 The clock
+
+A cell's carrier is exact to parts in 10⁸, so its offset is the receiver's error. Five offsets of read cells (MIB
+decoded; satellites left out) that agree within 1 ppm give the median; it is subtracted, 3 s of samples are thrown away,
+and it is measured again. The value is kept per receiver (`clock_ppm:<id>`) for the next tour. At the end the user is told
+the figure when it differs by more than 0.7 ppm from theirs. TETRA and other narrow decoders need this: at 400 MHz 10 ppm is
+4 kHz.
+
+### 6r.4 The decoders
+
+| Kind | Input (D48) | What it shows | Does not |
+|---|---|---|---|
+| LTE | IQ 15.36 MS/s, 13.3 MHz (or 7.68, 3.84, 1.92) | FDD and TDD cells; MIB, SIB1; Starlink's "direct to cell" the same way | anything sent to one telephone |
+| NR | IQ 15.36 MS/s | SS blocks at 15 and 30 kHz; MIB, SIB1 | SIB1 at another spacing than its block or mapping type B; 15 kHz blocks above 3 GHz; blocks off the raster |
+| BLE | IQ 4 MS/s on 2402 / 2426 / 2480 | packets by type, maker, service; about how many devices; drones' Remote ID | addresses, names |
+| SDARS | IQ 7.68 MS/s | six carriers: found or not, MER, offset, constellation | the programmes (encrypted) |
+| PAGER | IQ 48 kS/s, 20 kHz | POCSAG and FLEX: address, function, text or numbers | |
+| TETRA | IQ 72 kS/s, 25 kHz | network, colour code, slots, calls in the clear, emergency priority | voice, encrypted signalling |
+| P25 | IQ 48 kS/s, 14 kHz | NAC, trunking control channel, groups, callers, emergency | voice, phase 2 |
+| DMR | IQ 48 kS/s, 14 kHz | colour code, both slots, groups, callers, emergency | voice, data, talker alias |
+
+LTE and NR work on blocks in a thread of their own; samples that come meanwhile are dropped (a cell does not go away). In
+every search a cell found is tried again under wrong identities: one that also "decodes" there is noise and is not shown.
+
+### 6r.5 The satellites
+
+`satellites.tle` in the configuration folder, read at start; **Orbits** fetches it (seven groups: Starlink direct to cell,
+stations, weather, amateur, Iridium NEXT, GNSS, geostationary). `curl -q --fail --proto =https --max-filesize 8 MiB`,
+10 s to connect, 40 s an address, no shell; into a private new file (never through a link), which replaces the old one only
+if orbits were read from it, and not if it holds fewer after an error. Not asked twice within 5 minutes, nor when the file
+is under 2 hours old. The globe turns, zooms (wheel) and is dragged; satellites above the horizon are bright and listed
+with elevation, azimuth and distance; one that a decoder just heard has a beam. Heights are drawn compressed.
+
+### 6r.6 The screen
+
+| Columns | Shown |
+|---|---|
+| 200 and more | everything: cards, band, sky; cells, alerts, networks, overhead; Doppler, constellation, Bluetooth, 2.4 GHz, satellite radio, log |
+| 120 to 199 | cards and the band stay, the rest are tabs |
+| under 120 | all tabs |
+
+Everything received is shown through `dec::safeText` and never as markup. `SignalBook` lives in memory only and is
+bounded; only the emergency log is written, while its session is open (§6p).
+
+### 6r.7 What the correctness review changed
+
+A decoder that ends a moment after it is told to no longer moves a centre set meanwhile (`Radio::dialAtCenter_`); a refused
+decoder asks nothing during a tour; the rate given back is the user's, not one a decoder had raised
+(`Radio::userSampleRate`); what the user changed during a tour stays; GNSS antenna power, NMEA and a TS recording end when
+the tour takes the receiver; old clock samples are dropped at a start and while paused; the band survey ends when a tour
+starts; no tour on a shared receiver in use; the muted recording is said and logged; a clock set back does not stop a sweep;
+a network's changed name does not repeat its calls; late views of the last decoder are not taken for the new one's.
+
+### 6r.8 Security
+
+Every input is an unknown transmitter's (D31). A review with fuzzing (ASan, UBSan: 5 million inputs to the LTE and 5G
+message readers and codes, 212 000 to the orbit reader, thousands of whole signals to each receiver) found six problems,
+all fixed; the first two could be caused from the air:
+
+| Found | Now | Test |
+|---|---|---|
+| **P25: a crash** when a sync lies on the first samples after a start | no unit is read before the first sample kept | `test_landmobile` (begun at each of 200 samples; the old code crashes) |
+| **TETRA: an endless loop** when a sync burst began just before the first sample kept | the search goes on past that burst | `test_landmobile` (24 delays, 90 starts; the old code hangs) |
+| An orbit file with old resonant orbits stopped the screen for seconds | half-day and one-day orbits over 60 days old are not placed | `test_orbits` |
+| One drone filled all 64 places, one a minute | its hash keeps for the session; gone after 10 minutes | `test_pager_ble` |
+| A POCSAG page that never ends grew for ever | bad words count towards the limit too | `test_pager_ble` |
+| One false cell could set the clock correction kept for later | kept only when two cells or more agree | `test_observatory` |
+
+An orbits answer with under half the satellites of the file here does not replace it. `test_security_decoders` feeds the
+eight decoders impossible samples, lengths and rates. **Left as is:** a `curl` older than 8.4 does not hold
+`--max-filesize` to answers that do not say their length (the 40 s limit and the reader's own limits remain).
+
+Measured: E102–E105. Limits: P57–P60.
+
 ## 6h. The decoder input contract (as built, D48–D50)
 
 **In plain words.** Every decoder tells the program what it needs: where the channel is, how wide it is, and the
@@ -1944,6 +2106,11 @@ All on 2026-11-25, macOS (Apple clang 21), unless stated.
 | E94 | GNSS hostile input (D31), macOS, M4, ASan + UBSan | **`test_security_gnss` 9 checks, 0 failed, at scale 50**: 100 M random bits gave 0 subframes; 1 M flipped real subframes, 200 ephemerides still accepted (flips parity cannot see), all sane; 10 M random pages: 115,444 ephemerides, 2,008,017 almanacs, 54,198 iono/UTC accepted, every one finite; 1 M store mutations and 250 k random stores, nothing non-finite or impossible let in; an oversized store refused whole; 1 M PVT sets with NaN / inf / zero / duplicates, never a non-finite valid fix; 0.5 s of NaN / inf / 3e38 samples, then 6 satellites tracked within 6 s; NMEA under extreme values always checksummed and under 120 characters. No sanitizer report. Re-run after the excision (scale 5) with `test_gnss` and `test_gnss_e2e` under the sanitizers: 64 / 9 / 26, 0 failed, no report. |
 | E95 | GNSS in the application, macOS, M4 | **`test_gnss_app` 32, 0 failed**: the decoder refuses 2.4 MS/s with its reason, tracks 4 satellites in 4 s and says so; the screen from a known view (sky markers, bars with the 35 dB-Hz line, the table's order, locator GG66qk47, DOP, CEP 2.4 / 2DRMS 5.9 m, TTFF, scatter circles, map trail and centre, the 24-row heatmap, the scopes, a click selecting PRN 12); NMEA: targets parsed and 9 bad ones refused, TCP on 127.0.0.1 with 4 clients at most, every sentence checksummed, a gone client dropped, the port freed; the PTY: 2000 sends with nobody reading never block, a later reader gets fresh sentences. **`test_decoder_input` 37, 0 failed**: an R820T stick gets exactly 2.048 MS/s (no resampling) centred on L1; an FC0013 (1.1 GHz) is refused: *"it tunes up to 1100.00 MHz and the signal is on 1575.42 MHz"*. **The real binary on a recording**: a simulated sky written as `.cu8` (2.048 MS/s, 50 s), `tuiradio --file sky.cu8 --center 1575.42M --rate 2048000 --decoder gnss --headless 50 --gnss-nmea tcp:41555`: *"First fix in 21.1 s (cold start): −23.550523, −46.633301, … GG66qk47, 8 satellites, HDOP 1.1"*, feed 2.048 → 2.048 MS/s, 336 NMEA lines received by `nc`, GGA `2333.03125,S,04637.99868,W`. |
 | E96 | GNSS on the demo and the interface, macOS, M4 | Before the excision the demo (no GPS signal, but stations near 1575 MHz) showed **12 satellites tracked**; the receiver alone reproduced it: one carrier at the noise's level, 9–12 false channels; at +30 and +40 dB, 12 and 11. With the excision (D68): **0 false channels** for carriers at 0, +10, +30 and +40 dB, and 0 on pure noise; time and position unchanged (E93's 0.7 ns: the 1 ms delay taken out). **`test_ui_layout`**: the dial to L1, the bias-tee on, the header's Bias-tee toggle switches it, the sky and C/N0 drawn, *0 tracked* with *interference cut* on the demo, the Position and Signals tabs, p both ways, the bias-tee back off at the stop and when switching straight to ADS-B: **`test_ui_layout` 250, 0 failed**. **Found by this test:** after the GNSS tabs were clicked and GNSS stopped, Left / Right no longer tuned (DVB-T2's channel steps failed): Graphicx gave keys to a focused widget the layout had hidden; fixed there (Graphicx `test_core` 74 → 75, failing before the fix). `test_security_app` 78 (gnss.ini a config file, 0600, in backups). ASan + UBSan on `test_gnss_app` (the panel, NMEA, the decoder): 32, 0 failed, no report (container-overflow off: libgraphicx not instrumented, a known false positive). `make check-no-render` clean. |
+| E101 | The tone's constellation (D74), macOS, M4 (`test_tone_waterfall`, re-run 2026-12-26) | 95 checks, 0 failed: at the right end of the tone waterfall's row, on the strongest tone with its frequency in the title, none in a narrow window. |
+| E102 | The decoders of D75 on made-up signals (2026-12-26; `test_lte`, `test_nr`, `test_pager_ble`, `test_landmobile`, `test_sdars`) | all pass (297 checks). NR, 20 cells each: MIB / SIB1 read at −5 dB 20 / 20, −6 dB 20 / 18, −7 dB 16 / 1 (15 kHz); 19 / 19, 17 / 15, 14 / 0 (30 kHz); a search takes 0.3–0.7 s for a 100 ms block on an M4. |
+| E103 | Live, HackRF One, VHF/UHF antenna indoors, Europe (2026-12-26) | **Read on the air:** LTE cells of three operators with SIB1; 5G cells with 15 kHz blocks (MIB and SIB1); TETRA networks (identity, slots; their calls are encrypted); FLEX pages, urgent ones marked; Bluetooth LE packets (hundreds in 12 s); a DMR carrier. LTE offsets after the clock correction 0.0 kHz (the board: ≈ −10.5 ppm). After the tour the dial, rate and mute were as before. **Not heard here, so on made-up signals only:** 5G at 30 kHz, Starlink direct to cell, SiriusXM, P25, DMR voice calls and Tier III, TETRA calls in the clear. No real identity, position or page text is kept in this repository. |
+| E104 | The Observatory, the book, the program (2026-12-26; `test_observatory`) | all pass (37 checks): the band table, the tour, carriers, the clock, a slow receiver, a clock set back, the screen at three sizes, and the whole program on the demo band: opened, closed, dial, mode, filter, rate, mute, FFT and clock back; a correction made meanwhile kept. |
+| E105 | Orbits (2026-12-26; `test_orbits`) | 66 checks pass: SGP4 / SDP4 against the published verification vectors, passes, the globe, and the fetch with a `curl` of the test's own (found in the second folder of `PATH`, refused, received, too soon). The seven real addresses answered 200; later the same day the server answered 503, which the program reports. A fetch from the Orbits button then brought 1 538 satellites, on the globe and in the Overhead table. |
 | E100 | HackRF tuning glitch and firmware 2026.01.3 (D73), live, macOS, M4 (2026-12-18) | HackRF One r10, VHF/UHF antenna, TV 33 (570 MHz, DVB-T2). *In TUIRadio, while shifted:* dial, `Radio::center_` and the board's frequency all 570 MHz at 10 MS/s (lldb on a `-g` build), the spectrum rotated by -2.857 MHz with TV 33's lower edge wrapped to the right, the decoder unlocked; the same 570 MHz sent again by lldb: centred at once. *Probe* (scratch tool on the driver: random retunes 569.999–570.001 MHz and rate changes 9.143/10/16/20 MS/s while streaming, auto gain on, TV 33's upper band against its lower band after each step; bad = about -25 dB, good = -3 dB). **Firmware 2024.02.1:** 10/300, 7/800, 1/800, 27/800, 35/800, 100/800, 105/800, 118/800 bad (rising as the board warmed, about 2 % to 15 % per 100 tunes over ten minutes); every RFFC5071 and MAX2837 register the firmware keeps identical on good and bad tunes (only the gain register moved, with the auto gain); the RFFC5071 readback (READSEL 0001) `0x01c9`, its lock bit 0 on good and bad; sent twice back to back no better; sent again ~30 ms after a bad tune: 26 of 27 fixed in one run, about 80 % in the warm runs. **Firmware 2026.01.3** (flashed by Gustavo, `hackrf_spiflash`), the same probe, 5 x 800 back to back from cold: **0 bad in 4000**, the worst step -5.3 dB. |
 | E97 | GNSS on real hardware, first run, macOS, M4 (2026-12-15) | HackRF One (firmware 2024.02.1) on a **VHF/UHF antenna with its own amplifier**, not a GPS antenna; antenna power off; indoors, headless 180 s. **The real path works:** the HackRF at 9.143 MS/s, resampled to exactly 2.048 MS/s for GNSS, **0 gaps, 0 drops** in 180 s, DSP 7–9 %, level −32.6 dBFS, noise −69.5 dBFS steady (no interferer cut). **No satellite tracked** (0 in 180 s; the once-a-second status showed 80 different PRNs being searched: GPS, QZSS, SBAS), as expected: the antenna is linear and built for 30–1000 MHz, its amplifier for VHF/UHF. Positioning on the real sky is still open (P56): it needs an active GPS antenna outdoors. |
 | E98 | GNSS weak-signal probe, real HackRF (2026-12-15) | `gnss-probe record` 30 s, the same VHF/UHF antenna indoors, antenna power off, HackRF amp on, LNA 32, VGA 50 (R6q.15): level −26.7 dBFS, clipping 0.001 %, the DC spike 7.7 dB under the total (at VGA 30 the noise was ≈ 0.9 LSB: too low for the 8-bit converter). `scan`: 1 ms × 1 s, 0 of 42 PRNs (finds down to ≈ 23 dB-Hz); 1 ms × 4 s, all 42 over the white-noise threshold at 1.14–1.18 vs 1.101 — and the codes nobody sends at 1.157: noise, refused by the reference floor (R6q.16 d), 0 of 42; Deep search 10 ms × 2 s, 0 of 42 (finds down to ≈ 19 dB-Hz; best PRN 9 at −0.1 dB). Before the fixes of R6q.14/16, the threshold underflowed (every PRN "found") and the DC spike made a peak on every code. **No GPS signal above ≈ 19 dB-Hz reaches this antenna at this spot**: a GPS antenna (or this one outdoors) is the next step. |
@@ -2019,6 +2186,10 @@ All on 2026-11-25, macOS (Apple clang 21), unless stated.
 | P54 | **SBAS corrections are not applied**: SBAS satellites are acquired, tracked and shown, but their 250 sps rate-½ messages (fast and long-term corrections, ionospheric grid) are not decoded. | An SBAS message decoder (Viterbi) and the corrections in the PVT. |
 | P55 | **GLONASS L1OF is not received**: FDMA 1598–1606 MHz is outside a 2.048 MS/s window at L1; PZ-90 frame and its own message. | A second channel at 1602 MHz (HackRF at 8+ MS/s, or a second tuning). |
 | P56 | **GNSS not yet measured on a real sky.** E97 ran the real HackRF path (clean) but on a VHF/UHF antenna: no satellite. Every positioning number in E92–E96 is from the simulator (white noise, no multipath, no front-end filter, no real oscillator wander) and the app's real paths (the ChannelFeed, a file played back, the demo). Expected outdoors with an active antenna on an R820T stick: 40–50 dB-Hz, a cold fix in 30–60 s, 3–5 m (95 %). | A recording or a live run with an active antenna (Gustavo's), compared with a phone's fix. |
+| P57 | **The globe is drawn in the application** (`SkyGlobe` makes its picture; `make check-no-render` passes, D30's intent does not). | A globe widget in Graphicx. |
+| P58 | **Decoders of D75 not proven on the air** (no such signals at the test site, E103): 5G at 30 kHz, Starlink direct to cell, SiriusXM, P25, DMR voice and Tier III, TETRA calls in the clear. Readings of the standards to confirm there: P25's emergency alarm against a denial (same opcode), TETRA's security class and priority 15, Tier III layouts. | Recordings or a run in another region. |
+| P59 | **LTE and 5G public warnings are not read** (SIB10–12, SIB6–8: NL-Alert, WEA, ETWS). | The scheduling in SIB1, then those blocks: broadcast to everybody, so within D75's limits. |
+| P60 | **P25 phase 2 and simulcast are not decoded.** | A TDMA receiver; an equaliser. |
 
 ## 12. Plan: the next phases
 
@@ -2043,3 +2214,8 @@ Broadcasting (MP2 / HE-AAC), an ensemble (multiplex) of stations in 1.5 MHz. **D
 digital AM-band broadcasting. **FIC/FAC/SDC**: the channels that describe the multiplex. **AU**: an AAC access
 unit. **DLS**: DAB's now-playing text. **MOT**: the slideshow carriage. **SBR/PS**: HE-AAC's high band and
 parametric stereo. **RNNoise**: a small neural network that separates voice from noise.
+**MIB / SIB1**: what a mobile cell broadcasts to every telephone: its frame and width; its network, area and number.
+**SS block**: 5G's synchronisation signals with the MIB. **D2C**: direct to cell, satellites that ordinary telephones
+hear. **POCSAG / FLEX**: the two pager systems. **P2000**: the Dutch fire and ambulance pagers. **TETRA / P25 / DMR**:
+digital radio of police, fire services and companies. **SDARS**: North America's satellite radio (SiriusXM). **TLE**: two
+lines with a satellite's orbit; **SGP4 / SDP4**: the theory that moves it. **ppm**: a clock's error in millionths.

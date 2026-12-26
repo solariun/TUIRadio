@@ -69,6 +69,15 @@ const Channel kChannels[] = {
     {16420000, USB, "Maritime distress 16 MHz", ALL, ""},
     {446006250, NFM, "PMR446 ch 1", R1, ""},
     {462675000, NFM, "GMRS / FRS ch 20", R2, ""},
+    // What the decoders of D75 and the distress systems on data bring.
+    {169650000, NFM, "Fire, ambulance pagers (NL P2000)", R1, "PAGER"},
+    {769243750, NFM, "7CALL50 public safety P25", R2, "P25"},
+    {155752500, NFM, "VCALL10 public safety", R2, ""},
+    {453212500, NFM, "UCALL40 public safety", R2, ""},
+    {518000, USB, "NAVTEX distress, weather", ALL, "NAVTEX"},
+    {2187500, USB, "DSC distress 2 MHz", ALL, "DSC"},
+    {8414500, USB, "DSC distress 8 MHz", ALL, "DSC"},
+    {162000000, NFM, "AIS ships, rescue beacons", ALL, "AIS"},
 };
 const std::size_t kChannelCount = sizeof(kChannels) / sizeof(kChannels[0]);
 

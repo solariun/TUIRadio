@@ -37,6 +37,14 @@ makes them again, offscreen; a receiver plugged in is not listed, so no serial n
 
 **GNSS:** a GPS receiver of TUIRadio's own (no GNSS library): where each satellite is in the sky, how strong it comes in, what each tracking channel is doing, the last search's code × Doppler map, the prompt I/Q and early / prompt / late scopes, and the position with its locator, DOP, CEP and 2DRMS; here a simulated sky over São Paulo, 21 s after a cold start.
 
+![The Observatory: a card for each band, the band being visited, the globe with its satellites, mobile cells, alerts, radio networks and more](docs/img/observatory.png)
+
+**The Observatory:** one receiver that visits every band of your region in turn, and one screen for all it finds: mobile cells, pagers, police and fire networks, Bluetooth, satellites overhead. Here an invented world, so that no real cell, message or place is shown.
+
+![The emergency panel: clock, channels, the received text in big letters, the log](docs/img/emergency.png)
+
+**Emergency:** one red button, and a calm screen: the clock, your region's channels, what is received in big letters, the log.
+
 ## What it does
 
 | | |
@@ -61,10 +69,11 @@ makes them again, offscreen; a receiver plugged in is not listed, so no serial n
 | **D-STAR** | digital voice (`--decoder dstar`), GMSK 4800 bps from the IQ, the dial on the channel: the header (MY / UR / RPT1 / RPT2, Viterbi-corrected, CRC), the 20-character message, GPS and **D-PRS** positions, the end of each over, a last-heard list; joins mid-over from the slow data. (The voice is AMBE, a closed codec: not played.) |
 | **FT8, FT4, WSPR** | the weak-signal modes, by the corrected clock (their timings also keep the clock right): every message, caller's country, distance and bearing (`--locator`), WSPR power and the stick's frequency error; the **Heard** tab sums up who you hear, band by band; beside the decoded FT8 / FT4 text a **zoomable world map** (wheel or + / −, drag to pan, Home: your locator) marks every station heard in the last 30 minutes with a locator (given, or remembered from an earlier message), coloured by signal, with a great-circle line from you to the latest slot's stations; a click on one says its locator, SNR, distance and bearing. Every decoded line ends with **what the message means** in plain words (→ G4OGR calls distant stations only (CQ DX), from IO91 · K1OGS to G4OGR: roger (R), you are -8 dB · …: CQ, QRZ, CQ DX / POTA / SOTA / TEST / continents, replies, reports, R, RRR, RR73, 73; *Decoder > Explain messages* turns it off). **p** opens the **FT8 / FT4 dashboard** under a strip of the spectrum and waterfall, which stay in sight (the decoder panel and its map keep their size; **p** again: the full spectrum); **m** shows the **map big** in the same place (its title says **[m - full]** / **[m - mini]**; a legend at its top left: SNR −24 … +10 dB by colour, dimmed = heard before the last slot): every station heard, **most heard first** (or farthest, nearest, best signal, latest), filtered by **distance** (under 500 km … over 10 000 km, DX over 3000 km), top 10 / 25 / 50 / 100, mode, band and the last 15 min … 6 h (all saved); columns call, country, locator, km, bearing, times heard, best and last SNR, bands, mode, last heard (UTC), a header click sorts; beside it the totals, the most heard and the farthest, and charts of the stations by distance and by direction; a row picked is highlighted on the map; the list scrolls (wheel, keys, or the scroll bar on its right). **m** shows the **map big** in the same place, the spectrum and waterfall a strip above it and the decoded text below (**m** again: back; while FT8 / FT4 shows, m is the map, not the next mode) |
 | **Tone waterfall** | with any decoder or none (on by default; FT8, FT4, JS8 add callsigns and slot lines), a second, fine waterfall of the **sound** (0 Hz to the audio panel's span, a frequency scale on top, about 5.9 Hz a column of FFT) sits right under the band waterfall, the audio panel under it and the decoder panel below: every FT8 signal is a stripe of its own and its tones show. Each decode writes its **caller** (or the first word of free text) on its stripe, on the row where its slot ended, and a thin line marks the start of each slot (FT8 15 s, FT4 7.5 s, JS8 its speed's period). Its colours are the band waterfall's (the theme's colormap, or the one **c** picked; the WF floor and range sliders move it too). **Decode lines in colour** (FT8, FT4, JS8): a CQ / QRZ (JS8: CQ, heartbeat) in the theme's *good* colour, a call to your callsign (*Settings > Decoder > My call*) in *bad*, RR73 / 73 / RRR *dim*, the rest plain; the colour is never taken from the text, so nothing received can change how it is shown. It opens small (16 % of the band view and itself; the decoder panel at its usual size), keeps its rows, and the mouse widens it. The toolbar's **Tones** button (key **y**; lit while it is shown) hides or shows it. In the big views (**m** map, **p** dashboard, JS8's screen) the band is a strip at the top and the tone waterfall goes to the bottom. Its rows are made from the sound itself, ten a second, whatever the screen's speed (about 0.07 % of one core). **Live constellation** at its right end (when the window leaves the waterfall 60 columns): the sound mixed down at one tone (the decoder's tone for PSK, CW, HELL and the FSK mark, else the strongest tone), averaged over a symbol and drawn as bright I/Q dots with a short trail; its title names the tone (`constellation 1000 Hz`). A steady carrier is one point, BPSK two clusters (QPSK four); RTTY and other FSK a turning spot (mark) with a lump in the middle (space); CW a spot while keyed; MFSK (FT8, JS8) and voice a blob |
+| **Observatory** | the toolbar's **Observatory** (key **u**): the receiver tours up to 51 bands from 87.5 MHz to 5.85 GHz by itself and one screen keeps what it finds: see [The Observatory](#the-observatory) |
 | **Emergency panel** | one red **EMERGENCY** button, first on the toolbar (key **E**), turns the screen into a calm panel for stressful moments (idea from W1HKJ's NBEMS suite: flrig, fldigi, flmsg): a **big UTC clock**, your locator and IARU region, a big **REC** light; the region's **emergency and calling channels** (IARU centres of activity 3.760 / 7.110 / 14.300 / 18.160 / 21.360 and their Region 2 and 3 neighbours, 145.500 / 146.520 FM calling, NOAA Weather, marine ch 16, 121.5 aviation, CB 9, APRS, maritime distress …) on keys **1–9** or a click: the right mode and filter, squelch fully open; **A** (AUTO) finds what a signal is; the decoded text in **big letters**; a **UTC log** of every tune, received line, note (**L**) and form, written as it happens; **flmsg forms** sent over the air (`[WRAP:beg]` … `[WRAP:end]`) found, checked by their checksum and saved (✔ / ✖ damaged); **M** copies a message into an **ICS-213** form; recording starts by itself. **E** or **Esc** goes back: nothing is retuned, the log and recording go on. The region is worked out from your locator (*Region: Auto* button: R1, R2, R3, All). Not yet decoded: MT63, Olivia (NBEMS modes, next); channels this receiver cannot tune are listed dimmed at the bottom; the band strip (with the sound in its right quarter) on top |
 | **DAB / DAB+** | digital radio in Band III, at any sample rate from 1.8 to 20 MS/s (an RTL-SDR's 2.048 or 2.4, a HackRF's 2 to 20; checked live at 2, 8, 10 and 20 MS/s): the ensemble, its stations (choose with **j / k** or a click), the sound (DAB+ HE-AAC and classic DAB MP2), the now-playing text, slideshow pictures and station logos; ← / → step the channels (5A … 13F) |
 | **ISDB-T TV** | Brazil's digital television (ISDB-Tb; also Japan and most of Latin America), the **one-seg** programme from a 6 MHz channel's central segment, at 2.03 MS/s (an RTL-SDR or a HackRF; `--decoder isdbt`): the **TV picture** (H.264, 320x240, own decoder, bit-exact) drawn on the screen and its **sound** (AAC / HE-AAC v2), the services (**j / k**), the station and network names, now / next from the programme guide, the station's clock, and the signal: mode, guard, modulation, code rate, MER, bit errors, Reed-Solomon corrections, a constellation; **← / →** step the channels (TV 7–51), **n** scans them all, **p** swaps the TV screen (with the spectrum and waterfall as a strip above it) and the usual one. See [docs/ISDB-T.md](docs/ISDB-T.md) |
-| **DVB-T2 TV** | Europe's digital television (the Netherlands' Digitenne, Germany, the UK ...), a whole 8 MHz multiplex: the decoder needs about 8.8 MS/s and gets exactly 64/7 = 9.142857 MS/s whatever the receiver runs at (a HackRF or an MSi2500 / SDRplay RSP1, local or through a TUIRadio server on wired Ethernet; `--decoder dvbt2`): every **service** by its channel number, TV or radio, **encrypted** ones marked; now / next, the network and the station's clock; the **picture** (HEVC / H.265 HD, TUIRadio's own decoder) and **sound** (AAC / HE-AAC, MPEG Layer II) of free-to-air services; the signal (FFT, guard, pilots, modulation, code rate, MER, offsets, LDPC iterations, FEC blocks) and a constellation; *Decoder ▾ > Record TS* saves the multiplex as `.ts`. **← / →** step the channels (5–12, 21–48), **n** scans them. Checked live on five Dutch multiplexes. See [docs/DVB-T2.md](docs/DVB-T2.md) |
+| **DVB-T2 TV** | Europe's digital television (the Netherlands' Digitenne, Germany, the UK ...), a whole 8 MHz multiplex: the decoder needs about 8.8 MS/s and gets exactly 64/7 = 9.142857 MS/s whatever the receiver runs at (a HackRF or an MSi2500 / SDRplay RSP1, local or through a TUIRadio server on wired Ethernet; `--decoder dvbt2`): every **service** by its channel number, TV or radio, **encrypted** ones marked; now / next, the network and the station's clock; the **picture** (HEVC / H.265 HD, TUIRadio's own decoder) and **sound** (AAC / HE-AAC, MPEG Layer II) of free-to-air services; the signal (FFT, guard, pilots, modulation, code rate, MER, offsets, LDPC iterations, FEC blocks) and a constellation; *View ▾ > Record TS* saves the multiplex as `.ts`. **← / →** step the channels (5–12, 21–48), **n** scans them. Checked live on five Dutch multiplexes. See [docs/DVB-T2.md](docs/DVB-T2.md) |
 | **DATV** | Amateur digital TV, **DVB-S and DVB-S2** (QPSK and 8PSK / 16APSK / 32APSK, short and normal frames, pilots; `--decoder datv`): the standard, the symbol rate (25 kS/s … 2 MS/s, the hams' ladder) and the code rate are found by themselves, or set in *Settings › Decoder*; Auto finds 25 kS/s … 1.5 MS/s (the QO-100 beacon included) from any receiver running 2.4 MS/s or more, an RTL-SDR too; 2 MS/s needs the rate set, and 8 MS/s from a HackRF or an MSi. Every service named from the SDT, the **picture** (HEVC / H.265 and H.264 Baseline, Main and High: CABAC, B pictures, 8x8; interlaced H.264 is refused with the reason) and the sound through the same player as DVB-T2; the signal (MER, offset, LDPC iterations or the BER before Viterbi, FEC, packets) and a constellation; *Record TS*. QO-100 (10 491.5 MHz) with an LNB: `--lnb 9750M` |
 | **VARA HF** | the Winlink modem's frames read by ear, with no VARA software (a C++11 port of vara-by-ear): every level of the 500, 2300 and 2750 Hz modes (tone-shift, PSK, OFDM), the generator seeds learned from the air, beacons (callsign, grid square, services), CQ callsign frames, control frames named, Morse IDs and the tuning tone, compressed text expanded, connected transmissions and the files sent in them saved; a panel with a timeline, the frames' tones and constellations and a spectrogram; `--vara-decode FILE` decodes a recording. The protocol is written up in [docs/VARA-HF.md](docs/VARA-HF.md) |
 | **DRM** | Digital Radio Mondiale on shortwave and medium wave: every mode and bandwidth, the station's name, language and programme, AAC sound, text messages, slideshow pictures, Journaline (xHE-AAC stations are named but not yet played) |
@@ -77,7 +86,7 @@ makes them again, offscreen; a receiver plugged in is not listed, so no serial n
 | **Band survey** | *Survey*: FT8 on every band from 80 m to 10 m in turn, so the Heard tab shows which bands are open |
 | **Replay, IQ, snapshot** | *Replay* plays the last 20 s again (tune around in it); *Save IQ* writes them as a `.cu8` recording (`--file` plays it); *Snapshot* saves the spectrum and waterfall as a PNG |
 | **Backup** | `--backup FILE` / `--restore FILE`: the settings, memories, labels and clock in one file |
-| **Mouse** | everything, every key included: a toolbar under the header (**EMERGENCY** (red, the emergency panel), Device ▾, Decoder ▾, AUTO, Waterfall (the band waterfall on/off), Tones (the tone waterfall on/off), Tune ▾, Radio ▾, Filters ▾, Monitor ▾, View ▾, Memory ▾, Tools ▾ (Emergency, ICS-213, Emergency region · Settings, Setup, Theme · Label, Log, Calibrate, Set clock, Survey · Replay, Save IQ, Save picture, Snapshot), Scan, Record, Quit (Help: F1, h, ?, *View ▾*); it wraps onto a second row in narrow windows; each menu item shows its key), OK / Cancel in prompts, the tabs, lists, sliders and check boxes; click the frequency to type one, the wheel over it tunes; click on the spectrum or waterfall to tune; click the decoder panel's title to change decoder; drag the border with the `═══` grip to resize the side bar's lists against Settings, or JS8's band activity against its messages; the bar over the tone waterfall trades rows between the band view and the tone waterfall, and the bar over the decoder panel (there with Tones off too, one size) moves the audio panel and the tone waterfall together: only the band view grows or shrinks, down to its least; in the big views, the band strip's bar and the tone waterfall's bar (all kept for the next start) |
+| **Mouse** | everything, every key included: a toolbar under the header (**EMERGENCY** (red, the emergency panel), Device ▾, Decoder ▾, AUTO, Observatory, Waterfall (the band waterfall on/off), Tones (the tone waterfall on/off), Tune ▾, Radio ▾, Filters ▾, Monitor ▾, View ▾, Memory ▾, Tools ▾ (Emergency, ICS-213, Emergency region · Settings, Setup, Theme · Label, Log, Calibrate, Set clock, Survey · Replay, Save IQ, Save picture, Snapshot), Scan, Record, Quit (Help: F1, h, ?, *View ▾*); it wraps onto a second row in narrow windows; each menu item shows its key), OK / Cancel in prompts, the tabs, lists, sliders and check boxes; click the frequency to type one, the wheel over it tunes; click on the spectrum or waterfall to tune; click the decoder panel's title to change decoder; drag the border with the `═══` grip to resize the side bar's lists against Settings, or JS8's band activity against its messages; the bar over the tone waterfall trades rows between the band view and the tone waterfall, and the bar over the decoder panel (there with Tones off too, one size) moves the audio panel and the tone waterfall together: only the band view grows or shrinks, down to its least; in the big views, the band strip's bar and the tone waterfall's bar (all kept for the next start) |
 | **Memories, labels, log** | named memories (frequency, mode, filter); your own labels drawn on the spectrum; a logbook (`logbook.csv`: UTC time, frequency, mode, level, SNR, station, notes) |
 | **Scan** | the current band in its channel steps, or the memories; stops on a signal, goes on 2 s after it ends |
 | **Calibration** | K on a station of known frequency (FM broadcast, a time signal): the stick's error in ppm is measured and corrected |
@@ -87,6 +96,43 @@ makes them again, offscreen; a receiver plugged in is not listed, so no serial n
 
 Not yet: playing xHE-AAC (DRM's newest codec; such stations are named and their
 text and pictures shown).
+
+### The Observatory
+
+**In plain words.** A receiver hears one piece of the radio world at a time. The Observatory moves it for you: some
+seconds of each band, the right decoder where there is one, and round again. The screen keeps what was found and how long
+ago. The idea, the arrangement and several decoders' methods come from
+[esp32-space-observatory](https://github.com/Keven-Crick/esp32-space-observatory) by Keven Crick.
+
+| Part of the screen | Shows |
+|---|---|
+| Bands | a card for each band your receiver reaches: its spectrum, how full it is, what was heard. A click stays on it |
+| The band visited | average and highest spectrum, floor, the carrier being decoded, the earlier visits as a waterfall |
+| Mobile cells | LTE and 5G: frequency, number, network, area, strength |
+| Pagers, calls, alarms | pager messages, radio calls; what is urgent in red |
+| Radio networks | TETRA, P25 and DMR: name, calls, how many encrypted |
+| Sky, Overhead | the turning globe and the satellites above you (**Orbits** fetches their orbits; the locator says where you are) |
+| Direct to cell | Starlink satellites that telephones hear: Doppler against time |
+| Bluetooth, 2.4 GHz | makers of the devices around; the quietest Wi-Fi channel |
+| Satellite radio, constellation, New here | SiriusXM's carriers (North America), the last decoder's symbols, the log of what is new |
+
+**Buttons:** *Tour*, *Hold* (stay on this band), *Pause* (the dial is yours), *Next*, *Auto* (region 1, 2, 3 or by your
+locator), *Crisis* (only safety, pagers, aircraft, ships and mobile networks), *Orbits*. `u` or `Esc` goes back, with
+the dial, mode, rate, sound and gain as they were. The receiver is muted while it tours.
+
+* It works with any receiver; bands beyond its reach are left out. A HackRF One reaches all of them. LTE and 5G want
+  15.36 MS/s; LTE makes do with less (an RTL-SDR at 1.92 MS/s reads the cell, not its network), 5G does not.
+* It measures your receiver's clock on mobile cells, corrects it while it tours and tells you the figure:
+  *Settings > PPM correction* keeps it.
+* **Orbits** is the only thing in TUIRadio that goes to the internet, and only when you press it: the system's `curl`
+  asks celestrak.org for public orbits, at most every 2 hours. Without a connection, put a TLE file in
+  `~/.config/tuiradio/satellites.tle`.
+* On a small window the parts become tabs (everything at once from 200 columns).
+
+**What it does not do.** It only receives. It reads what is broadcast to everybody or signalled in the clear; it never
+decrypts, holds no keys and decodes no voice of these networks: an encrypted call is shown as encrypted (most European
+police and fire networks are). Bluetooth addresses and names are never kept. **Rules differ by country:** in some, reading
+or passing on pager messages or radio traffic not meant for you is an offence. Check yours.
 
 ### Decoders
 
@@ -107,6 +153,23 @@ station), 11.7M DRM ("TUIRadio" with sound, text, a picture and Journaline) and
 beacons), 1090M ADS-B (six aircraft around Schiphol on the flight map, one squawking
 7700), 473.143M ISDB-T (TV channel 14: "TUIRadio TV", a test card with a clock, its
 programme guide and the station's clock)). Or tune anywhere and press **A**.
+
+**Networks and emergencies** (IQ; the same decoders the Observatory uses, each also by itself):
+
+| `--decoder` | Reads | Try |
+|---|---|---|
+| `lte` | 4G cells: network, area, cell, bandwidth, frequency offset; Starlink's direct to cell too | 796M, 806M, 816M (Europe); 751M (US) |
+| `nr` | 5G cells: the same | 773M (Europe, band n28); 634.5M (US) |
+| `pager` | POCSAG 512 / 1200 / 2400 and FLEX 1600 / 3200 / 6400 at once: fire and ambulance alerts, hospitals | 169.65M (Netherlands, P2000); 152.0075M, 929.6625M (US) |
+| `tetra` | TETRA: network, slots, calls sent in the clear, emergency priority | 390–395M, 420–430M (Europe) |
+| `p25` | P25 phase 1, trunked or not: groups, callers, emergency | 769–775M, 851–861M (US) |
+| `dmr` | DMR, both slots: colour code, groups, callers, emergency | 430–440M, 450–470M, 446.103M |
+| `ble` | Bluetooth LE advertising by maker and type (no addresses), drones' Remote ID | 2402M, 2426M, 2480M |
+| `sdars` | SiriusXM's satellite carriers: there or not, and how clean (the programmes are encrypted) | 2330.207M (North America) |
+
+The side list has a tab with the known channels of each. TETRA needs your receiver's clock right to about 2 kHz: set
+*Settings > PPM correction* (the Observatory measures it). Proven on the air: LTE, 5G at 15 kHz spacing, FLEX, TETRA's
+network signalling, Bluetooth; so far only on made-up signals: P25, DMR calls, 5G at 30 kHz, direct to cell and SiriusXM.
 
 Decoders run on a thread of their own, so a heavy decode (an FT8 or WSPR slot,
 up to about a second of work) never interrupts the sound or the display.
@@ -179,7 +242,7 @@ bit are ambiguous half a sample off). Use an antenna for 1090 MHz (a 6.9 cm whip
 ground plane does) and the most RF gain that does not light the overload lamp.
 
 The **flight map** takes the screen, with the spectrum and waterfall kept as a strip above
-it (**p** or *Decoder ▾ > ADS-B flight map* switches between it and the usual screen; the
+it (**p** or *View ▾ > ADS-B flight map* switches between it and the usual screen; the
 events then go to the decoder panel):
 
 * **The map**: coastlines, land borders and lakes of the whole world (Natural Earth 1:50m,
@@ -499,7 +562,8 @@ wfm), **Link frames in hex**. MTX has not been heard on the air by TUIRadio yet 
 |---|---|
 | `~/.config/tuiradio/settings.ini` | the last frequency, mode, volume, theme, ppm …, the memories, the labels, each band's last frequency (plain text; written on exit) |
 | `~/.config/tuiradio/logbook.csv` | the log, one line per entry, for any spreadsheet |
-| `~/.config/tuiradio/emergency/emergency-YYYYMMDD.log` | the emergency log (UTC): `2026-12-12 14:31:02Z TUNE 14.300.000 USB …`, `RX`, `NOTE`, `FORM`, `ICS213`, `REC`; appended a line at a time |
+| `~/.config/tuiradio/emergency/emergency-YYYYMMDD.log` | the emergency log (UTC): `2026-12-12 14:31:02Z TUNE 14.300.000 USB …`, `RX`, `NOTE`, `FORM`, `ICS213`, `REC`, `WATCH`; appended a line at a time. With *Crisis watch* it also holds the alerts heard, pager texts included, which can name people: it stays on this computer |
+| `~/.config/tuiradio/satellites.tle` | satellites' orbits (TLE), fetched by the Observatory's *Orbits* or put there by hand |
 | `~/.config/tuiradio/emergency/forms/` | forms received over the air (`YYYYMMDD-HHMMSS-name`, `-damaged` when the checksum fails) and ICS-213 messages copied by hand; never over another file. The emergency recording goes beside the log unless the Recorder has a folder |
 | `~/.config/tuiradio/clock.txt` | the clock correction, its source and history (the PC clock's drift) |
 | `~/.config/tuiradio/gnss.ini` | what the GNSS receiver learnt (orbits, almanac, ionosphere, UTC, the last fix, each stick's clock error): the next start is warm or hot; read as untrusted text |
@@ -689,7 +753,7 @@ with its key.
 | b | the side list: Bands, Memories, Log, Heard, Monitor tabs, and while a decoder runs a tab named after it with **the channels known to carry it** (FT8 dials, fax and NAVTEX stations, APRS by region, ACARS channels, DRM broadcast bands, Winlink segments for VARA...; Enter tunes there) (← → change tab, ↑ ↓ Enter) | click a tab or a line; *View ▾* |
 | Tab / Esc | move through the side controls / give the keys back to tuning | (keyboard focus only) |
 | + / -, space | volume, mute (in the TV big panel space is the next programme instead) | *Vol* ◀ ▶, *Mute*; the Volume slider; *Radio ▾* |
-| space (TV big panel) | ISDB-T, DVB-T2, DATV: the next programme with a picture in this channel, wrapping; the channel badge (number and name in big letters, top left) shows for 5 s on every change and whenever the big panel opens | *Decoder ▾ > Next TV programme*; *Services* |
+| space (TV big panel) | ISDB-T, DVB-T2, DATV: the next programme with a picture in this channel, wrapping; the channel badge (number and name in big letters, top left) shows for 5 s on every change and whenever the big panel opens | *View ▾ > Next TV programme*; *Services* |
 | g / G, a | RF gain down / up, automatic gain | *Gain* ◀ ▶ (below the lowest: auto); the RF gain slider, Auto gain box; *Radio ▾* |
 | s / S | squelch down / up | *Squelch* ◀ ▶; the Squelch slider; *Radio ▾* |
 | w / W | filter narrower / wider | *Filter* ◀ ▶; the Filter slider; *Radio ▾* |
@@ -699,12 +763,14 @@ with its key.
 | v | the audio panel (the sound's spectrum, waveform and L/R levels); every band strip (big views, the emergency panel, the TV, the flight map, the FT8 / FT4 dashboard and map, JS8) and a band view with no room for the audio panel under it (Tones on or off) carry the sound's spectrum in their right quarter instead: one minimal view everywhere, `[ spectrum + waterfall \| sound ]`, the spectrum never under 4 rows | *View ▾* |
 | y | the tone waterfall (the sound's own waterfall) on or off | the toolbar's **Tones**, *View ▾* |
 | E | the **emergency panel** (on / off) | the toolbar's red **EMERGENCY**, *Tools ▾* |
+| u | the **Observatory** (on / off); Esc closes it too | the toolbar's **Observatory**, *Tools ▾* |
+| *Crisis watch* (in the emergency panel) | the receiver looks at pagers, police and fire networks, aircraft, ships and mobile networks in turn; what is urgent is shown in red and written to the emergency log | the button beside *Region* |
 | 1 … 9, M, Esc (in the emergency panel) | tune emergency channel 1 … 9; an ICS-213 message form; back to the normal screen (the log and recording go on) | click a channel; *Region* button; *Save* / *Cancel* on the form |
 | Y | the band waterfall on or off (the spectrum takes its rows) | the toolbar's **Waterfall**, *View ▾* |
 | R | record the sound to `tuiradio-DATE-TIME.wav` | *Record* |
 | d / D | decoder menu / decoder off | *Decoder ▾* (*Off*); click the decoder panel's title |
-| m | FT8 / FT4 showing: the map big / beside the text; otherwise the next mode | *Decoder ▾ > FT8 / FT4 map, big*; the mode buttons |
-| p | ADS-B: the flight map / the usual screen; GNSS: the GNSS screen / the usual screen; ISDB-T, DVB-T2, DATV: the TV screen / the usual screen; JS8: the JS8 screen (band activity, call activity, messages) / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *Decoder ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
+| m | FT8 / FT4 showing: the map big / beside the text; otherwise the next mode | *View ▾ > FT8 / FT4 map, big*; the mode buttons |
+| p | ADS-B: the flight map / the usual screen; GNSS: the GNSS screen / the usual screen; ISDB-T, DVB-T2, DATV: the TV screen / the usual screen; JS8: the JS8 screen (band activity, call activity, messages) / the usual screen; FT8 / FT4: the dashboard / the spectrum (a full view keeps the spectrum and waterfall as a strip above it) | *View ▾ > ADS-B flight map* or *TV picture*; on the map: wheel, drag, click; arrows, + / -, Home |
 | M, Del | save a memory here (named after the RDS station when there is one) / delete the selected memory | *Memory ▾* |
 | l | label this frequency on the spectrum (empty text removes it) | *Label* |
 | L | log what you hear (with your notes) | *Log* |
@@ -815,7 +881,7 @@ PREFIX=…` installs them with their headers, and each directory has a README:
 | [`libtuiradio-hackrf`](src/hackrf/README.md) | the HackRF One driver (no libhackrf) |
 | [`libtuiradio-msisdr`](src/msisdr/README.md) | the MSi2500 / MSi001 driver: MSI.SDR, SDRplay RSP1 (no libmirisdr) |
 | [`libtuiradio-dsp`](src/dsp/README.md) | demodulators, RDS, spectrum, demo band, the clean-up filters and RNNoise voice cleaner, AUTO, the Signal Monitor, propagation guide, peak hold and alerts |
-| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, JS8 (JS8Call), FreeDV (1600, 700D, 700E), DAB/DAB+, DRM, VARA HF, callsign/locator tools, the Heard list, and their signal generators |
+| [`libtuiradio-decoders`](src/decoders/README.md) | CW, RTTY, PSK, NAVTEX, DSC, Hell, weather fax, SSTV, time signals (+ clock correction), AX.25/APRS, ACARS, VDL2, AIS, ADS-B / Mode S, FT8, FT4, WSPR, JS8 (JS8Call), FreeDV (1600, 700D, 700E), DAB/DAB+, DRM, VARA HF, LTE and 5G cells, Bluetooth LE advertising, SiriusXM carriers, POCSAG / FLEX pagers, TETRA, P25, DMR, callsign/locator tools, the Heard list, and their signal generators |
 | [`libtuiradio-gnss`](src/gnss/README.md) | a GPS L1 C/A receiver: codes, acquisition, tracking, LNAV, orbits, ionosphere / troposphere, PVT with integrity, interference excision, NMEA, the store, and a sky simulator for tests |
 | [`libtuiradio-dtv`](src/dtv/README.md) | digital TV: an ISDB-T one-seg receiver (OFDM, TMCC, de-interleavers, Viterbi, Reed-Solomon) and a DVB-T2 receiver (P1, L1, pilots, rotated constellations, LDPC / BCH with worker threads), their modulators for tests, MPEG transport stream and PSI/SI tables (ISDB and DVB: Annex A text, channel numbers, CA), a DVB-S / DVB-S2 receiver for amateur TV (symbol-rate search, PL header, LDPC / BCH, Viterbi), an H.264 decoder (Baseline, Main and High, progressive: CAVLC and CABAC, B slices, 8x8 transforms, scaling matrices), an HEVC Main / Main 10 decoder (tiles on threads), LATM / ADTS audio framing |
 | [`libtuiradio-codecs`](src/codecs/README.md) | AAC (LC, HE-AAC, HE-AAC v2, DRM) and MPEG Layer II decoders, ports of FAAD2 and pl_mpeg; the Codec 2 speech codec |
@@ -840,6 +906,7 @@ src/dsp/      signal processing: FFT, filters, demodulators, RDS, spectrum, demo
               VoiceCleaner (RNNoise), AutoMode, SignalMonitor, Propagation, SpectrumTools
 src/decoders/ decoders: Cw, Rtty, Psk, Navtex (+DSC), Hell, Fax, Sstv, Time (+Clock), Ax25 (+APRS;
               ax25/ = AX25Toolkit's modem, HDLC, frames), Acars, Vdl2, Ais, Adsb, SpeedX, Ft8/Ftx, Wspr, Dab, Drm,
+              Lte, Nr, Ble, Sdars, Pager, Tetra, P25, Dmr (+LandMobile),
               vara/ (VARA HF: VaraCore, VaraFsk, VaraPsk, VaraOfdm, VaraControl, VaraPayload,
               VaraPhrases, Vara); encoders for tests and the demo
 src/codecs/   AAC (FAAD2 port), MP2 (pl_mpeg port) and Codec 2 (codec2 port)
@@ -847,11 +914,13 @@ src/sdrconnect/  WebSocket and the SDRconnect client
 src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls / pipe); AudioFile (WAV, FLAC)
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
-              labels, log), Bands, Options, WorldMap (the built-in map), main
+              labels, log), Bands, Options, WorldMap (the built-in map), Observatory, SignalBook,
+              ObservatoryPanel, SkyModel, SkyGlobe, Orbits (SGP4), Emergency, main
 tools/        rtl-probe, hackrf-probe, msi-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth), codec2-cbgen (Codec 2's codebooks)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_codec2, test_sdrconnect,
               test_decoders_{fsk,psk,picture,time,ax25,aviation,ais,adsb,ftx,wspr,dab,drm}, test_vara, test_speedx,
+              test_{lte,nr,pager_ble,landmobile,sdars,orbits,observatory},
               test_ui_layout (the whole screen, offscreen), test_rates (every decoder with a demo station
               at 2.048 and 20 MS/s through the whole Radio)
 data/vara/    VARA recordings: lessons.flac (the phrase list), sample.flac (the demo's beacons)
@@ -881,6 +950,9 @@ receives is treated as hostile (spec D31):
   overwrite. `--restore` only restores `settings.ini`, `clock.txt` and `gnss.ini`.
 - rtl_tcp and SDRconnect peers are timed out and cannot exhaust memory.
 - No shell ever sees received data.
+- Nothing is sent to the internet, except when you press *Orbits*: `curl` then
+  asks fixed celestrak.org addresses for public orbits, with nothing about you.
+- Bluetooth addresses and names are never stored, shown or logged.
 
 Options are range-checked: `--rate` must be 8 kS/s to 20 MS/s, and bad
 numbers are errors. Report security problems privately to the maintainer
@@ -888,7 +960,9 @@ through GitHub.
 
 ## Credits and license
 
-TUIRadio is free software under the **GNU GPL, version 3 or later** (`LICENSE`).
+TUIRadio is free software under the **GNU GPL, version 3** (`LICENSE`). Its own code is
+GPL-3.0-or-later; the files that follow esp32-space-observatory are GPL-3.0-only, as their
+headers say, so the program as a whole is under version 3.
 It is derived from [OFFgrid-SDR](https://github.com/solariun/offgrid-sdr) by diddy-boy
 (GPL-3.0-or-later): the RDS decoder, the SAM demodulator, the clean-up filters,
 AUTO, the Signal Monitor, the decoders' designs, the DAB and DRM receivers, the
@@ -915,5 +989,5 @@ Universidad de la República), the DVB-T2 tables (LDPC, P1, pilots, interleavers
 [GNU Radio gr-dtv](https://github.com/gnuradio/gnuradio/tree/main/gr-dtv) (GPL-3.0-or-later), the H.264 CAVLC tables converted from
 [h264bsd](https://github.com/oneam/h264bsd) (BSD), the H.264 CABAC context tables (the numbers of ITU-T H.264 Tables 9-12 … 9-33) extracted by `tools/h264-cabac-tables.py` from [FFmpeg](https://ffmpeg.org)'s `libavcodec/h264_cabac.c` (LGPL-2.1), and the DVB-S2 LDPC tables by `tools/dvbs2-tables.py` from gr-dtv; no code of any of them is used. The H.264 Main / High test clips were made with x264 and VideoToolbox and checked with FFmpeg, neither of which is used or needed. The HEVC decoder is written from ITU-T H.265; its test clips were made once with x265 and checked with FFmpeg, neither of which is used or needed. The ICOM network remote follows the packet layouts worked out by [wfview](https://wfview.org)
 (GPL-3.0) and [kappanhang](https://github.com/nonoo/kappanhang) (MIT), written again here. The JS8 decoder follows [JS8Call](https://github.com/js8call/js8call) (GPL-3.0, Jordan Sherer KN4CRD): its message layer and JSC dictionary are ported from it, and its LDPC (174,87) tables are those of WSJT-X (GPL-3.0, Joe Taylor K1JT and the WSJT team). The world map is made with [Natural Earth](https://www.naturalearthdata.com)
-(public domain). The SpeedX decoder links [SpeedX](https://github.com/solariun/SpeedX) by Gustavo
+(public domain). The Observatory's idea and arrangement, and the methods of the LTE, 5G, Bluetooth and SiriusXM decoders, the look of the globe and the search for passes, are after [esp32-space-observatory](https://github.com/Keven-Crick/esp32-space-observatory) by Keven Crick (GPL-3.0-only), written again here; its 5G tables are those of [NVIDIA Sionna](https://github.com/NVlabs/sionna) (Apache-2.0). Orbits come from [CelesTrak](https://celestrak.org) when asked for, and SGP4 follows Hoots and Roehrich and Vallado et al. The SpeedX decoder links [SpeedX](https://github.com/solariun/SpeedX) by Gustavo
 Campos (MIT, `external/SpeedX`). Graphicx is MIT.

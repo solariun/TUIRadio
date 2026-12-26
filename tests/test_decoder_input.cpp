@@ -130,7 +130,7 @@ void testTable() {
             which += std::string(dec::kindName(all[i])) + " ";
         }
     }
-    check(all.size() == 31 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
+    check(all.size() == 39 && bad == 0, fmt("all %.0f kinds declare a rate and a block; every IQ band fits its rate", all.size()), which);
     {
         std::string differ;
         for (std::size_t i = 0; i < all.size(); ++i) {
@@ -139,7 +139,7 @@ void testTable() {
         }
         check(differ.empty(), "hasOwnSound (the app plays it instead of the receiver) is each decoder's own hasAudio()", differ);
     }
-    check(iq == 12, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2 DATV GNSS; SpeedX by its profile)", iq));
+    check(iq == 20, fmt("%.0f IQ kinds by default (AIS VDL2 ADS-B DAB DRM D-STAR LoRa Meshtastic ISDB-T DVB-T2 DATV GNSS LTE NR BLE SDARS PAGER TETRA P25 DMR; SpeedX by its profile)", iq));
     // The audio kinds keep what DecoderPlan had (mode, filter, shift).
     struct Want {
         dec::Kind k;
@@ -328,7 +328,7 @@ void testRadio() {
         radio.start(rs, error);
         startDecoder(radio, dec::Kind::Dvbt2);
         check(waitFor(3, [&]() { return board->filter_.load() == 8e6; }), "DVB-T2 on a board at 20 MS/s: the baseband filter narrowed to 8 MHz");
-        check(board->rate_.load() == 20e6, "and its 20 MS/s kept (D49: never lowered)");
+        check(board->rate_.load() == 20e6 && radio.userSampleRate() == 20e6, "and its 20 MS/s kept (D49: never lowered)");
         app::Snapshot sn;
         waitFor(2, [&]() {
             radio.snapshot(sn);
@@ -338,6 +338,44 @@ void testRadio() {
               fmt("%.1f from %.0f", sn.feed.outRate, sn.feed.inRate));
         radio.setDecoder(false);
         check(waitFor(3, [&]() { return board->filter_.load() == 0; }), "the decoder off: the filter given back (Auto)");
+        radio.stop();
+    }
+    {
+        // A narrow channel beside the centre of a fast board (D75): a filter
+        // as narrow as the channel, about the centre, would leave it deaf.
+        std::vector<double> filters;
+        filters.push_back(1.75e6);
+        filters.push_back(8e6);
+        FakeReceiver* board = new FakeReceiver(one(2e6, 20e6), 16e6, filters, true, "HackRF (fake)");
+        app::Radio radio(std::unique_ptr<app::Source>(board), audio::AudioOutput::createNull());
+        app::RadioSettings rs;
+        rs.frequency = 393e6;
+        std::string error;
+        radio.start(rs, error);
+        startDecoder(radio, dec::Kind::Tetra);
+        app::Snapshot sn;
+        const bool on = waitFor(3, [&]() {
+            radio.snapshot(sn);
+            return sn.decoderOn && sn.feed.outRate > 0;
+        });
+        const double beside = std::fabs(sn.centerHz - rs.frequency);
+        check(on && beside > filters[0] / 2 && board->filter_.load() == 0, "TETRA beside the centre at 16 MS/s: the filter stays the receiver's own",
+              fmt("%.0f Hz beside, filter %.0f", beside, board->filter_.load()));
+        radio.setCenterOnDial(true);
+        check(waitFor(3, [&]() { return board->filter_.load() == 1.75e6; }), "centred on the dial: the filter narrowed to its channel");
+        radio.setCenterOnDial(false);
+        check(waitFor(3, [&]() { return board->filter_.load() == 0; }), "and beside it again: the receiver's own");
+        // The Observatory's sweeps: the decoder goes a moment after it is told
+        // to; the centre asked for meanwhile holds.
+        const double kSweepHz = 92.625e6;
+        radio.setDecoder(false);
+        radio.tuneCenter(kSweepHz);
+        waitFor(3, [&]() {
+            radio.snapshot(sn);
+            return !sn.decoderOn;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(board->center_.load() == kSweepHz, "a sweep's centre right after a decoder: kept", fmt("%.0f of %.0f", board->center_.load(), kSweepHz));
         radio.stop();
     }
     {

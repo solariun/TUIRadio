@@ -84,6 +84,7 @@
 
 #include <deque>
 #include <map>
+#include <set>
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
@@ -120,6 +121,8 @@
 #include "ServerRadio.h"
 #include "WorldMap.h"
 #include "Emergency.h"
+#include "ObservatoryPanel.h"
+#include "SkyModel.h"
 
 namespace app {
 
@@ -141,6 +144,13 @@ const double kAdviceSeconds = 20;          // a receiver warning (D73) stays thi
 const int kEmergencyKeys = 9;              // channels on the keys 1-9
 const std::size_t kEmergencyRxKeep = 4096; // received text kept for the big view (bytes)
 const std::size_t kEmergencyLogLines = 500;
+const int kEmergencyAlertColumns = 110;       // the log and the alerts side by side from here
+const std::size_t kEmergencyNetBytes = 160;
+const double kNetworkFreshSeconds = 900;      // a cell heard this lately still stands
+const double kClockGoodPpm = 0.7, kMaxClockPpm = 200;
+const int kTourFft = 8192;
+const int kFullToolbarCols = 172;  // narrower: the toolbar's items without a gap (one row at 160 columns)
+const double kTourRate = 16e6, kTourRateFrom = 8e6;  // the Observatory's sweeps: receivers that can
 const int kEmergencyBigCols = 2;           // BigText Font3x5 + Quadrants: columns a character
 const size_t kEmergencyHzCols = 11;        // "446.006.250"
 const size_t kEmergencyModeCols = 3;       // "USB"
@@ -391,6 +401,27 @@ struct Ui::Impl {
     std::string js8ShownCall;
     bool js8Screen() const { return decoderShown && snap.decoderOn && snap.decoderKind == dec::Kind::Js8 && js8Full; }
     void updateJs8();
+    // The Observatory (D76, spec 6r): the receiver tours the bands while its
+    // screen, or the emergency panel's crisis watch, is on; what the user
+    // had (dial, mode, decoder, rate, mute) comes back afterwards.
+    ObservatoryPanel obsPanel;
+    obs::Observatory observatory;
+    SignalBook book;
+    SkyModel sky;
+    bool obsShown = false, obsRunning = false;
+    bool obsMoving = false;        // the tour itself is at the dial
+    struct { RadioSettings radio; double rate; bool decoderOn; dec::Kind kind; } obsBefore;
+    struct { double ppm, rate; } obsSet;  // what the tour set: given back only where still so
+    double obsHeardAt = 0;
+    void toggleObservatory();
+    void startTour(bool crisis);
+    void stopTour();
+    void pauseTour();              // the user took the dial
+    void obeyTour(const obs::Order& order);
+    void endUserDecoder();
+    void emergencyNoteTour(bool on);
+    void updateObservatory(const Theme& t);
+    void cycleObservatoryRegion();
     // The emergency panel (D61, spec 6p): the body's place while shown.
     // The session starts when it first opens and runs until quit: the log,
     // the received lines and the forms go on when the panel is left.
@@ -402,6 +433,10 @@ struct Ui::Impl {
     BigText emgBig[kEmergencyBigLines];
     gfx::ui::Label emgInfo, emgRxStatus, emgKeys;
     Button emgRegion;              // the region: a click cycles it
+    Button emgWatch;               // crisis watch: the tour, over the bands that matter
+    gfx::ui::Label emgNet;         // the mobile and radio networks heard
+    TextView emgAlerts;            // pages, calls, alarms
+    unsigned long long emgAlertsSeen = 0, emgAlertsShown = 0;
     ListBox emgChannels;
     TextView emgLog;
     Form emgForm;
@@ -1077,6 +1112,7 @@ void Ui::Impl::matchStep() {
 }
 
 void Ui::Impl::tune(double hz, bool snapToStep) {
+    pauseTour();
     if (snapToStep) {
         double s = step();
         hz = std::floor(hz / s + 0.5) * s;
@@ -1087,6 +1123,7 @@ void Ui::Impl::tune(double hz, bool snapToStep) {
 }
 
 void Ui::Impl::setMode(dsp::Mode m) {
+    pauseTour();
     radio.setMode(m);
     modes.selected = modeIndex(m);
     syncControls();
@@ -1165,7 +1202,7 @@ bool Ui::Impl::startRecording(bool iq, const std::string& folder, std::string& p
     return ok;
 }
 
-// Record TS (Decoder menu, ISDB-T / DVB-T2): the whole multiplex as the
+// Record TS (View menu, ISDB-T / DVB-T2): the whole multiplex as the
 // decoder delivers it, into the Recorder's folder as a numbered .ts file.
 void Ui::Impl::toggleTsRecording() {
     if (radio.tsRecording()) {
@@ -1193,6 +1230,7 @@ void Ui::Impl::toggleTsRecording() {
 // ------------------------------------------------------- decoders, scan, cal --
 
 void Ui::Impl::startDecoder(dec::Kind kind) {
+    pauseTour();
     if (radio.tsRecording()) toggleTsRecording();  // (a recording belongs to one multiplex)
     if (kind != dec::Kind::Gnss && gnssBiasBefore >= 0) stopGnss();  // (GNSS to another decoder: its bias-tee back, gnss.ini saved, NMEA closed)
     // Each decoder listens in the mode it needs; the dial stays where it is
@@ -1367,6 +1405,7 @@ void Ui::Impl::tvTick() {
 }
 
 void Ui::Impl::stopDecoder() {
+    pauseTour();
     if (gnssBiasBefore >= 0) stopGnss();
     if (radio.tsRecording()) toggleTsRecording();
     radio.setCenterOnDial(false);
@@ -1379,6 +1418,7 @@ void Ui::Impl::stopDecoder() {
 }
 
 void Ui::Impl::startScan(ScanKind kind) {
+    pauseTour();
     if (kind == ScanMemories && store.memories.empty()) {
         showMessage("Scan", "There are no memories to scan yet: M saves the frequency you are on.");
         return;
@@ -1651,6 +1691,7 @@ void Ui::Impl::refreshServers() {
 }
 
 void Ui::Impl::useSource(std::unique_ptr<Source> next, const std::string& what) {
+    stopTour();  // (another receiver: another reach, another rate)
     std::string error;
     if (!radio.switchSource(std::move(next), error)) {
         showMessage("Device", "Could not use " + what + ": " + printable(error));
@@ -1741,8 +1782,10 @@ void Ui::Impl::toggleEmergency() {
 }
 
 void Ui::Impl::openEmergency() {
+    if (obsShown) toggleObservatory();
     if (!emgSession) {
         emgSession = true;
+        emgAlertsSeen = book.alertsTotal;  // (heard before: not this log's)
         const std::string loc = store.get("locator");
         emergencyLog("OPEN", "TUIRadio emergency session; locator " + (loc.empty() ? std::string("unset") : loc) + "; log " +
                                  emergency::logPath(std::time(0)));
@@ -1762,6 +1805,7 @@ void Ui::Impl::openEmergency() {
 
 void Ui::Impl::closeEmergency() {
     if (emgFormOpen) closeIcs213();
+    stopTour();
     emgShown = false;
     app.clearFocus();
     say("emergency panel closed: the log" + std::string(radio.recording() ? " and the recording go on" : " goes on") + " (E opens it again)");
@@ -1833,7 +1877,7 @@ void Ui::Impl::emergencyLog(const std::string& tag, const std::string& text, boo
         showMessage("Emergency log", error);
     }
     const std::string line = utcClock(now, "%H:%M:%S") + " " + tag + (text.empty() ? std::string() : " " + dec::safeText(text));
-    if (tag == "FORM") emgLog.appendLine(line, good ? app.theme().good : app.theme().bad);
+    if (tag == "FORM" || tag == "ALERT") emgLog.appendLine(line, good ? app.theme().good : app.theme().bad);
     else emgLog.appendLine(line);
 }
 
@@ -1875,6 +1919,13 @@ void Ui::Impl::updateEmergency(const Theme& t) {
     emgLines.flush(pcNow(), lines);
     const std::string kind = snap.decoderOn ? dec::kindName(snap.decoderKind) : std::string("RX");
     for (size_t i = 0; i < lines.size(); ++i) emergencyLog("RX", kind + ": " + lines[i]);
+    // Urgent pages and alarms also go to the log, marked.
+    const size_t freshAlerts = static_cast<size_t>(std::min<unsigned long long>(book.alertsTotal - emgAlertsSeen, book.alerts.size()));
+    emgAlertsSeen = book.alertsTotal;
+    for (size_t i = freshAlerts; i-- > 0;) {
+        const Alert& al = book.alerts[i];
+        if (al.urgent) emergencyLog("ALERT", al.source + " " + al.kind + ": " + al.text, false);
+    }
     if (!emgShown) return;
     fillEmergency();
     const std::time_t now = std::time(0);
@@ -1891,6 +1942,28 @@ void Ui::Impl::updateEmergency(const Theme& t) {
                     " \xC2\xB7 " + emergency::regionName(emgListRegion) + (rec ? " \xC2\xB7 \xE2\x97\x8F REC" : " \xC2\xB7 not recording (R)"));
     static const char* const choiceNames[emergency::kRegionChoiceCount] = {"Auto", "Region 1", "Region 2", "Region 3", "All"};
     emgRegion.setLabel(std::string("Region: ") + choiceNames[choice]);
+    emgWatch.active = obsRunning;
+    // Do the networks still stand?  What was heard lately.
+    {
+        const double pc = pcNow();
+        size_t cellsNow = 0;
+        double lastCell = 0;
+        std::set<std::string> names;
+        for (size_t i = 0; i < book.cells.size(); ++i) {
+            lastCell = std::max(lastCell, book.cells[i].last);
+            if (pc - book.cells[i].last > kNetworkFreshSeconds) continue;
+            ++cellsNow;
+            if (!book.cells[i].network.empty()) names.insert(book.cells[i].network);
+        }
+        std::string line = "Mobile networks: ";
+        if (cellsNow) line += fmt("%.0f cells", static_cast<double>(cellsNow));
+        else line += lastCell > 0 ? "none lately (last " + agoText(pc, lastCell) + " ago)" : std::string("not looked at yet (Crisis watch)");
+        for (std::set<std::string>::const_iterator i = names.begin(); i != names.end(); ++i) line += (i == names.begin() ? ": " : ", ") + *i;
+        if (!book.networks.empty()) line += fmt(" \xC2\xB7 %.0f radio networks", static_cast<double>(book.networks.size()));
+        if (book.pages) line += fmt(" \xC2\xB7 %.0f pages", static_cast<double>(book.pages)) + (book.pagesUrgent ? fmt(" (%.0f urgent)", static_cast<double>(book.pagesUrgent)) : std::string());
+        emgNet.setText(printable(line, false, kEmergencyNetBytes)).setColor(cellsNow ? t.good : lastCell > 0 ? t.warn : t.dim);
+    }
+    appendAlerts(emgAlerts, book, emgAlertsShown, t);
     // The selected channel follows the dial.
     const double dial = radio.settings().frequency;
     int at = -1;
@@ -1952,6 +2025,219 @@ void Ui::Impl::saveIcs213() {
     emergencyLog("ICS213", printable(emgIcs.subject, false, 60) + " -> " + path);
     say("ICS-213 saved to " + printable(path, false, 160));
     closeIcs213();
+}
+
+// ------------------------------------------------------------- observatory --
+
+void Ui::Impl::toggleObservatory() {
+    if (obsShown) {
+        obsShown = false;
+        stopTour();
+        app.clearFocus();
+        return;
+    }
+    if (emgShown) closeEmergency();
+    startTour(false);
+    if (!obsRunning) return;
+    obsShown = true;
+    app.clearFocus();
+}
+
+void Ui::Impl::startTour(bool crisis) {
+    if (obsRunning) return;
+    if (radio.transceiver()) {
+        say("the Observatory needs an SDR receiver: a transceiver stays where you put it");
+        return;
+    }
+    if (radio.replaying()) {
+        say("the Observatory needs a receiver, not a recording");
+        return;
+    }
+    if (share && share->clients() > 0) {
+        say("this receiver is shared and in use on the network: the Observatory would tune it away from them");
+        return;
+    }
+    stopScan();
+    surveyNext = 0;
+    obsBefore.decoderOn = snap.decoderOn;
+    obsBefore.kind = snap.decoderKind;
+    obsBefore.radio = radio.settings();
+    obsBefore.rate = radio.userSampleRate();
+    if (snap.decoderOn) stopDecoder();
+    if (obsPanel.globe.selected() == 0 && sky.state().satellites == 0) {
+        obsPanel.globe.setMapLines(world());
+        sky.load();
+    }
+    const int region = emergency::regionFor(store.get(crisis ? "emergency_region" : "observatory_region"), store.get("locator"));
+    if (region != observatory.region()) observatory.setRegion(region);
+    observatory.setReach(kMinDialHz, radio.maxFrequency());
+    observatory.setCrisis(crisis);
+    obsRunning = true;
+    observatory.setMode(obs::Mode::Pause);  // (so that it starts afresh)
+    observatory.setMode(obs::Mode::Tour);
+    radio.setMuted(true);  // (hopping about is noise)
+    if (obsBefore.radio.fftSize < kTourFft) radio.setFftSize(kTourFft);  // (narrow channels told apart in a wide span)
+    // The clock error measured on an earlier tour (0 = the user set none).
+    const double known = std::atof(store.get("clock_ppm:" + radio.sourceId(), "0").c_str());
+    if (obsBefore.radio.ppm == 0 && known != 0 && std::fabs(known) < kMaxClockPpm) radio.setPpm(known);
+    observatory.setClockKnown(obsBefore.radio.ppm != 0 || known != 0);
+    book.restartClock(pcNow());
+    // A board that can: more at once, a shorter look at each band.  (Not one
+    // that is shared: its clients were told its rate.)
+    const std::vector<double> rates = sampleRateChoices(radio.sourceId(), snap.sampleRate, radio.sampleRateRanges());
+    double best = 0;
+    for (size_t i = 0; i < rates.size(); ++i)
+        if (rates[i] <= kTourRate) best = std::max(best, rates[i]);
+    if (best >= kTourRateFrom && best > obsBefore.rate + 1 && !(share && share->running())) radio.setSampleRate(best);
+    obsSet.ppm = radio.settings().ppm;
+    obsSet.rate = radio.userSampleRate();
+    if (radio.recording()) emergencyNoteTour(true);
+    say(crisis ? "crisis watch: emergency services, pagers, aircraft, ships, mobile networks, in turn"
+               : "the Observatory tours the bands; click a band to stay there, u or Esc back (your dial and decoder come back)");
+}
+
+void Ui::Impl::pauseTour() {
+    if (!obsRunning || obsMoving || observatory.mode() == obs::Mode::Pause) return;
+    observatory.setMode(obs::Mode::Pause);
+    say("tour paused: the dial is yours (Tour goes on)");
+}
+
+void Ui::Impl::stopTour() {
+    if (!obsRunning) return;
+    obsRunning = false;
+    endUserDecoder();
+    const RadioSettings s = obsBefore.radio, is = radio.settings();
+    radio.setDecoder(false);
+    radio.setCenterOnDial(false);
+    radio.setDecoderShift(0);
+    decoderShown = false;
+    // What the user changed meanwhile (a calibration, the rate, Mute) stays.
+    if (obsBefore.rate > 0 && std::fabs(radio.userSampleRate() - obsSet.rate) < 1) radio.setSampleRate(obsBefore.rate);
+    radio.setMode(s.mode);
+    if (s.bandwidth > 0) radio.setBandwidth(s.bandwidth);
+    if (is.muted) radio.setMuted(s.muted);
+    if (is.ppm == obsSet.ppm) {
+        radio.setPpm(s.ppm);
+        if (std::fabs(is.ppm - s.ppm) > kClockGoodPpm)
+            say(fmt("this receiver's clock needs %+.1f ppm (measured on mobile cells): Settings > PPM correction keeps it", is.ppm));
+    }
+    if (radio.recording()) emergencyNoteTour(false);
+    if (s.fftSize < kTourFft && is.fftSize == kTourFft) radio.setFftSize(s.fftSize);
+    radio.tune(s.frequency);
+    syncControls();
+    if (obsBefore.decoderOn) startDecoder(obsBefore.kind);
+    app.relayout();
+}
+
+// A decoder the user started while the tour was paused may have more than
+// itself on: GNSS the antenna power and the NMEA output, TV a recording.
+void Ui::Impl::endUserDecoder() {
+    if (gnssBiasBefore >= 0) stopGnss();
+    if (radio.tsRecording()) toggleTsRecording();
+}
+
+// The tour mutes the receiver, and with it the recording: said, and logged.
+void Ui::Impl::emergencyNoteTour(bool on) {
+    if (emgSession) emergencyLog("WATCH", on ? "the receiver tours the bands: the recording is silent meanwhile" : "the tour has ended: the recording has sound again", true);
+}
+
+// Tunes and starts a decoder as the tour says; none of the decoders' own
+// screens open, nothing is written to the settings.
+void Ui::Impl::obeyTour(const obs::Order& order) {
+    endUserDecoder();
+    obsMoving = true;
+    radio.setDecoder(false);
+    radio.setDecoderShift(0);
+    decoderShown = false;
+    if (!order.decode) {
+        radio.setCenterOnDial(false);
+        radio.tuneCenter(order.hz);
+    } else {
+        DecoderPlan plan = planDecoder(order.kind, order.hz);
+        if (order.kind == dec::Kind::Gnss) {
+            std::string note;
+            plan.setup = gnssSetup(radio.sourceId(), std::string(), gnssLocator(), plan.setup, note);
+        }
+        radio.setMode(plan.mode);
+        if (plan.bandwidth > 0) radio.setBandwidth(plan.bandwidth);
+        radio.setDecoderShift(plan.shift);
+        radio.setCenterOnDial(plan.centerOnDial);
+        radio.tune(order.hz);
+        radio.setDecoder(true, order.kind, plan.setup);
+    }
+    obsMoving = false;
+}
+
+void Ui::Impl::cycleObservatoryRegion() {
+    const int next = (emergency::regionChoiceIndex(store.get("observatory_region")) + 1) % emergency::kRegionChoiceCount;
+    store.set("observatory_region", emergency::kRegionChoices[next]);
+    observatory.setRegion(emergency::regionFor(emergency::kRegionChoices[next], store.get("locator")));
+    observatory.setReach(kMinDialHz, radio.maxFrequency());
+}
+
+void Ui::Impl::updateObservatory(const Theme& t) {
+    const double now = pcNow(), dial = radio.settings().frequency;
+    const SignalViews live = radio.signalViews();
+    // Also with a decoder the user started: the emergency panel shows it.
+    if (snap.decoderOn) book.take(live, now, dial, observatory);
+    const std::vector<unsigned> satellites = book.takeHeardSatellites();
+    for (size_t i = 0; i < satellites.size(); ++i) sky.heard(satellites[i], now, obsPanel.globe);
+    std::string fetched;
+    if (sky.poll(fetched)) say(printable(fetched, false, kGnssNoteMax));
+    if (obsRunning && share && share->clients() > 0) {  // (somebody else listens now)
+        if (obsShown) toggleObservatory();
+        else stopTour();
+        say("a client uses this receiver over the network: the tour has ended");
+    }
+    if (obsRunning && observatory.mode() == obs::Mode::Pause) book.restartClock(now);  // (the dial and the correction are the user's)
+    if (obsRunning) {
+        observatory.spectrum(now, snap.spectrum, snap.centerHz, snap.sampleRate, snap.spectrumSerial);
+        const obs::Order order = observatory.step(now, snap.sampleRate);
+        if (order.change) obeyTour(order);
+        double off = 0;
+        bool sure = false;
+        if (book.takeClockError(now, off, sure)) {
+            observatory.setClockKnown(true);
+            const double ppm = radio.settings().ppm - off;
+            if (std::fabs(off) > kClockGoodPpm && std::fabs(ppm) < kMaxClockPpm) {
+                radio.setPpm(ppm);
+                obsSet.ppm = radio.settings().ppm;
+                if (sure) store.setNumber("clock_ppm:" + radio.sourceId(), ppm);
+                observatory.event(now, obs::Group::Mobile, fmt("clock %.0f", ppm), fmt("clock corrected by %+.1f ppm while touring (measured on mobile cells)", ppm));
+            }
+        }
+        // The decoders that have no view of their own here.
+        if (snap.decoderOn && observatory.mode() != obs::Mode::Pause && (now - obsHeardAt >= 1 || now < obsHeardAt)) {  // (once a second, not a frame)
+            obsHeardAt = now;
+            if (snap.decoderKind == dec::Kind::Adsb) {
+                const std::shared_ptr<const std::vector<dec::AdsbAircraft> > craft = radio.adsbAircraft();
+                if (craft && !craft->empty() && radio.adsbMessageRate() > 0) {
+                    observatory.heard(now, 1);
+                    observatory.event(now, obs::Group::Air, "adsb", "aircraft on 1090 MHz");
+                }
+            } else if (snap.decoderKind == dec::Kind::Gnss) {
+                const std::shared_ptr<const gnss::View> v = radio.gnssView();
+                if (v && v->tracked > 0) {
+                    observatory.heard(now, 1);
+                    observatory.event(now, obs::Group::Space, "gnss", "GPS satellites tracked");
+                }
+            } else if (snap.decoder.locked)
+                observatory.heard(now, 1);
+        }
+        if (!emgSession) {  // (nobody else reads the text)
+            std::string text;
+            radio.takeDecoderText(text);
+        }
+    }
+    if (!obsShown) return;
+    double lat = 0, lon = 0;
+    const bool here = dsp::locatorToLatLon(store.get("locator"), &lat, &lon);
+    sky.setDial(dial);
+    sky.update(now, here, lat, lon, obsPanel.globe);
+    static const char* const kRegions[emergency::kRegionChoiceCount] = {"Auto", "Region 1", "Region 2", "Region 3", "All"};
+    obsPanel.region.setLabel(kRegions[emergency::regionChoiceIndex(store.get("observatory_region"))]);
+    obsPanel.orbits.setLabel(sky.fetching() ? "Fetching..." : "Orbits");
+    obsPanel.update(observatory, book, sky.state(), live, obsRunning, now, t);
 }
 
 // Snapshot: the spectrum and the recent waterfall as one PNG, with a strip
@@ -2530,6 +2816,9 @@ void Ui::Impl::fillList() {
 }
 
 void Ui::Impl::saveState() {
+    const double rate = obsRunning ? obsBefore.rate : snap.sampleRate;
+    stopTour();  // (what is saved is the user's, not the tour's)
+    if (gnssBiasBefore >= 0) stopGnss();  // (GNSS given back after a tour, at the end)
     RadioSettings s = radio.settings();
     store.setNumber("frequency", s.frequency);
     store.set("mode", dsp::modeName(s.mode));
@@ -2560,7 +2849,7 @@ void Ui::Impl::saveState() {
     store.set("rds", s.rds ? "1" : "0");
     store.set("audio_high_pass", s.audioHighPass ? "1" : "0");
     store.set("audio_low_pass", s.audioLowPass ? "1" : "0");
-    if (snap.sampleRate > 0) store.setNumber("sample_rate", snap.sampleRate);
+    if (rate > 0) store.setNumber("sample_rate", rate);
     store.set("theme", themes[themeIndex]);
     store.set("fm_list", fmList);
     store.set("fm_display", setFmDisplay == 1 ? "bottom" : setFmDisplay == 2 ? "off" : "top");
@@ -2816,6 +3105,32 @@ void Ui::Impl::build() {
     emgLog.setMaxLines(kEmergencyLogLines);
     emgLog.setPlaceholder("every tune, received line, note and form, with the UTC time");
     emgRegion.onPress = [this]() { cycleEmergencyRegion(); };
+    emgWatch.setLabel("Crisis watch");
+    emgWatch.onPress = [this]() {
+        if (obsRunning) stopTour();
+        else startTour(true);
+    };
+    setUpAlerts(emgAlerts);
+    obsPanel.onTour = [this]() {
+        if (!obsRunning) startTour(observatory.crisis());
+        else observatory.setMode(obs::Mode::Tour);
+    };
+    obsPanel.onPause = [this]() { pauseTour(); };
+    obsPanel.onSkip = [this]() {
+        if (obsRunning) observatory.skip(pcNow());
+    };
+    obsPanel.onBand = [this](int band) {
+        if (!obsRunning) startTour(observatory.crisis());
+        if (obsRunning) observatory.hold(band < 0 ? observatory.current() : band);
+    };
+    obsPanel.onRegion = [this]() { cycleObservatoryRegion(); };
+    obsPanel.onCrisis = [this]() { observatory.setCrisis(!observatory.crisis()); };
+    obsPanel.onOrbits = [this]() {
+        std::string why;
+        say(sky.fetch(why) ? "fetching satellite orbits from celestrak.org (with curl) ..." : why);
+    };
+    obsPanel.onClose = [this]() { toggleObservatory(); };
+    obsPanel.onSatellite = [this](int id) { obsPanel.globe.select(id); };
     emgKeys.text = " 1-9 tune \xC2\xB7 A what is this? \xC2\xB7 L note \xC2\xB7 M ICS-213 \xC2\xB7 R record \xC2\xB7 E / Esc back (the log and recording go on)";
     emgForm.text("Incident", &emgIcs.incident)
         .text("To", &emgIcs.to)
@@ -3683,6 +3998,10 @@ void Ui::Impl::buildLayout() {
                                       .add(stack().add(emgBigText).add(Layout(emgForm)).page([this]() { return emgFormOpen ? 1 : 0; }), flex())
                                       .add(emgRxStatus, fixed(1)));
     };
+    // (only while it has something to say: the log keeps its rows)
+    auto alertsArea = [this]() {
+        return Layout(emgAlerts).showIf([this]() { return obsRunning || book.alertsTotal > 0; });
+    };
     Layout emergencyPanel = framed(emgPanel, column()
                                                 .add(row()
                                                          .add(emgClock, fit())
@@ -3690,8 +4009,8 @@ void Ui::Impl::buildLayout() {
                                                          .add(column()
                                                                   .add(spacer(), fixed(1))
                                                                   .add(emgInfo, fixed(1))
-                                                                  .add(spacer(), fixed(1))
-                                                                  .add(row().add(emgRegion, fit()).add(spacer(), flex()), fixed(1)),
+                                                                  .add(emgNet, fixed(1))
+                                                                  .add(row().add(emgRegion, fit()).add(spacer(), fixed(1)).add(emgWatch, fit()).add(spacer(), flex()), fixed(1)),
                                                               flex())
                                                          .add(emgRec, fit())
                                                          .add(spacer(), fixed(1)),
@@ -3700,11 +4019,18 @@ void Ui::Impl::buildLayout() {
                                                          .when(110, row()
                                                                         .add(framed(emgChannelsPanel, Layout(emgChannels)), percent(38).atLeast(46).atMost(60))
                                                                         .add(spacer(), fixed(1))
-                                                                        .add(column().add(emgRxArea(), flex(3)).add(Layout(emgLog), flex(2)), flex()))
+                                                                        .add(column()
+                                                                                 .add(emgRxArea(), flex(3))
+                                                                                 .add(responsive()
+                                                                                          .when(kEmergencyAlertColumns, row().add(Layout(emgLog), flex()).add(alertsArea(), flex()))
+                                                                                          .otherwise(column().add(Layout(emgLog), flex()).add(alertsArea(), flex())),
+                                                                                      flex(2)),
+                                                                             flex()))
                                                          .otherwise(column()
                                                                         .add(framed(emgChannelsPanel, Layout(emgChannels)), flex(2))
                                                                         .add(emgRxArea(), flex(3))
-                                                                        .add(Layout(emgLog), flex(2))),
+                                                                        .add(Layout(emgLog), flex(2))
+                                                                        .add(alertsArea(), flex(2))),
                                                      flex())
                                                 .add(emgKeys, fixed(1)));
     // The band strip over the panel (the sound in its right quarter), as over
@@ -3714,7 +4040,7 @@ void Ui::Impl::buildLayout() {
                                .add(emergencyPanel, flex());
     rootLayout = column()
                      .add(top, fit())
-                     .add(stack().add(body).add(emergencyArea).page([this]() { return emgShown ? 1 : 0; }), flex())
+                     .add(stack().add(body).add(emergencyArea).add(obsPanel.layout()).page([this]() { return emgShown ? 1 : obsShown ? 2 : 0; }), flex())
                      .add(Layout(rdsLabel).padding(0, 1, 0, 1), fixed(1))
                      .add(status, fixed(1));
     app.setLayout(rootLayout);
@@ -3747,6 +4073,17 @@ void Ui::Impl::registerActions() {
     a.add("emergency.region", "Emergency region", [this]() { cycleEmergencyRegion(); })
         .group("Emergency")
         .help("the emergency channels' region: Auto (from the locator), Region 1, 2, 3, All");
+    a.add("emergency.watch", "Crisis watch", [this]() { emgWatch.onPress(); })
+        .group("Emergency")
+        .checked([this]() { return obsRunning && observatory.crisis(); })
+        .enabled([this]() { return emgShown && !emgFormOpen; })
+        .help("emergency panel: the receiver goes round emergency services, pagers, aircraft, ships and the mobile networks");
+    // ---- the Observatory (D76)
+    a.add("observatory", "Observatory", [this]() { toggleObservatory(); })
+        .key('u')
+        .group("Tools")
+        .checked([this]() { return obsShown; })
+        .help("one screen for everything around: the receiver tours the bands (satellites, mobile cells, pagers, networks, Bluetooth ...)");
     // ---- tuning
     a.add("tune.up", "Up one step", [this]() {
          if (app.focused() == &list) {  // the side list: Left/Right change its tab
@@ -3982,6 +4319,14 @@ void Ui::Impl::registerActions() {
             case dec::Kind::Js8: name = "JS8 (JS8Call messages)"; break;
             case dec::Kind::FreeDv: name = "FreeDV (digital voice: 1600, 700D, 700E)"; break;
             case dec::Kind::Gnss: name = "GNSS (GPS position, 1575.42 MHz)"; break;
+            case dec::Kind::Lte: name = "LTE cells and Starlink direct to cell"; break;
+            case dec::Kind::Nr: name = "5G NR cells"; break;
+            case dec::Kind::Ble: name = "Bluetooth LE advertising, drone Remote ID"; break;
+            case dec::Kind::Sdars: name = "SiriusXM carriers (programmes are encrypted)"; break;
+            case dec::Kind::Pager: name = "Pagers (POCSAG, FLEX: fire, ambulance, hospitals)"; break;
+            case dec::Kind::Tetra: name = "TETRA (emergency services: network, activity)"; break;
+            case dec::Kind::P25: name = "P25 (public safety: network, talkgroups, alarms)"; break;
+            case dec::Kind::Dmr: name = "DMR (talkgroups, identities, alarms)"; break;
             default: break;
         }
         dec::Kind k = kinds[i];
@@ -4082,18 +4427,6 @@ void Ui::Impl::registerActions() {
         .enabled([this]() { return ft8MapOn(); })
         .help("FT8 / FT4: the stations heard, most heard first, filtered by distance, mode, band and time, the spectrum and waterfall a strip above (p again: the spectrum)");
     decoderIds.push_back("-");
-    decoderIds.push_back("adsb.view");
-    decoderIds.push_back("js8.view");
-    decoderIds.push_back("gnss.view");
-    decoderIds.push_back("gnss.position");
-    decoderIds.push_back("tv.view");
-    decoderIds.push_back("tv.nextService");
-    decoderIds.push_back("tv.pixels");
-    decoderIds.push_back("tv.record");
-    decoderIds.push_back("ftx.dashboard");
-    decoderIds.push_back("ftx.map");
-    decoderIds.push_back("picture.big");
-    decoderIds.push_back("picture.style");
     decoderIds.push_back("decoder.off");
     a.add("decoder.off", "Off", [this]() { stopDecoder(); }).key('D').group("Decoders").help("decoder off");
     a.add("decoder.menu", "Decoder", [this]() { openDecoderMenu(); }).key('d').group("Decoders").help("the decoder menu");
@@ -4263,6 +4596,7 @@ void Ui::Impl::registerActions() {
             if (ics213Edited()) app.confirm("ICS-213", "Discard this message?", [this]() { closeIcs213(); }, "Discard", "Keep");
             else closeIcs213();
         } else if (emgShown) closeEmergency();
+        else if (obsShown) toggleObservatory();
         else if (scanKind != ScanOff) stopScan();
         else app.clearFocus();
     });
@@ -4281,6 +4615,7 @@ void Ui::Impl::registerActions() {
         .menu("Device", [this](Menu& m) { fillDeviceMenu(m); })
         .menu("Decoder", decoderIds)
         .action("auto")
+        .action("observatory")
         .action("view.waterfall")   // (lit while the band waterfall is on)
         .action("view.tones")       // (lit while the tone waterfall is on)
         .menu("Tune", {"tune.up", "tune.down", "tune.up10", "tune.down10", "tune.mhzUp", "tune.mhzDown", "-", "tune.stepUp", "tune.stepDown",
@@ -4290,17 +4625,21 @@ void Ui::Impl::registerActions() {
         .menu("Filters", {"filter.blanker", "filter.nr", "filter.hum", "filter.notch", "filter.voice", "filter.limiter", "-", "filter.off"})
         .menu("Monitor", {"monitor.watch", "monitor.list", "monitor.follow", "mem.delete", "monitor.csv"})
         .menu("View", {"view.peak", "view.avg", "view.dc", "view.alerts", "view.audio", "view.waterfall", "view.tones", "-", "view.zoomIn", "view.zoomOut", "view.floorUp",
-                       "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help"})
+                       "view.floorDown", "view.rangeUp", "view.rangeDown", "view.colors", "view.theme", "-", "view.lists", "app.help", "-",
+                       // the decoders' own views (the Decoder menu is full: a menu does not scroll)
+                       "adsb.view", "js8.view", "gnss.view", "gnss.position", "ftx.dashboard", "ftx.map", "picture.big", "picture.style",
+                       "tv.view", "tv.nextService", "tv.pixels", "tv.record"})
         .menu("Memory", {"mem.save", "mem.delete", "mem.show", "mem.scan"})
         // Everything used now and then in one menu; the buttons are the
         // everyday ones.
-        .menu("Tools", {"emergency", "emergency.ics213", "emergency.region", "-", "view.settings", "setup", "view.theme", "-", "label", "log", "calibrate", "clock.set", "survey", "-", "replay", "iq.save",
+        .menu("Tools", {"emergency", "emergency.ics213", "emergency.region", "emergency.watch", "observatory", "-", "view.settings", "setup", "view.theme", "-", "label", "log", "calibrate", "clock.set", "survey", "-", "replay", "iq.save",
                         "picture.save", "snapshot"})
         .action("scan.band", "Scan")
         .action("radio.record", "Record")
         .action("app.quit");  // (Help: F1, h, ?, View; its button made room for EMERGENCY, D61)
     // The frequency display: a click types a new one, the wheel tunes.
     app.onUnhandled = [this](const Event& e) {
+        if (obsShown && obsPanel.globe.handle(e)) return;
         if (e.type == EventType::Mouse && freqText.bounds.contains(e.x, e.y)) {
             if (e.button == MouseButton::WheelUp) tune(stepped(1), false);
             else if (e.button == MouseButton::WheelDown) tune(stepped(-1), false);
@@ -6160,8 +6499,14 @@ void Ui::Impl::updateAdsb(const Theme& t) {
     adsbMap.selected = -1;
     std::vector<std::vector<std::string> > rows;
     int selectedRow = -1;
-    for (size_t i = 0; i < v->size(); ++i) {
-        const dec::AdsbAircraft& a = (*v)[i];
+    // Who is in an emergency first: never below the table's last visible row.
+    std::vector<size_t> order;
+    for (size_t i = 0; i < v->size(); ++i)
+        if ((*v)[i].emergency > 0) order.push_back(i);
+    for (size_t i = 0; i < v->size(); ++i)
+        if (!((*v)[i].emergency > 0)) order.push_back(i);
+    for (size_t i = 0; i < order.size(); ++i) {
+        const dec::AdsbAircraft& a = (*v)[order[i]];
         const std::string name = printable(a.name(), false, 16);
         std::string alt = a.onGround ? "ground" : dec::adsbHas(a.altitudeFt) ? fmt("%.0f", a.altitudeFt) : std::string();
         std::vector<std::string> row;
@@ -6798,7 +7143,8 @@ void Ui::Impl::update() {
     radio.snapshot(snap);
     if (snap.decoderRefusals != refusalsSeen) {  // a decoder this receiver cannot feed (D49)
         refusalsSeen = snap.decoderRefusals;
-        if (!snap.decoderRefused.empty()) decoderRefused(snap.decoderKind, snap.decoderRefused);
+        if (obsRunning && observatory.mode() != obs::Mode::Pause) observatory.refused(pcNow());  // (the tour's: no question asked)
+        else if (!snap.decoderRefused.empty()) decoderRefused(snap.decoderKind, snap.decoderRefused);
     }
     syncChannelsTab();
     if (serversShown) {  // the Network servers list: fresh while open
@@ -7113,6 +7459,8 @@ void Ui::Impl::update() {
 
     updateAudio();
     updateToneRows(t);
+    toolbar.gap = app.surface().width() < kFullToolbarCols ? 0 : 1;
+    updateObservatory(t);
     if (emgSession) updateEmergency(t);
 
     // The emergency session hears the decoder even with the decoder panel

@@ -38,6 +38,8 @@
 //      other-data escapes), and deterministic mutations (bit flips, cuts,
 //      repeats) of the test card's H.264, a whole SI multiplex and LOAS;
 //      the ISDB-T decoder fed NaN / infinite IQ and impossible rates.
+//    - the Observatory's eight decoders (spec D75): impossible samples,
+//      lengths and rates (their crafted signals are in their own tests).
 //  Prints PASS/FAIL per check; returns nonzero on failure.
 //
 //  How it fits in
@@ -1379,6 +1381,40 @@ void testDvbt2() {
     }
 }
 
+// The Observatory's decoders (spec D75): impossible samples, lengths and rates,
+// then noise.  What each reads from the air is attacked where its encoders
+// are: test_lte, test_nr, test_pager_ble, test_landmobile, test_sdars.
+void testObservatoryKinds() {
+    std::printf("\n-- LTE, 5G, Bluetooth, SiriusXM, pagers, TETRA, P25, DMR --\n");
+    const dec::Kind kinds[] = {dec::Kind::Lte, dec::Kind::Nr, dec::Kind::Ble, dec::Kind::Sdars, dec::Kind::Pager, dec::Kind::Tetra, dec::Kind::P25, dec::Kind::Dmr};
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity(), huge = 3e38f;
+    const float bad[] = {nan, inf, -inf, huge, -huge, 2e19f, 1e-38f, 0};
+    const double kDial = 1000e6;
+    for (std::size_t k = 0; k < sizeof kinds / sizeof kinds[0]; ++k) {
+        const std::unique_ptr<dec::Decoder> d = dec::makeDecoder(kinds[k]);
+        const double rate = d->input(kDial).rate;
+        Lcg r(static_cast<unsigned>(k) + 1);
+        std::vector<std::complex<float> > x(static_cast<std::size_t>(rate / 20));
+        std::string text;
+        for (int round = 0; round < 4; ++round) {
+            for (std::size_t i = 0; i < x.size(); ++i) x[i] = std::complex<float>(static_cast<float>(r.next() % 2001) / 1000.f - 1, static_cast<float>(r.next() % 2001) / 1000.f - 1);
+            if (round < 2)
+                for (int i = 0; i < 64; ++i) x[r.next() % x.size()] = std::complex<float>(bad[r.next() % 8], bad[r.next() % 8]);
+            const std::size_t odd[] = {0, 1, 7, 333, 4096};
+            for (std::size_t at = 0, i = 0; at < x.size(); ++i) {
+                const std::size_t n = std::min(odd[i % 5], x.size() - at);
+                d->processIq(&x[at], n, rate, kDial, kDial);
+                at += n;
+            }
+        }
+        const double rates[] = {nan, inf, 0, -1, 1, 1e12};
+        for (std::size_t i = 0; i < 6; ++i) d->processIq(&x[0], 1000, rates[i], kDial, kDial);
+        d->takeText(text);
+        const dec::Status s = d->status();
+        check(safeUtf8(text, true) && safeUtf8(s.info, false) && safeUtf8(s.mode, false), std::string(dec::kindName(kinds[k])) + ": impossible samples, lengths, rates", hexOf(text));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1393,6 +1429,7 @@ int main() {
     testDtv();
     testHevc();
     testDvbt2();
+    testObservatoryKinds();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

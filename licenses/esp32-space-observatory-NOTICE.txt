@@ -1,0 +1,24 @@
+esp32-space-observatory
+https://github.com/Keven-Crick/esp32-space-observatory
+Copyright (C) 2026 Keven Crick.  GNU General Public License, version 3 only.
+
+What TUIRadio takes from it, written again in C++11 (none of its files is
+included, and it is not needed to build or run TUIRadio):
+
+  src/decoders/Lte*, Nr*     the receivers' methods and their controls
+                             against wrong identities, the interleaver table
+  src/decoders/Ble.*         the advertising receiver's method
+  src/decoders/Sdars.*       proving a satellite radio carrier, and measuring it
+  src/app/Orbits.*           the search for passes, the Doppler from SGP4
+  src/app/SkyGlobe.*         the look of the sky with its satellites
+
+These files are GPL-3.0-only, as their headers say.  The Observatory's idea and
+arrangement (one receiver that visits the bands in turn, one page that shows
+them together) are after it too.  The changes were made in December 2026.
+
+A TUIRadio program built with these files is, as a whole, under the GNU GPL
+version 3.  The text of that licence is in the file LICENSE.
+
+Its 5G tables come from NVIDIA Sionna: see sionna-Apache-2.0.txt.
+Not affiliated with, nor endorsed by, any network operator, SpaceX, SiriusXM or
+the 3GPP: names say what is received.

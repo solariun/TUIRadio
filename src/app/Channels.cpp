@@ -45,6 +45,29 @@ std::vector<Channel> rows(const Row* r, std::size_t n) {
 
 #define ROWS(a) rows(a, sizeof(a) / sizeof((a)[0]))
 
+const Row kLte[] = {{"Band 20 low (EU)", 796000},     {"Band 20 middle (EU)", 806000}, {"Band 20 high (EU)", 816000},
+                    {"Band 8 low", 931000},          {"Band 8 middle", 942500},       {"Band 8 high", 954000},
+                    {"Band 3 low", 1811000},         {"Band 3 middle", 1842500},      {"Band 3 high", 1874000},
+                    {"Band 1 low", 2116000},         {"Band 1 high", 2164000},        {"Band 7 (EU)", 2650000},
+                    {"Band 5 (Americas)", 881500},   {"Band 12 (US)", 737500},        {"Band 13 (US)", 751000},
+                    {"Band 14 FirstNet", 763000},    {"Band 2 PCS", 1960000},         {"Band 66 AWS", 2145000},
+                    {"Starlink direct to cell", 1992500}, {"Band 40 (Asia)", 2350000}, {"Band 41 (US)", 2593000}};
+const Row kNr[] = {{"n28 (EU, Asia)", 773000},   {"n1", 2140000},              {"n3", 1842500},
+                   {"n78 low", 3420000},         {"n78 middle", 3550000},      {"n78 high", 3700000},
+                   {"n71 (US)", 634500},         {"n41 (US)", 2593000},        {"n77 C band (US)", 3840000},
+                   {"n79 (Asia)", 4900000}};
+const Row kBle[] = {{"Channel 37", 2402000}, {"Channel 38", 2426000}, {"Channel 39", 2480000}};
+const Row kSdars[] = {{"Sirius TDM 1", 2322293}, {"Sirius TDM 2", 2330207}, {"XM 1A", 2333465},
+                      {"XM 2A", 2335305},        {"XM 2B", 2342205},        {"XM 1B", 2344045}};
+const Row kPager[] = {{"P2000 (NL) FLEX", 169650},    {"POCSAG DAPNET", 439987.5},     {"POCSAG (UK) 153", 153350},
+                      {"POCSAG (UK) 138", 138175},    {"e*Message (DE)", 466075},      {"BOS (DE) 448", 448425},
+                      {"US medical 152", 152007.5},   {"US medical 157", 157450},      {"US FLEX 929", 929662.5},
+                      {"US FLEX 931", 931937.5}};
+const Row kTetra[] = {{"Emergency services (EU)", 390012.5}, {"Emergency services (EU)", 392500}, {"Civil (EU)", 420012.5},
+                      {"Civil (EU)", 427500}};
+const Row kP25[] = {{"7CALL50 (US)", 769243.75}, {"7CALL70 (US)", 773256.25}};
+const Row kDmr[] = {{"Simplex calling (EU)", 433450}, {"dPMR / DMR 446", 446103.125}, {"Simplex (US)", 441000},
+                    {"Simplex 2 m", 145790}};
 const Row kCw[] = {{"160 m QRP", 1836},   {"80 m QRP", 3560},    {"40 m QRP", 7030},    {"30 m QRP", 10116},
                    {"20 m QRP", 14060},   {"17 m QRP", 18086},   {"15 m QRP", 21060},   {"12 m QRP", 24906},
                    {"10 m QRP", 28060},   {"6 m QRP", 50060}};
@@ -200,6 +223,14 @@ std::vector<Channel> make(dec::Kind k) {
         }
         case dec::Kind::Datv: return ROWS(kDatv);
         case dec::Kind::Gnss: return ROWS(kGnss);
+        case dec::Kind::Lte: return ROWS(kLte);
+        case dec::Kind::Nr: return ROWS(kNr);
+        case dec::Kind::Ble: return ROWS(kBle);
+        case dec::Kind::Sdars: return ROWS(kSdars);
+        case dec::Kind::Pager: return ROWS(kPager);
+        case dec::Kind::Tetra: return ROWS(kTetra);
+        case dec::Kind::P25: return ROWS(kP25);
+        case dec::Kind::Dmr: return ROWS(kDmr);
         default: return std::vector<Channel>();  // SpeedX, MTX: none yet
     }
 }
@@ -246,6 +277,14 @@ std::string channelsNote(dec::Kind kind) {
         case dec::Kind::Dvbt2: return "Europe TV channels (VHF 5-12, UHF 21-48)";
         case dec::Kind::Datv: return "DATV (QO-100 with an LNB)";
         case dec::Kind::Gnss: return "GPS L1 C/A: an active antenna on the bias-tee";
+        case dec::Kind::Lte: return "LTE: every carrier in 13 MHz around the dial is found";
+        case dec::Kind::Nr: return "5G: every cell in 13 MHz around the dial is found";
+        case dec::Kind::Ble: return "Bluetooth LE's three advertising channels";
+        case dec::Kind::Sdars: return "North America: the satellites' carriers";
+        case dec::Kind::Pager: return "paging: fire, ambulance, hospitals; look up your region's";
+        case dec::Kind::Tetra: return "TETRA downlinks every 25 kHz: look for steady carriers";
+        case dec::Kind::P25: return "P25: control channels are the steady carriers";
+        case dec::Kind::Dmr: return "DMR: repeaters on their outputs";
     }
     return std::string();
 }

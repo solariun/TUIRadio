@@ -91,7 +91,7 @@
 
 namespace dec {
 
-enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar, Isdbt, Dvbt2, Mtx, Js8, FreeDv, Datv, Gnss };
+enum class Kind { Cw, Rtty, Psk, Navtex, Dsc, Hell, Fax, Sstv, Time, Ax25, Acars, Vdl2, Ais, Ft8, Ft4, Wspr, Dab, Drm, Vara, Adsb, SpeedX, Lora, Meshtastic, Dstar, Isdbt, Dvbt2, Mtx, Js8, FreeDv, Datv, Gnss, Lte, Nr, Ble, Sdars, Pager, Tetra, P25, Dmr };
 const char* kindName(Kind kind);  // "CW", "RTTY", "PSK", "NAVTEX", "DSC", "HELL", "FAX", "SSTV", "TIME"
 bool parseKind(const std::string& name, Kind& kind);  // case-insensitive
 const char* kindTitle(Kind kind);  // as written for people: "DVB-T2", "ADS-B", "AX.25", "D-STAR" ...
@@ -309,6 +309,9 @@ public:
     // dial) unless its own settings change it (LoRa's bandwidth, SpeedX's
     // profile).
     virtual InputSpec input(double dialHz) const { return inputFor(kind(), dialHz); }
+    // The receiver cannot give what input() asks: makes do with a lower rate
+    // from now on and returns true, or returns false (LTE: 15.36 ... 1.92 MS/s).
+    virtual bool narrower() { return false; }
     // The decoder's measure of the receiver's sample-clock error, ppm
     // (positive: the receiver's clock runs fast), or NaN when it has none.
     // The program trims its resampler with it (D50).

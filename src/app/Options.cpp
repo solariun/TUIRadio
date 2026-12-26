@@ -224,7 +224,7 @@ std::string parse(int argc, char** argv, Options& o) {
             ++i;
         } else if (a == "--decoder" && hasValue) {
             dec::Kind k;
-            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar, isdbt, dvbt2, mtx, js8, freedv, datv, gnss";
+            if (!dec::parseKind(v, k)) return "--decoder: cw, rtty, psk, navtex, dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4, wspr, dab, drm, vara, adsb, speedx, lora, meshtastic, dstar, isdbt, dvbt2, mtx, js8, freedv, datv, gnss, lte, nr, ble, sdars, pager, tetra, p25, dmr";
             o.decoder = v;
             ++i;
         } else if (a.compare(0, 7, "--vara-") == 0) {
@@ -371,7 +371,8 @@ std::string usage() {
            "  --decoder NAME          start a decoder (d in the interface): cw, rtty, psk, navtex,\n"
            "                          dsc, hell, fax, sstv, time, ax25, acars, vdl2, ais, ft8, ft4,\n"
            "                          wspr, dab, drm, vara, adsb, speedx, lora, meshtastic,\n"
-           "                          dstar, isdbt, dvbt2, mtx, js8, freedv, datv, gnss; with --headless the text is printed\n"
+           "                          dstar, isdbt, dvbt2, mtx, js8, freedv, datv, gnss, lte, nr, ble, sdars,\n"
+           "                          pager, tetra, p25, dmr; with --headless the text is printed\n"
            "\n"
            "GNSS (--decoder gnss: GPS L1 C/A positioning at 1575.42 MHz; an RTL-SDR (R820T/R828D),\n"
            "HackRF or MSi2500 with an active GPS antenna; FC0012/FC0013 sticks cannot tune it)\n"
@@ -427,7 +428,13 @@ std::string usage() {
            "  [ ] waterfall floor  { } waterfall range  t theme  c colors  R record  q quit\n"
            "  d decoder  M memory  l label  L log  n/N scan band/memories  K calibrate\n"
            "  E EMERGENCY panel: 1-9 emergency channels, A what is this?, L note,\n"
-           "    M ICS-213 form, E/Esc back (a UTC log and recording run by themselves)\n"
+           "    M ICS-213 form, E/Esc back (a UTC log and recording run by themselves);\n"
+           "    Crisis watch: pagers, police and fire networks, aircraft, ships, mobile\n"
+           "    networks looked at in turn, what is urgent shown in red and logged\n"
+           "  u the Observatory: every band of your region visited in turn, on one screen\n"
+           "    (cells, pagers, radio networks, Bluetooth, satellites); u/Esc back.\n"
+           "    Its Orbits button fetches satellites' orbits from celestrak.org with curl;\n"
+           "    nothing else goes to the internet\n"
            "  Mouse: click the spectrum or waterfall to tune, wheel to step.\n";
 }
 

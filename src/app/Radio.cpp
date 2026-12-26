@@ -34,6 +34,15 @@
 // ============================================================================
 #include "Radio.h"
 
+#include "../decoders/Ble.h"
+#include "../decoders/Dmr.h"
+#include "../decoders/Lte.h"
+#include "../decoders/Nr.h"
+#include "../decoders/P25.h"
+#include "../decoders/Pager.h"
+#include "../decoders/Sdars.h"
+#include "../decoders/Tetra.h"
+
 #include "../dsp/AudioFilters.h"
 #include "../dsp/AudioPacer.h"
 #include "../dsp/Hilbert.h"
@@ -166,6 +175,7 @@ Radio::Radio(std::unique_ptr<Source> source, std::unique_ptr<audio::AudioOutput>
       savedFilter_(-1),
       savedCenterOnDial_(false),
       inputApplied_(false),
+      dialAtCenter_(false),
       inputBandwidth_(0),
       decoderRefusals_(0),
       feedTime_(0),
@@ -495,6 +505,7 @@ void Radio::tuneLocked(double hz) {
         hz = std::max(center_ - half, std::min(center_ + half, hz));
     }
     settings_.frequency = hz;
+    dialAtCenter_ = false;
     if (source_->audioSource()) {  // a transceiver: its dial is the centre
         center_ = hz;
         source_->setCenterFrequency(hz);
@@ -522,6 +533,7 @@ void Radio::tuneCenter(double hz) {
     hz = std::max(24e3, std::min(dialTop(), hz));
     if (!source_->tunable()) return;  // (a recording: its centre is its own)
     settings_.frequency = hz;
+    dialAtCenter_ = true;
     setDialCenter(hz);
     flushAudio_ = true;
     receiverDirty_ = true;
@@ -655,9 +667,15 @@ bool Radio::setBiasTee(bool on) {
     return source_->setBiasTee(on);
 }
 
+double Radio::userSampleRate() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return savedRate_ > 0 ? savedRate_ : source_->sampleRate();
+}
+
 bool Radio::setSampleRate(double hz) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!(hz > 0) || !source_->setSampleRate(hz)) return false;
+    if (savedRate_ > 0) savedRate_ = hz;  // (the rate to come back to, not the one before)
     // The dial a quarter span above the centre again, at the new rate (or on
     // it, for a decoder that wants the stick centred: DAB, ADS-B).
     if (source_->tunable()) {
@@ -800,6 +818,7 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     decoderBoth_ = kind == dec::Kind::SpeedX;
     adsb_.reset();
     gnss_.reset();
+    signals_ = SignalViews();
     video_.reset();
     tv_.reset();
     decoderAudio_ = on && dec::hasOwnSound(kind);   // (its own sound replaces the receiver's)
@@ -921,6 +940,7 @@ void Radio::setCenterOnDial(bool on) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         centerOnDial_ = on;
+        if (source_ && inputApplied_ && inputBandwidth_ > 0) applyDecoderFilter();
     }
     tune(settings().frequency);
 }
@@ -969,6 +989,11 @@ std::shared_ptr<const std::vector<dec::AdsbAircraft> > Radio::adsbAircraft() con
 std::shared_ptr<const gnss::View> Radio::gnssView() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return decoderOn_ && decoderKind_ == dec::Kind::Gnss ? gnss_ : std::shared_ptr<const gnss::View>();
+}
+
+SignalViews Radio::signalViews() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return decoderOn_ ? signals_ : SignalViews();
 }
 
 std::shared_ptr<const gnss::StoreData> Radio::gnssStore() const {
@@ -1482,7 +1507,11 @@ void Radio::replayLoop(std::vector<std::uint8_t> bytes, double center, double ra
 // started and decoderRefused_ says why (spec 6h R6h.2-R6h.5, R6h.8).
 void Radio::applyDecoderInput() {
     if (!decoder_ || !source_) return;
-    const dec::InputSpec spec = decoder_->input(settings_.frequency);
+    dec::InputSpec spec = decoder_->input(settings_.frequency);
+    // A receiver too slow for all of it: less, when the decoder can do with
+    // it (LTE on an RTL-SDR, D75).
+    while (spec.iq && !planRate(spec, source_->sampleRateRanges(), source_->sampleRate()).ok && decoder_->narrower())
+        spec = decoder_->input(settings_.frequency);
     if (!spec.iq) {
         applyAudioDecoderInput(spec);
         return;
@@ -1518,11 +1547,6 @@ void Radio::applyDecoderInput() {
         if (savedRate_ == 0) savedRate_ = source_->sampleRate();
         source_->setSampleRate(plan.rate);
     }
-    const std::vector<double> filters = source_->basebandFilters();
-    if (!filters.empty()) {
-        if (savedFilter_ < 0) savedFilter_ = settings_.basebandFilterHz;
-        source_->setBasebandFilter(planFilter(spec.bandwidthHz, filters));
-    }
     const double rate = source_->sampleRate();
     inputBandwidth_ = spec.bandwidthHz;
     // Centred on the channel when the decoder copes with DC there, or when
@@ -1531,11 +1555,23 @@ void Radio::applyDecoderInput() {
         centerOnDial_ = true;
         savedCenterOnDial_ = true;
     }
+    applyDecoderFilter();
     if (source_->tunable()) {
         center_ = kForceRetune;  // placed again for the decoder's band (a recording: its centre is its own)
         tuneLocked(settings_.frequency);
     }
     receiverDirty_ = true;
+}
+
+// The baseband filter for the decoder's band (mutex_ held).  It is about the
+// receiver's centre: with the channel beside it (a quarter of the rate off)
+// a filter as narrow as the channel would cut the channel itself off (heard
+// on a HackRF from 4 MS/s up, D75), so there it stays the receiver's own.
+void Radio::applyDecoderFilter() {
+    const std::vector<double> filters = source_->basebandFilters();
+    if (filters.empty()) return;
+    if (savedFilter_ < 0) savedFilter_ = settings_.basebandFilterHz;
+    source_->setBasebandFilter(centerOnDial_ ? planFilter(inputBandwidth_, filters) : savedFilter_);
 }
 
 // The receiver as it was before the decoder (mutex_ held).
@@ -1595,7 +1631,11 @@ void Radio::restoreDecoderInput() {
     savedFilter_ = -1;
     savedCenterOnDial_ = false;
     inputBandwidth_ = 0;
-    if (source_->tunable()) {
+    // (this runs a moment after setDecoder(false): a tuneCenter() since then holds)
+    if (source_->tunable() && dialAtCenter_) {
+        setDialCenter(settings_.frequency);
+        flushAudio_ = receiverDirty_ = true;
+    } else if (source_->tunable()) {
         center_ = kForceRetune;
         tuneLocked(settings_.frequency);
     }
@@ -1808,6 +1848,22 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
             std::lock_guard<std::mutex> lock(mutex_);
             gnss_ = v;
             if (st) gnssStore_ = st;
+        }
+        {
+            SignalViews v;
+            switch (decoder_->kind()) {
+                case dec::Kind::Lte: v.lte = static_cast<dec::LteDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Nr: v.nr = static_cast<dec::NrDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Ble: v.ble = static_cast<dec::BleDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Sdars: v.sdars = static_cast<dec::SdarsDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Pager: v.pager = static_cast<dec::PagerDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Tetra: v.land = static_cast<dec::TetraDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::P25: v.land = static_cast<dec::P25Decoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Dmr: v.land = static_cast<dec::DmrDecoder*>(decoder_.get())->view(); break;
+                default: break;
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!decoderDirty_ && decoderKind_ == decoder_->kind()) signals_ = v;  // (not the last decoder's, late)
         }
         if (dec::AdsbDecoder* a = dynamic_cast<dec::AdsbDecoder*>(decoder_.get())) {
             const double now = steadySeconds();

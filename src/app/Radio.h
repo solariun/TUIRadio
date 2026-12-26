@@ -52,6 +52,12 @@
 #include "ToneDecodes.h"
 
 namespace dec {
+struct LteView;    // decoders/Lte.h
+struct BleView;    // decoders/Ble.h
+struct PagerView;  // decoders/Pager.h
+namespace nr { struct View; }     // decoders/Nr.h
+namespace sdars { struct View; }  // decoders/Sdars.h
+namespace lmr { struct View; }    // decoders/LandMobile.h
 struct TvInfo;  // decoders/IsdbtTv.h
 }
 
@@ -129,6 +135,17 @@ struct AudioView {
 };
 
 // What the user interface shows, copied out of the DSP thread.
+// What the decoders of the Observatory show (D75): the one running has its
+// view, the others are null.
+struct SignalViews {
+    std::shared_ptr<const dec::LteView> lte;
+    std::shared_ptr<const dec::nr::View> nr;
+    std::shared_ptr<const dec::BleView> ble;
+    std::shared_ptr<const dec::sdars::View> sdars;
+    std::shared_ptr<const dec::PagerView> pager;
+    std::shared_ptr<const dec::lmr::View> land;  // TETRA, P25, DMR
+};
+
 struct Snapshot {
     Snapshot();
     std::vector<float> spectrum;  // dBFS, full span, DC in the middle
@@ -263,6 +280,8 @@ public:
     double adsbMessageRate() const;  // Mode S messages a second (0 when off)
     // JS8: band activity, stations and messages (empty when JS8 is off).
     std::shared_ptr<const dec::Js8View> js8View() const;
+    // LTE, 5G, Bluetooth, SiriusXM, pagers, TETRA, P25, DMR (D75).
+    SignalViews signalViews() const;
     // GNSS (D62): the receiver's view (satellites, fix, scopes) and the data
     // a warm / hot start needs, for gnss.ini (null when GNSS is off / before
     // there is any).
@@ -408,6 +427,7 @@ public:
     // The flattening itself (dB per bin, DC in the middle), for tests.
     static void flattenCentre(std::vector<float>& db, double binHz, double maxHz = 12000);
     double maxFrequency() const;   // the receiver's top (Hz)
+    double userSampleRate() const;  // the rate without what the decoder on asked for (it comes back after it)
     std::vector<Source::RateRange> sampleRateRanges() const;  // the rates the receiver can run
     std::string audioName() const;
     std::vector<double> gains() const;
@@ -485,6 +505,7 @@ private:
     double savedRate_, savedFilter_;       // 0 = nothing changed
     bool savedCenterOnDial_;               // the decoder's input turned centerOnDial_ on
     bool inputApplied_;
+    bool dialAtCenter_;  // tuned by tuneCenter(): kept so when a decoder stops
     int savedData_ = -1;                   // DATA before a digital decoder turned it on (-1: untouched)
     double inputBandwidth_;                // the running IQ decoder's band (tune() keeps it in view)
     std::string decoderRefused_;
@@ -502,6 +523,7 @@ private:
     double clockTrim_, clockTrimAt_;       // the feed's clock correction (ppm) and when it last moved
     std::atomic<bool> replanInput_;        // the decoder's band outgrew the rate: plan again
     void applyDecoderInput();              // mutex_ held: rate, filter, centre for decoder_ (or refuse)
+    void applyDecoderFilter();             // mutex_ held
     void restoreDecoderInput();
     void applyAudioDecoderInput(const dec::InputSpec& spec);            // mutex_ held: give them back
     void tuneLocked(double hz);            // tune() with mutex_ held
@@ -522,6 +544,7 @@ private:
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsb_;  // mutex_
     double adsbRate_ = 0;                                          // mutex_
     std::shared_ptr<const dec::Js8View> js8_;                      // mutex_
+    SignalViews signals_;                                          // mutex_
     std::shared_ptr<const gnss::View> gnss_;                       // mutex_
     std::shared_ptr<const gnss::StoreData> gnssStore_;             // mutex_ (kept after GNSS stops: the last to save)
     bool adsbHasHome_;                                           // mutex_

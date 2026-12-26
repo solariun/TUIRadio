@@ -76,7 +76,7 @@ IQ (9.14–20 MS/s) ─ mix the channel to 0 Hz ─ resample to 64/7 MS/s
   the channels list (marked ▸ and selected) still say which channel it is.
 * **← / →** step the channels; **n** scans them all; **j / k** or a click in the decoder
   panel choose the service. Encrypted services are listed and marked but give no sound.
-* *Decoder ▾ > Record TS* writes the transport stream to a numbered `.ts` file in the
+* *View ▾ > Record TS* writes the transport stream to a numbered `.ts` file in the
   Recorder's folder (the status bar shows `REC TS n MB`); again to stop. Changing decoder
   or turning it off stops it too.
 * Over the network: `bin/tuiradio --tcp HOST:1234 --decoder dvbt2`. The link must carry

@@ -239,6 +239,16 @@ bin/test_files: $(B)/tests/test_files.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GN
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# The satellites' orbits and the globe (D77): app code, no radio.
+bin/test_orbits: $(B)/tests/test_orbits.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
+# The Observatory (D76): its tour, what it keeps, its screen offscreen.
+bin/test_observatory: $(B)/tests/test_observatory.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 # The network server (rtl_tcp, discovery) against TUIRadio's own rtl_tcp client.
 bin/test_icom: $(B)/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
@@ -303,9 +313,10 @@ bin/screenshots: $(B)/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-screenshots: bin/screenshots
+screenshots: bin/screenshots bin/test_observatory
 	@mkdir -p docs/img
 	bin/screenshots docs/img
+	bin/test_observatory docs/img/observatory.png | grep picture
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.
