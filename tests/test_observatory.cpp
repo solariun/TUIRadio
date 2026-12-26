@@ -413,6 +413,18 @@ void testWave() {
         band = t.o.current();
         visits = b.visits;
     }
+    // A frequency stands in the same column of the wave and of the waterfall.
+    const int widths[] = {240, 200, 150, 100, 80};
+    for (std::size_t i = 0; i < sizeof widths / sizeof widths[0]; ++i) {
+        s.resize(widths[i], 60);
+        p.tabs.selected = 1;  // (narrow windows: the spectrum has a tab)
+        p.update(t.o, t.book, sky, live, true, t.now, app.theme());
+        s.frame();
+        const gfx::Rect a = p.spectrum.plotArea(), w = p.waterfall.bounds;
+        check(w.width > 0 && w.x == p.spectrum.bounds.x + a.x && w.width == a.width,
+              "screen, " + std::to_string(widths[i]) + " columns: the waterfall right under the wave (" + std::to_string(p.spectrum.bounds.x + a.x) + " + " +
+                  std::to_string(a.width) + ", " + std::to_string(w.x) + " + " + std::to_string(w.width) + ")");
+    }
     check(sweeping > 20 && listening > 20 && still == 0 && notRows == 0 && cut == 0,
           "screen: the wave moves with every spectrum, sweeping and listening (" + std::to_string(sweeping) + ", " + std::to_string(listening) + "; still " +
               std::to_string(still) + ", not the last spectrum " + std::to_string(notRows) + ", cut at the top " + std::to_string(cut) + ")");

@@ -39,6 +39,7 @@ const int kMaxBar = 12;
 const std::size_t kMaxPointsShown = 1200;
 const double kRecentSeconds = 60;         // "heard" stays bright this long
 const double kFloorMargin = 6, kTopMargin = 8;
+const int kPlotLabels = 7;  // columns of the wave's dB labels: the waterfall starts after them
 const double kQuietDb = -200;  // below any spectrum
 
 std::string fmt(const char* f, double a) {
@@ -205,7 +206,7 @@ Layout ObservatoryPanel::layout() {
                       .add(cardState[i], fixed(1))
                       .showIf([this, i]() { return i < cardsShown_; }));
     Layout bandsArea = framed(bandsPanel, cards);
-    Layout spectrumArea = framed(spectrumPanel, column().add(spectrumNote, fixed(1)).add(spectrum, flex(3)).add(waterfall, flex(2)));
+    Layout spectrumArea = framed(spectrumPanel, column().add(spectrumNote, fixed(1)).add(spectrum, flex(3)).add(row().add(spacer(), fixed(kPlotLabels)).add(waterfall, flex()), flex(2)));
     Layout skyArea = framed(skyPanel, column().add(globe.layout(), flex()).add(skyNote, fixed(1)));
     Layout passagesArea = framed(passagesPanel, column().add(passages, flex()).add(passagesNote, fixed(1)));
     Layout pointsArea = framed(pointsPanel, Layout(points));
