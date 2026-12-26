@@ -19,9 +19,16 @@
 //  Drones that broadcast an open Remote ID (ASTM F3411 / EN 4709-002, meant
 //  for everybody around) are listed with their position.
 //
-//  Privacy: addresses and device names are never kept, shown or written.
-//  How many devices are around is estimated from a small bitmap of hashes
-//  with a seed of its own, forgotten every minute.
+//  Who sends, and every packet as it came (D78):
+//
+//      b.view()->devices;     // address, maker, name, level, last heard
+//      std::vector<dec::BlePacket> p;
+//      b.takePackets(p);      // the bytes, header first, since the last call
+//
+//  Privacy: both live in memory only, bounded, and go with the decoder (a
+//  device after kDeviceKeep seconds of silence); takeText(), which programs
+//  log, never holds an address or a name.  How many senders are around is
+//  estimated apart, from a bitmap of hashes forgotten every minute.
 //
 //  Tuning: the dial near one of the three channels (IQ, 4 MS/s).
 //
@@ -37,6 +44,7 @@
 #define TUIRADIO_DECODERS_BLE_H
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -62,15 +70,42 @@ struct BleDrone {
     double lastSeen;
 };
 
+// One sender.  A phone's address changes every quarter of an hour or so:
+// then it is another line.
+struct BleDevice {
+    BleDevice() : address(0), random(false), lastType(0), levelDb(-120), packets(0), firstSeen(0), lastSeen(0) {}
+    uint64_t address;                  // 48 bits, as written: the most significant byte first
+    bool random;                       // not a registered (public) address
+    int lastType;                      // PDU type of its last packet
+    std::string maker, service, name;  // as it says itself ("" = not said); name is safe to show
+    double levelDb;                    // smoothed, dB below full scale
+    unsigned long long packets;
+    double firstSeen, lastSeen;        // Unix seconds
+};
+std::string bleAddressText(uint64_t address);  // "C0:11:22:33:44:55"
+// "public", "static", "private" (changes, its owner's devices can resolve
+// it) or "one-time" (changes, nobody can).
+const char* bleAddressKind(uint64_t address, bool random);
+
+// One packet with a good checksum: the PDU without whitening and checksum.
+struct BlePacket {
+    BlePacket() : time(0), channel(37), levelDb(-120), address(0) {}
+    double time;                       // Unix seconds
+    int channel;
+    double levelDb;
+    uint64_t address;                  // the sender's, 0 = not in it (ADV_EXT_IND)
+    std::vector<unsigned char> bytes;  // the two header bytes, then the payload
+};
+
 struct BleView {
-    BleView() : serial(0), channel(37), packets(0), badCrc(0), perSecond(0), devices(0), rssiDb(-120), last(0) {
+    BleView() : serial(0), channel(37), packets(0), badCrc(0), perSecond(0), senders(0), rssiDb(-120), last(0) {
         for (int i = 0; i < kBlePduTypes; ++i) types[i] = 0;
     }
     unsigned long long serial;
     int channel;
     unsigned long long packets, badCrc;
     double perSecond;                  // smoothed
-    int devices;                       // different senders in the last minute (estimated)
+    int senders;                       // different ones in the last minute (estimated)
     double rssiDb;                     // of the last packet, dB below full scale
     double last;                       // Unix seconds
     unsigned long long types[kBlePduTypes];
@@ -78,7 +113,8 @@ struct BleView {
     std::vector<float> levels;         // the last packets' levels, dB, oldest first
     std::vector<float> trace;          // the last packet's first bits, kHz
     std::map<std::string, BleDrone> drones;
-    static const std::size_t kMaxNames = 256, kMaxLevels = 240, kMaxDrones = 64, kTraceBits = 64;
+    std::vector<BleDevice> devices;    // first heard first
+    static const std::size_t kMaxNames = 256, kMaxLevels = 240, kMaxDrones = 64, kMaxDevices = 256, kTraceBits = 64;
 };
 
 // CRC-24 of advertising over the PDU's bytes, as a 24-bit number.
@@ -100,10 +136,15 @@ public:
     void setTimestamp(double unixSeconds) { timestamp_ = unixSeconds; }
 
     std::shared_ptr<const BleView> view() const;  // any thread
+    // The packets since the last call, oldest first; at most kMaxWaiting
+    // wait (the oldest go).  Any thread.
+    void takePackets(std::vector<BlePacket>& out);
+    static const std::size_t kMaxWaiting = 512;
 
 private:
     bool packet(std::size_t at);     // from the first bit after the address
     void read(const unsigned char* pdu, int length);
+    BleDevice& device(uint64_t address, bool random);
     void remoteId(const unsigned char* p, int n);
     void publish();
 
@@ -121,6 +162,7 @@ private:
     mutable std::mutex mutex_;
     std::shared_ptr<const BleView> view_;
     std::string text_;
+    std::deque<BlePacket> waiting_;  // mutex_
 };
 
 }  // namespace dec

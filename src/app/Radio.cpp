@@ -819,6 +819,7 @@ void Radio::setDecoder(bool on, dec::Kind kind, std::function<void(dec::Decoder&
     adsb_.reset();
     gnss_.reset();
     signals_ = SignalViews();
+    blePackets_.clear();
     video_.reset();
     tv_.reset();
     decoderAudio_ = on && dec::hasOwnSound(kind);   // (its own sound replaces the receiver's)
@@ -1267,6 +1268,12 @@ void Radio::takeToneRows(std::vector<dsp::ToneRow>& out) {
 void Radio::keepToneDecode(const ToneDecode& d) {
     toneDecodes_.push_back(d);
     while (toneDecodes_.size() > kMaxToneDecodes) toneDecodes_.pop_front();
+}
+
+void Radio::takeBlePackets(std::vector<dec::BlePacket>& out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.assign(blePackets_.begin(), blePackets_.end());
+    blePackets_.clear();
 }
 
 void Radio::injectToneDecode(const ToneDecode& d) {
@@ -1851,10 +1858,14 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
         }
         {
             SignalViews v;
+            std::vector<dec::BlePacket> packets;
             switch (decoder_->kind()) {
                 case dec::Kind::Lte: v.lte = static_cast<dec::LteDecoder*>(decoder_.get())->view(); break;
                 case dec::Kind::Nr: v.nr = static_cast<dec::NrDecoder*>(decoder_.get())->view(); break;
-                case dec::Kind::Ble: v.ble = static_cast<dec::BleDecoder*>(decoder_.get())->view(); break;
+                case dec::Kind::Ble:
+                    v.ble = static_cast<dec::BleDecoder*>(decoder_.get())->view();
+                    static_cast<dec::BleDecoder*>(decoder_.get())->takePackets(packets);
+                    break;
                 case dec::Kind::Sdars: v.sdars = static_cast<dec::SdarsDecoder*>(decoder_.get())->view(); break;
                 case dec::Kind::Pager: v.pager = static_cast<dec::PagerDecoder*>(decoder_.get())->view(); break;
                 case dec::Kind::Tetra: v.land = static_cast<dec::TetraDecoder*>(decoder_.get())->view(); break;
@@ -1863,7 +1874,11 @@ void Radio::runDecoder(DecoderJob& job, std::string& text, std::vector<std::vect
                 default: break;
             }
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!decoderDirty_ && decoderKind_ == decoder_->kind()) signals_ = v;  // (not the last decoder's, late)
+            if (!decoderDirty_ && decoderKind_ == decoder_->kind()) {  // (not the last decoder's, late)
+                signals_ = v;
+                for (size_t i = 0; i < packets.size(); ++i) blePackets_.push_back(packets[i]);
+                while (blePackets_.size() > kMaxBlePackets) blePackets_.pop_front();
+            }
         }
         if (dec::AdsbDecoder* a = dynamic_cast<dec::AdsbDecoder*>(decoder_.get())) {
             const double now = steadySeconds();

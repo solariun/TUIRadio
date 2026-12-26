@@ -45,6 +45,7 @@
 
 #include "Observatory.h"
 #include "SignalBook.h"
+#include "SignalPanel.h"
 #include "SkyGlobe.h"
 
 namespace app {
@@ -67,12 +68,6 @@ struct SkyState {
     std::vector<OverheadRow> overhead;  // highest first
 };
 
-// The list of pages, calls and alarms: here and on the emergency panel.
-// appendAlerts() adds what came since `shown` (alertsTotal).
-void setUpAlerts(gfx::ui::TextView& v);
-void appendAlerts(gfx::ui::TextView& v, const SignalBook& b, unsigned long long& shown, const gfx::Theme& t);
-// "3 s", "12 min", "5 h": how long ago.
-std::string agoText(double now, double then);
 // North-east ... from an azimuth.
 const char* compassPoint(double azimuth);
 gfx::Rgb groupColor(obs::Group g);
@@ -99,8 +94,7 @@ public:
     gfx::ui::Plot spectrum;
     gfx::ui::Waterfall waterfall;
     SkyGlobe globe;
-    gfx::ui::Table overhead, cells, networks;
-    gfx::ui::TextView alerts;
+    gfx::ui::DataGrid overhead, cells, networks, alerts;
     gfx::ui::Scatter passages, points;
     gfx::ui::BarChart makers, channels, carriers;
     gfx::ui::TextView events;
@@ -123,7 +117,6 @@ private:
     std::string shownName_;
     unsigned long long shownEvents_, shownAlerts_;
     double tablesAt_;
-    std::vector<int> overheadIds_;
 };
 
 }  // namespace app

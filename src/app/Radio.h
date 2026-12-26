@@ -37,6 +37,7 @@
 
 #include "../audio/AudioOutput.h"
 #include "../decoders/Adsb.h"
+#include "../decoders/Ble.h"
 #include "../decoders/Decoder.h"
 #include "../decoders/Heard.h"
 #include "../decoders/Js8.h"
@@ -53,7 +54,6 @@
 
 namespace dec {
 struct LteView;    // decoders/Lte.h
-struct BleView;    // decoders/Ble.h
 struct PagerView;  // decoders/Pager.h
 namespace nr { struct View; }     // decoders/Nr.h
 namespace sdars { struct View; }  // decoders/Sdars.h
@@ -313,6 +313,10 @@ public:
     // FT8 / FT4 decodes and JS8 lines since the last call, classified and
     // labelled (ToneDecodes.h), made printable; at most kMaxToneDecodes wait.
     void takeToneDecodes(std::vector<ToneDecode>& out);
+    // Bluetooth packets since the last call, oldest first; at most
+    // kMaxBlePackets wait.
+    void takeBlePackets(std::vector<dec::BlePacket>& out);
+    static const std::size_t kMaxBlePackets = 512;
     // (Tests: a decode as if the decoder had made it.)
     void injectToneDecode(const ToneDecode& d);
     static const std::size_t kMaxToneDecodes = 1000;
@@ -544,6 +548,7 @@ private:
     std::shared_ptr<const std::vector<dec::AdsbAircraft> > adsb_;  // mutex_
     double adsbRate_ = 0;                                          // mutex_
     std::shared_ptr<const dec::Js8View> js8_;                      // mutex_
+    std::deque<dec::BlePacket> blePackets_;                        // mutex_
     SignalViews signals_;                                          // mutex_
     std::shared_ptr<const gnss::View> gnss_;                       // mutex_
     std::shared_ptr<const gnss::StoreData> gnssStore_;             // mutex_ (kept after GNSS stops: the last to save)

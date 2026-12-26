@@ -249,6 +249,11 @@ bin/test_observatory: $(B)/tests/test_observatory.o $(APP_LIB_OBJS) $(LIB_DECODE
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
+# The signal decoders' panel (D78): grids and bytes, offscreen.
+bin/test_signal_panel: $(B)/tests/test_signal_panel.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
+
 # The network server (rtl_tcp, discovery) against TUIRadio's own rtl_tcp client.
 bin/test_icom: $(B)/tests/test_icom.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_GNSS) $(LIB_DTV) $(LIB_SPEEDX) $(LIB_MTX) $(LIB_CODECS) $(LIB_DSP) $(LIB_RTLSDR) $(LIB_HACKRF) $(LIB_MSISDR) $(LIB_USB) $(LIB_SDRC) $(LIB_AUDIO) $(LIB_ICOM) $(LIB_GFX)
 	@mkdir -p bin
@@ -313,10 +318,11 @@ bin/screenshots: $(B)/tools/screenshots.o $(APP_LIB_OBJS) $(LIB_DECODERS) $(LIB_
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(SYSLIBS) -o $@
 
-screenshots: bin/screenshots bin/test_observatory
+screenshots: bin/screenshots bin/test_observatory bin/test_signal_panel
 	@mkdir -p docs/img
 	bin/screenshots docs/img
 	bin/test_observatory docs/img/observatory.png | grep picture
+	bin/test_signal_panel docs/img | grep docs/img
 
 # The receiver-link test runs the Radio against a simulated stick: it links
 # the app too.

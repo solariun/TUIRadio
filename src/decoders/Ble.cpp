@@ -29,6 +29,8 @@ const int kMaxLength = 255, kLegacyMaxLength = 37;
 const std::size_t kTail = static_cast<std::size_t>((32 + 8 * (kHeaderBytes + kMaxLength + kCrcBytes) + 2) * kSamplesPerBit);
 const std::size_t kSeenBits = 8192;
 const double kRateWindow = 1, kSeenWindow = 60, kFreshSeconds = 5;
+const double kDeviceKeep = 120;  // seconds without a packet: gone
+const double kLevelSmoothing = 0.2;
 const double kDroneKeep = 600;  // seconds without a message: gone
 const int kRemoteIdService = 0xFFFA, kRemoteIdCode = 0x0D, kRemoteIdMessage = 25;
 const double kChannelsHz[3] = {2402e6, 2426e6, 2480e6};
@@ -74,6 +76,16 @@ int32_t little32(const unsigned char* p) {
 const char* blePduName(int type) {
     static const char* const kNames[kBlePduTypes] = {"ADV_IND", "ADV_DIRECT_IND", "ADV_NONCONN_IND", "SCAN_REQ", "SCAN_RSP", "CONNECT_IND", "ADV_SCAN_IND", "ADV_EXT_IND"};
     return type >= 0 && type < kBlePduTypes ? kNames[type] : "";
+}
+std::string bleAddressText(uint64_t a) {
+    char b[24];
+    std::snprintf(b, sizeof b, "%02X:%02X:%02X:%02X:%02X:%02X", static_cast<unsigned>(a >> 40 & 0xFF), static_cast<unsigned>(a >> 32 & 0xFF),
+                  static_cast<unsigned>(a >> 24 & 0xFF), static_cast<unsigned>(a >> 16 & 0xFF), static_cast<unsigned>(a >> 8 & 0xFF), static_cast<unsigned>(a & 0xFF));
+    return b;
+}
+const char* bleAddressKind(uint64_t a, bool random) {
+    static const char* const kKinds[4] = {"one-time", "private", "reserved", "static"};  // the two highest bits
+    return random ? kKinds[a >> 46 & 3] : "public";
 }
 std::string bleMaker(int id) { return lookUp(kMakers, id, "company"); }
 std::string bleService(int id) { return lookUp(kServices, id, "service"); }
@@ -124,6 +136,7 @@ void BleDecoder::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     view_ = std::make_shared<BleView>(work_);
     text_.clear();
+    waiting_.clear();
 }
 
 void BleDecoder::process(const float*, std::size_t, double) {}
@@ -177,8 +190,24 @@ void BleDecoder::read(const unsigned char* pdu, int length) {
     work_.types[type]++;
     work_.last = timestamp_;
     rateCount_++;
+    BlePacket packet;
+    packet.time = timestamp_;
+    packet.channel = channel_;
+    packet.levelDb = work_.rssiDb;
+    packet.bytes.assign(pdu, pdu + kHeaderBytes + length);
+    if (type != 7)  // (sent least significant byte first)
+        for (int i = kAddressBytes - 1; i >= 0; --i) packet.address = packet.address << 8 | p[i];
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        waiting_.push_back(packet);
+        if (waiting_.size() > kMaxWaiting) waiting_.pop_front();
+    }
     if (type == 7) return;  // (an extended advertisement: its data is on another channel)
-    // The sender's address goes only into the bitmap, as a hash.
+    BleDevice& from = device(packet.address, (pdu[0] & 0x40) != 0);
+    from.packets++;
+    from.lastType = type;
+    from.lastSeen = timestamp_;
+    from.levelDb = from.packets == 1 ? work_.rssiDb : from.levelDb + kLevelSmoothing * (work_.rssiDb - from.levelDb);
     uint32_t h = seed_;
     for (int i = 0; i < kAddressBytes; ++i) h = (h ^ p[i]) * 16777619u;
     h ^= h >> 15;
@@ -191,12 +220,19 @@ void BleDecoder::read(const unsigned char* pdu, int length) {
         const int what = p[at + 1];
         const unsigned char* d = p + at + 2;
         const int size = n - 1;
-        if (what == 0xFF && size >= 2) tally(work_.makers, bleMaker(d[0] | d[1] << 8));
-        else if (what == 2 || what == 3)
-            for (int i = 0; i + 1 < size; i += 2) tally(work_.services, bleService(d[i] | d[i + 1] << 8));
+        if (what == 0xFF && size >= 2) {
+            from.maker = bleMaker(d[0] | d[1] << 8);
+            tally(work_.makers, from.maker);
+        } else if (what == 2 || what == 3) {
+            for (int i = 0; i + 1 < size; i += 2) {
+                from.service = bleService(d[i] | d[i + 1] << 8);
+                tally(work_.services, from.service);
+            }
+        } else if (what == 8 || what == 9) from.name = safeText(std::string(reinterpret_cast<const char*>(d), static_cast<std::size_t>(size)));
         else if (what == 0x16 && size >= 2) {
             const int uuid = d[0] | d[1] << 8;
-            tally(work_.services, bleService(uuid));
+            from.service = bleService(uuid);
+            tally(work_.services, from.service);
             if (uuid == kRemoteIdService && size >= 4 + kRemoteIdMessage && d[2] == kRemoteIdCode) {
                 // the address links a drone's messages: only as a hash, never shown
                 uint32_t drone = droneSeed_;
@@ -209,6 +245,24 @@ void BleDecoder::read(const unsigned char* pdu, int length) {
         }
         at += 1 + n;
     }
+}
+
+// The sender's line; a new one takes the place of the longest silent when
+// the table is full (addresses are free to invent).
+BleDevice& BleDecoder::device(uint64_t address, bool random) {
+    std::vector<BleDevice>& all = work_.devices;
+    std::size_t oldest = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].address == address && all[i].random == random) return all[i];
+        if (all[i].lastSeen < all[oldest].lastSeen) oldest = i;
+    }
+    if (all.size() >= BleView::kMaxDevices) all.erase(all.begin() + static_cast<long>(oldest));
+    BleDevice d;
+    d.address = address;
+    d.random = random;
+    d.firstSeen = timestamp_;
+    all.push_back(d);
+    return all.back();
 }
 
 void BleDecoder::remoteId(const unsigned char* p, int n) {
@@ -295,15 +349,17 @@ void BleDecoder::publish() {
     rateStart_ = timestamp_;
     std::size_t zeros = 0;
     for (std::size_t i = 0; i < seen_.size(); ++i) zeros += !seen_[i];
-    work_.devices = static_cast<int>(std::lrint(-static_cast<double>(kSeenBits) * std::log(std::max<double>(1, static_cast<double>(zeros)) / kSeenBits)));
+    work_.senders = static_cast<int>(std::lrint(-static_cast<double>(kSeenBits) * std::log(std::max<double>(1, static_cast<double>(zeros)) / kSeenBits)));
     char b[160];
-    std::snprintf(b, sizeof b, "BLE channel %d: %llu packets, %.0f a second, about %d devices\n", channel_, work_.packets, work_.perSecond, work_.devices);
+    std::snprintf(b, sizeof b, "BLE channel %d: %llu packets, %.0f a second, about %d devices\n", channel_, work_.packets, work_.perSecond, work_.senders);
     const bool minute = timestamp_ - minuteStart_ >= kSeenWindow || timestamp_ < minuteStart_;
     if (minute) {
         minuteStart_ = timestamp_;
         seen_.assign(kSeenBits, 0);
         seed_ = seed_ * 1664525u + 1013904223u;
     }
+    for (std::size_t i = work_.devices.size(); i-- > 0;)
+        if (std::fabs(timestamp_ - work_.devices[i].lastSeen) > kDeviceKeep) work_.devices.erase(work_.devices.begin() + static_cast<long>(i));
     work_.serial++;
     std::shared_ptr<const BleView> v = std::make_shared<BleView>(work_);
     std::lock_guard<std::mutex> lock(mutex_);
@@ -315,6 +371,12 @@ void BleDecoder::takeText(std::string& out) {
     std::lock_guard<std::mutex> lock(mutex_);
     out += text_;
     text_.clear();
+}
+
+void BleDecoder::takePackets(std::vector<BlePacket>& out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.insert(out.end(), waiting_.begin(), waiting_.end());
+    waiting_.clear();
 }
 
 std::shared_ptr<const BleView> BleDecoder::view() const {
@@ -332,7 +394,7 @@ Status BleDecoder::status() const {
     char b[96];
     std::snprintf(b, sizeof b, "BLE channel %d", v->channel);
     s.mode = b;
-    std::snprintf(b, sizeof b, "%.0f packets a second, about %d devices", v->perSecond, v->devices);
+    std::snprintf(b, sizeof b, "%.0f packets a second, about %d devices", v->perSecond, v->senders);
     s.info = !rateOk_ ? "needs 4 MS/s" : v->packets ? b : "listening";
     return s;
 }

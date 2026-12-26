@@ -106,7 +106,24 @@ public:
             b->serial = serial_;
             b->packets = 240;
             b->perSecond = 48;
-            b->devices = 17;
+            b->senders = 17;
+            static const char* const kNames[] = {"Example Watch", "", "Example Earbuds", "", "Example Lamp", "Sample Scale"};
+            static const char* const kMakers[] = {"Garmin", "Apple", "Samsung", "Apple", "", ""};
+            static const char* const kServices[] = {"Heart Rate", "", "", "Exposure Notification", "Battery", "Weight Scale"};
+            for (int i = 0; i < 6; ++i) {
+                dec::BleDevice d;
+                d.address = 0xC0DE00000000ull + static_cast<unsigned>(i) * 0x1111u - (i % 2 ? 0x800000000000ull : 0);
+                d.random = i != 4;
+                d.lastType = i % 3 ? 0 : 4;
+                d.name = kNames[i];
+                d.maker = kMakers[i];
+                d.service = kServices[i];
+                d.levelDb = -48 - 5 * i;
+                d.packets = 120u / static_cast<unsigned>(i + 1);
+                d.firstSeen = now - 300 + 20 * i;
+                d.lastSeen = now - (i == 5 ? 40 : 0.3 * i);
+                b->devices.push_back(d);
+            }
             b->makers["Apple"] = 120;
             b->makers["Samsung"] = 45;
             b->makers["Google"] = 31;
@@ -137,6 +154,10 @@ public:
             l->network.name = kind == dec::Kind::Tetra ? "TETRA 001-01 CC 1" : kind == dec::Kind::P25 ? "P25 NAC 293" : "DMR CC 1";
             dec::lmr::Call call;
             call.group = 9;
+            call.source = 1001;
+            call.start = now - 12;
+            call.lastHeard = now;
+            call.slot = 1;
             call.encrypted = kind != dec::Kind::Dmr;
             l->calls.push_back(call);
             dec::lmr::Event e;
@@ -159,6 +180,31 @@ public:
             v.sdars = s;
         }
         return v;
+    }
+
+    // One packet of each of the devices of views(Kind::Ble).
+    static std::vector<dec::BlePacket> packets(const dec::BleView& v, double now) {
+        std::vector<dec::BlePacket> out;
+        for (std::size_t i = 0; i < v.devices.size(); ++i) {
+            const dec::BleDevice& d = v.devices[i];
+            dec::BlePacket p;
+            p.time = now;
+            p.levelDb = d.levelDb;
+            p.address = d.address;
+            p.bytes.push_back(static_cast<unsigned char>(d.lastType | (d.random ? 0x40 : 0)));
+            p.bytes.push_back(0);
+            for (int k = 0; k < 6; ++k) p.bytes.push_back(static_cast<unsigned char>(d.address >> (8 * k)));
+            const unsigned char flags[] = {2, 1, 6};
+            p.bytes.insert(p.bytes.end(), flags, flags + 3);
+            if (!d.name.empty()) {
+                p.bytes.push_back(static_cast<unsigned char>(d.name.size() + 1));
+                p.bytes.push_back(9);
+                p.bytes.insert(p.bytes.end(), d.name.begin(), d.name.end());
+            }
+            p.bytes[1] = static_cast<unsigned char>(p.bytes.size() - 2);
+            out.push_back(p);
+        }
+        return out;
     }
 
     // Made-up satellites, as a TLE file's text cannot be (no checksums): the

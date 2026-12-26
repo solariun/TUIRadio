@@ -39,7 +39,7 @@ libtuiradio-dtv.
 | DVB-T2 TV | `Dvbt2Tv.h` | `dec::Dvbt2Decoder` | DVB-T2 television (Europe) from IQ at 9.142857 MS/s (64/7; up to 20 MS/s resampled): libtuiradio-dtv's T2 receiver and transport stream; the services by logical channel number, encrypted ones marked, a free-to-air one with sound chosen; its sound (AAC / HE-AAC in LATM or ADTS, MPEG Layer II); now / next, network, clock; `tv()` with signal rows; `setKeepTs` / `takeTs` for recordings; `setWorkers` for the FEC threads; the picture (HEVC) named, not decoded; the channel list in `dvbtChannels()` |
 | LTE | `Lte.h` | `dec::LteDecoder` | 4G cells in 13 MHz from IQ at 15.36 MS/s (or 7.68, 3.84, 1.92): PSS / SSS, MIB, SIB1: networks, area, cell |
 | 5G NR | `Nr.h` | `dec::NrDecoder` | 5G cells in 13 MHz from IQ at 15.36 MS/s: SS blocks (15 and 30 kHz), polar-coded MIB, LDPC-coded SIB1 |
-| Bluetooth LE | `Ble.h` | `dec::BleDecoder` | advertising packets from IQ at 4 MS/s, by type, maker and service; drones' Remote ID; no addresses, no names |
+| Bluetooth LE | `Ble.h` | `dec::BleDecoder` | advertising packets from IQ at 4 MS/s, by type, maker and service; the senders and every packet's bytes; drones' Remote ID; no address or name in its text |
 | SiriusXM carriers | `Sdars.h` | `dec::SdarsDecoder` | proves and measures the satellite radio carriers from IQ at 7.68 MS/s; the programmes are encrypted and stay so |
 | Pagers | `Pager.h` | `dec::PagerDecoder` | POCSAG 512 / 1200 / 2400 and FLEX 1600 / 3200 / 6400 at once, from IQ at 48 kS/s |
 | TETRA, P25, DMR | `Tetra.h`, `P25.h`, `Dmr.h` (`LandMobile.h`) | `dec::TetraDecoder`, `dec::P25Decoder`, `dec::DmrDecoder` | signalling in the clear: network, calls, groups, callers, emergency; no decryption, no voice |

@@ -262,9 +262,25 @@ void bluetooth() {
         const bool drone = v->drones.size() == 1 && v->drones.begin()->second.id == serial && std::fabs(v->drones.begin()->second.lat - 52) < 1e-6 &&
                            std::fabs(v->drones.begin()->second.altitudeM - 120) < 1 && v->drones.begin()->second.airborne;
         check(v->packets >= 200 && v->packets <= 202 && v->channel == channel && v->types[4] == 50 && v->makers.count("Apple") && v->services.count("Exposure Notification") &&
-                  std::abs(v->devices - 26) <= 2 && drone,
-              "Bluetooth channel " + std::to_string(channel), std::to_string(v->packets) + " of 202 packets, about " + std::to_string(v->devices) + " devices");
-        check((all + text).find("Secret") == std::string::npos, "no device name kept");
+                  std::abs(v->senders - 26) <= 2 && drone,
+              "Bluetooth channel " + std::to_string(channel), std::to_string(v->packets) + " of 202 packets, about " + std::to_string(v->senders) + " devices");
+        check((all + text).find("Secret") == std::string::npos, "no device name in the text or the tallies");
+        check(v->devices.size() == 26 && v->devices[1].name == "SecretName" && v->devices[1].maker == "Apple" && v->devices[1].packets == 8 && !v->devices[1].random &&
+                  v->devices[2].service == "Exposure Notification" && v->devices[1].levelDb > -60 && v->devices[1].lastSeen >= v->devices[1].firstSeen,
+              "every sender with its name, maker and service", std::to_string(v->devices.size()));
+        std::vector<BlePacket> got;
+        d.takePackets(got);
+        bool exact = got.size() == v->packets;
+        for (std::size_t i = 0, k = 0; exact && i < got.size(); ++i) {
+            while (k < pdus.size() && pdus[k] != got[i].bytes) ++k;  // (in order; one may be lost to noise)
+            exact = k++ < pdus.size() && got[i].channel == channel;
+            uint64_t a = 0;
+            for (int j = 7; j >= 2; --j) a = a << 8 | got[i].bytes[static_cast<std::size_t>(j)];
+            exact = exact && got[i].address == a;
+        }
+        check(exact, "every packet, byte for byte", std::to_string(got.size()));
+        d.takePackets(got = std::vector<BlePacket>());
+        check(got.empty(), "each packet once");
     }
     {
         // the same drone for 80 minutes: one drone, not one a minute
@@ -278,6 +294,43 @@ void bluetooth() {
         }
         check(d.view()->drones.size() == 1, "a drone heard for 80 minutes is one drone", std::to_string(d.view()->drones.size()));
     }
+    {
+        // invented senders without end: bounded, the longest silent go; a
+        // name cannot carry control characters
+        std::vector<std::vector<unsigned char> > many;
+        for (unsigned i = 0; i < 700; ++i) {
+            std::vector<unsigned char> ad;
+            bleAd(ad, 9, bytes("\x1b[31mEvil\n"));
+            many.push_back(blePdu(0, 1000 + i, ad));
+            many.back()[0] |= 0x40;
+        }
+        BleDecoder d;
+        const Iq x = bleIq(many, 38, 0, 0.05f, 300, 8);
+        double t = 100;
+        for (std::size_t at = 0; at < x.size(); at += 5000) {
+            d.setTimestamp(t += 5000 / 4e6);
+            d.processIq(&x[at], std::min<std::size_t>(5000, x.size() - at), 4e6, 2426e6, 2426e6);
+        }
+        const Iq quiet(20000);
+        d.setTimestamp(t += 2);
+        d.processIq(&quiet[0], quiet.size(), 4e6, 2426e6, 2426e6);
+        std::vector<BlePacket> got;
+        d.takePackets(got);
+        const std::shared_ptr<const BleView> v = d.view();
+        check(v->devices.size() == BleView::kMaxDevices && got.size() == BleDecoder::kMaxWaiting && got.back().bytes == many.back() && v->devices.back().address == got.back().address &&
+                  v->devices.back().random && v->devices.back().name.find_first_of("\x1b\n") == std::string::npos && v->devices.back().name.find("Evil") != std::string::npos,
+              "700 senders: tables bounded, the newest kept, names safe", std::to_string(v->devices.size()) + ", " + std::to_string(got.size()));
+        d.setTimestamp(t += 200);
+        d.processIq(&quiet[0], quiet.size(), 4e6, 2426e6, 2426e6);
+        check(d.view()->devices.empty(), "silent for two minutes: gone");
+        d.reset();
+        d.takePackets(got = std::vector<BlePacket>());
+        check(got.empty(), "a reset forgets the packets");
+    }
+    check(bleAddressText(0xC01122334455ull) == "C0:11:22:33:44:55" && std::string(bleAddressKind(0xC01122334455ull, true)) == "static" &&
+              std::string(bleAddressKind(0x401122334455ull, true)) == "private" && std::string(bleAddressKind(0x001122334455ull, true)) == "one-time" &&
+              std::string(bleAddressKind(0xC01122334455ull, false)) == "public",
+          "addresses and their kinds");
     BleDecoder n;
     std::normal_distribution<float> g(0.f, 1.f);
     Iq noise(4000000);

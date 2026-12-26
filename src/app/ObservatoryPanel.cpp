@@ -34,25 +34,18 @@ const std::size_t kCardPoints = 60;
 const double kTableSeconds = 0.5;         // the tables are filled this often
 const double kPassageHours = 1;           // the Starlink scatter's width
 const double kPassageHz = 60e3;           // and half its height
-const std::size_t kOverheadRows = 60, kCellRows = 100, kAlertLines = 300, kNetworkRows = 50, kMakerBars = 10;
+const std::size_t kOverheadRows = 60, kCellRows = 100, kNetworkRows = 50, kMakerBars = 10;
 const int kMaxBar = 12;
 const std::size_t kMaxPointsShown = 1200;
 const double kRecentSeconds = 60;         // "heard" stays bright this long
 const double kFloorMargin = 6, kTopMargin = 8;
+const int kNameColumns = 14;  // of a grid's names, before other columns go
 const int kPlotLabels = 7;  // columns of the wave's dB labels: the waterfall starts after them
 const double kQuietDb = -200;  // below any spectrum
 
 std::string fmt(const char* f, double a) {
     char b[160];
     std::snprintf(b, sizeof b, f, a);
-    return b;
-}
-
-std::string clock(double t) {
-    const std::time_t s = static_cast<std::time_t>(t);
-    std::tm tm;
-    char b[16] = "";
-    if (gmtime_r(&s, &tm)) std::strftime(b, sizeof b, "%H:%M:%S", &tm);
     return b;
 }
 
@@ -81,29 +74,6 @@ std::vector<double> peaks(const std::vector<float>& v, std::size_t n) {
 }
 
 }  // namespace
-
-void setUpAlerts(TextView& v) {
-    v.title = "Pagers, calls, alarms";
-    v.setMarkup(false);
-    v.setMaxLines(kAlertLines);
-    v.setPlaceholder("pages, radio calls and alarms, as they are heard; urgent ones in red");
-}
-
-void appendAlerts(TextView& v, const SignalBook& b, unsigned long long& shown, const Theme& t) {
-    const std::size_t fresh = static_cast<std::size_t>(std::min<unsigned long long>(b.alertsTotal - std::min(shown, b.alertsTotal), b.alerts.size()));
-    shown = b.alertsTotal;
-    for (std::size_t i = fresh; i-- > 0;) {
-        const Alert& a = b.alerts[i];
-        const std::string line = clock(a.time) + " " + a.source + (a.kind.empty() ? "" : " " + a.kind) + (a.who.empty() ? "" : " " + a.who) + ": " + a.text;
-        v.appendLine(dec::safeText(line), a.urgent ? t.bad : a.kind.empty() || a.kind == "radio" ? t.text : t.warn);
-    }
-}
-
-std::string agoText(double now, double then) {
-    const double s = std::max(0.0, now - then);
-    if (!(then > 0)) return "-";
-    return s < 60 ? fmt("%.0f s", s) : s < 3600 ? fmt("%.0f min", s / 60) : s < 86400 ? fmt("%.0f h", s / 3600) : fmt("%.0f d", s / 86400);
-}
 
 const char* compassPoint(double azimuth) {
     static const char* const kNames[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
@@ -152,30 +122,29 @@ ObservatoryPanel::ObservatoryPanel()
     spectrum.markerLabelsAtBottom = false;
 
     overhead.title = "Overhead";
-    overhead.addColumn("Satellite", 0);
+    overhead.addColumn("Satellite").minWidth = kNameColumns;
     overhead.addColumn("Up", 4, Align::Right);
     overhead.addColumn("To", 3);
-    overhead.addColumn("km", 6, Align::Right);
+    overhead.addColumn("km", 6, Align::Right).priority = 1;
     overhead.addColumn("Heard", 6, Align::Right);
-    overhead.onSelect = [this](int row) {
-        if (row >= 0 && row < static_cast<int>(overheadIds_.size()) && onSatellite) onSatellite(overheadIds_[static_cast<std::size_t>(row)]);
+    overhead.onSelect = [this](const std::string& key) {
+        if (!key.empty() && onSatellite) onSatellite(std::atoi(key.c_str()));
     };
     cells.title = "Mobile cells";
-    cells.addColumn("Net", 7);
+    cells.addColumn("Type", 7);
     cells.addColumn("MHz", 7, Align::Right);
     cells.addColumn("Cell", 4, Align::Right);
-    cells.addColumn("Network", 0);
-    cells.addColumn("dB", 3, Align::Right);
+    cells.addColumn("Network").minWidth = kNameColumns;
+    cells.addColumn("dB", 3, Align::Right).priority = 1;
     cells.addColumn("Ago", 6, Align::Right);
     setUpAlerts(alerts);
     networks.title = "Radio networks";
-    networks.addColumn("Network", 0);
+    networks.rowTitle = "Network";
+    networks.addColumn("Alarm", 5).priority = 2;
     networks.addColumn("MHz", 8, Align::Right);
     networks.addColumn("Calls", 5, Align::Right);
     networks.addColumn("Encr.", 5, Align::Right);
     networks.addColumn("Ago", 6, Align::Right);
-    Table* const tables[] = {&overhead, &cells, &networks};
-    for (std::size_t i = 0; i < sizeof tables / sizeof tables[0]; ++i) tables[i]->selected = -1;
 
     passages.density = false;
     points.density = true;
@@ -264,7 +233,7 @@ void ObservatoryPanel::update(const obs::Observatory& o, const SignalBook& b, co
                               double now, const Theme& t) {
     const obs::Mode mode = o.mode();
     const bool on = running && mode != obs::Mode::Pause;
-    std::string h = std::string("RECEIVE ONLY  ") + clock(now) + " UTC  ";
+    std::string h = std::string("RECEIVE ONLY  ") + clockText(now) + " UTC  ";
     if (!on) h += "paused";
     else if (o.current() >= 0) {
         const obs::Band& band = o.bands()[static_cast<std::size_t>(o.current())].band;
@@ -390,31 +359,35 @@ void ObservatoryPanel::updateSpectrum(const obs::Observatory& o, const Theme& t)
 }
 
 void ObservatoryPanel::updateTables(const SignalBook& b, const SkyState& sky, double now, const Theme& t) {
-    overhead.rows.clear();
-    overheadIds_.clear();
+    std::vector<DataGrid::Row> rows;
     for (std::size_t i = 0; i < sky.overhead.size() && i < kOverheadRows; ++i) {
         const OverheadRow& r = sky.overhead[i];
-        overhead.rows.push_back({dec::safeText(r.name), fmt("%.0f\xC2\xB0", r.elevation), compassPoint(r.azimuth), fmt("%.0f", r.rangeKm), r.heard > 0 ? agoText(now, r.heard) : "-"});
-        overheadIds_.push_back(r.id);
+        rows.push_back(DataGrid::Row(std::to_string(r.id), {dec::safeText(r.name), fmt("%.0f\xC2\xB0", r.elevation), compassPoint(r.azimuth), fmt("%.0f", r.rangeKm), r.heard > 0 ? agoText(now, r.heard) : "-"}));
     }
+    overhead.setRows(rows);
     overhead.title = fmt("Overhead (%.0f)", static_cast<double>(sky.overhead.size()));
     skyNote.setText(sky.satellites ? fmt("%.0f satellites, ", static_cast<double>(sky.satellites)) + sky.note + (sky.haveObserver ? "" : "; set your locator to see who is overhead")
                                    : sky.note)
         .setColor(sky.satellites ? t.dim : t.warn);
-    cells.rows.clear();
+    rows.clear();
     for (std::size_t i = 0; i < b.cells.size() && i < kCellRows; ++i) {
         const CellRow& c = b.cells[i];
         static const char* const kState[] = {"", "heard", "frame read", "read"};
         const std::string who = !c.network.empty() ? c.network + (c.place.empty() ? "" : ", " + c.place) : kState[std::max(0, std::min(3, c.decoded))];
-        cells.rows.push_back({c.satellite ? "space" : c.tech, fmt("%.1f", c.hz / 1e6), std::to_string(c.id), dec::safeText(who), fmt("%.0f", c.snrDb), agoText(now, c.last)});
+        rows.push_back(DataGrid::Row(c.tech + fmt("%.1f", c.hz / 1e6) + "/" + std::to_string(c.id), {c.satellite ? "space" : c.tech, fmt("%.1f", c.hz / 1e6), std::to_string(c.id), dec::safeText(who), fmt("%.0f", c.snrDb), agoText(now, c.last)}));
     }
+    cells.setRows(rows);
     cells.title = fmt("Mobile cells (%.0f)", static_cast<double>(b.cells.size()));
-    appendAlerts(alerts, b, shownAlerts_, t);
-    networks.rows.clear();
+    fillAlerts(alerts, b, shownAlerts_, t);
+    rows.clear();
     for (std::size_t i = 0; i < b.networks.size() && i < kNetworkRows; ++i) {
         const NetworkRow& n = b.networks[i];
-        networks.rows.push_back({dec::safeText(n.name) + (n.alarms ? " ALARM" : ""), fmt("%.4f", n.hz / 1e6), std::to_string(n.calls), std::to_string(n.encrypted), agoText(now, n.last)});
+        DataGrid::Row row(n.name + fmt("/%.4f", n.hz / 1e6), {n.alarms ? "ALARM" : "", fmt("%.4f", n.hz / 1e6), std::to_string(n.calls), std::to_string(n.encrypted), agoText(now, n.last)});
+        row.setName(dec::safeText(n.name));
+        if (n.alarms) row.setColor(t.bad);
+        rows.push_back(row);
     }
+    networks.setRows(rows);
 }
 
 void ObservatoryPanel::updateCharts(const obs::Observatory& o, const SignalBook& b, const SignalViews& live, double now, const Theme& t) {
@@ -475,7 +448,7 @@ void ObservatoryPanel::updateEvents(const obs::Observatory& o, const Theme& t) {
     const std::size_t fresh = static_cast<std::size_t>(std::min<unsigned long long>(o.eventsTotal() - std::min(shownEvents_, o.eventsTotal()), o.events().size()));
     for (std::size_t i = fresh; i-- > 0;) {
         const obs::Event& e = o.events()[i];
-        events.appendLine(clock(e.time) + " " + dec::safeText(e.text), e.urgent ? t.bad : lerp(t.text, groupColor(e.group), 0.6));
+        events.appendLine(clockText(e.time) + " " + dec::safeText(e.text), e.urgent ? t.bad : lerp(t.text, groupColor(e.group), 0.6));
     }
     shownEvents_ = o.eventsTotal();
 }

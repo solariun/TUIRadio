@@ -122,6 +122,7 @@
 #include "WorldMap.h"
 #include "Emergency.h"
 #include "ObservatoryPanel.h"
+#include "SignalPanel.h"
 #include "SkyModel.h"
 
 namespace app {
@@ -327,10 +328,11 @@ struct Ui::Impl {
     int audioSpanTicks = 6;   // the sound's round grid divisions for its span (the tone waterfall's scale)
     LevelMeter audioLevels;  // L / R, dBFS
     // The decoder panel: one page per kind of output (Graphicx views).
-    enum DecoderPage { PageText, PageStrip, PagePicture, PageServices, PageVara };
+    enum DecoderPage { PageText, PageStrip, PagePicture, PageServices, PageVara, PageSignals };
     bool decoderShown;
     DecoderPage decoderPage;
     TextView decText;            // text decoders
+    SignalPanel decSignals;      // Bluetooth, LTE, 5G, pagers, satellite radio, TETRA, P25, DMR (D78)
     StripView decStrip;          // Hellschreiber
     RasterView decPicture;       // weather fax, SSTV
     unsigned pictureId;          // the picture being received (a new id = a new picture)
@@ -435,7 +437,7 @@ struct Ui::Impl {
     Button emgRegion;              // the region: a click cycles it
     Button emgWatch;               // crisis watch: the tour, over the bands that matter
     gfx::ui::Label emgNet;         // the mobile and radio networks heard
-    TextView emgAlerts;            // pages, calls, alarms
+    DataGrid emgAlerts;            // pages, calls, alarms
     unsigned long long emgAlertsSeen = 0, emgAlertsShown = 0;
     ListBox emgChannels;
     TextView emgLog;
@@ -1257,6 +1259,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
     varaSelected = -1;
     varaShownLooks = ~0u;
     decText.clear();
+    if (SignalPanel::handles(kind)) decSignals.start(kind);
     varaText.clear();
     decStrip.clear();
     decPicture.clear();
@@ -1271,6 +1274,7 @@ void Ui::Impl::startDecoder(dec::Kind kind) {
                   : kind == dec::Kind::Fax || kind == dec::Kind::Sstv ? PagePicture
                   : kind == dec::Kind::Dab || kind == dec::Kind::Drm || kind == dec::Kind::Isdbt || kind == dec::Kind::Dvbt2 ? PageServices
                   : kind == dec::Kind::Vara                          ? PageVara
+                  : SignalPanel::handles(kind)                       ? PageSignals
                                                                      : PageText;
     if (kind == dec::Kind::Fax || kind == dec::Kind::Sstv) pictureBig = store.get("picture_big", "0") == "1";
     if (kind == dec::Kind::Ft8 || kind == dec::Kind::Ft4) {
@@ -1963,7 +1967,7 @@ void Ui::Impl::updateEmergency(const Theme& t) {
         if (book.pages) line += fmt(" \xC2\xB7 %.0f pages", static_cast<double>(book.pages)) + (book.pagesUrgent ? fmt(" (%.0f urgent)", static_cast<double>(book.pagesUrgent)) : std::string());
         emgNet.setText(printable(line, false, kEmergencyNetBytes)).setColor(cellsNow ? t.good : lastCell > 0 ? t.warn : t.dim);
     }
-    appendAlerts(emgAlerts, book, emgAlertsShown, t);
+    fillAlerts(emgAlerts, book, emgAlertsShown, t);
     // The selected channel follows the dial.
     const double dial = radio.settings().frequency;
     int at = -1;
@@ -2342,6 +2346,7 @@ void Ui::Impl::showHelp() {
 
 void Ui::Impl::setDecoderTitle(const std::string& title) {
     decText.title = title;
+    decSignals.setTitle(title);
     decStrip.title = title;
     decPicture.title = title;
     decServicesPanel.title = title;
@@ -3781,6 +3786,7 @@ void Ui::Impl::buildLayout() {
                                                            }),
                                                            flex(2)),
                                                   flex())))
+                             .add(decSignals.layout())
                              .page([this]() { return static_cast<int>(decoderPage); })
                              .showIf([this]() { return decoderShown && !pictureScreen(); });  // (m: the fax / SSTV picture up, big)
     };
@@ -7542,6 +7548,11 @@ void Ui::Impl::update() {
                 decText.appendLine(decodes[i].line, c);
                 if (toneOn()) labelTone(decodes[i], c);
             }
+        } else if (decoderPage == PageSignals) {
+            std::vector<dec::BlePacket> packets;
+            radio.takeBlePackets(packets);
+            if (!text.empty()) decSignals.addText(text, t);
+            decSignals.update(radio.signalViews(), packets, pcNow(), t);
         } else if (!text.empty()) {
             (decoderPage == PageVara ? varaText : decText).append(text);
             if (snap.decoderOn && snap.decoderKind == dec::Kind::Adsb) adsbLog.append(text);

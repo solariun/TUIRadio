@@ -210,7 +210,7 @@ void SignalBook::ble(const dec::BleView& v, double now, obs::Observatory& o) {
     blePackets += fresh;
     add(makers, bleMakersBefore_, v.makers, again);
     add(services, bleServicesBefore_, v.services, again);
-    bleDevices = v.devices;
+    bleDevices = v.senders;
     bleRate = v.perSecond;
     bleLevels = v.levels;
     if (!v.trace.empty()) bleTrace = v.trace;

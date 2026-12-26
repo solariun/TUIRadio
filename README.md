@@ -131,7 +131,8 @@ the dial, mode, rate, sound and gain as they were. The receiver is muted while i
 
 **What it does not do.** It only receives. It reads what is broadcast to everybody or signalled in the clear; it never
 decrypts, holds no keys and decodes no voice of these networks: an encrypted call is shown as encrypted (most European
-police and fire networks are). Bluetooth addresses and names are never kept. **Rules differ by country:** in some, reading
+police and fire networks are). Bluetooth addresses and names are shown while the Bluetooth
+decoder runs and never written to disk. **Rules differ by country:** in some, reading
 or passing on pager messages or radio traffic not meant for you is an offence. Check yours.
 
 ### Decoders
@@ -164,12 +165,23 @@ programme guide and the station's clock)). Or tune anywhere and press **A**.
 | `tetra` | TETRA: network, slots, calls sent in the clear, emergency priority | 390–395M, 420–430M (Europe) |
 | `p25` | P25 phase 1, trunked or not: groups, callers, emergency | 769–775M, 851–861M (US) |
 | `dmr` | DMR, both slots: colour code, groups, callers, emergency | 430–440M, 450–470M, 446.103M |
-| `ble` | Bluetooth LE advertising by maker and type (no addresses), drones' Remote ID | 2402M, 2426M, 2480M |
+| `ble` | Bluetooth LE advertising: the devices and every packet in hex, drones' Remote ID | 2402M, 2426M, 2480M |
 | `sdars` | SiriusXM's satellite carriers: there or not, and how clean (the programmes are encrypted) | 2330.207M (North America) |
 
 The side list has a tab with the known channels of each. TETRA needs your receiver's clock right to about 2 kHz: set
 *Settings > PPM correction* (the Observatory measures it). Proven on the air: LTE, 5G at 15 kHz spacing, FLEX, TETRA's
 network signalling, Bluetooth; so far only on made-up signals: P25, DMR calls, 5G at 30 kHz, direct to cell and SiriusXM.
+
+Each of these shows a grid of what it heard, like a database program's: every column has its title, every row its
+number or name. Click a title to sort (again: the other way; a third time: as it came), scroll with the wheel. Beside it,
+or under it in a small window, are the bytes as `hexdump -C` shows them, hex and characters: every Bluetooth packet as it
+comes, each cell's SIB1, each page. **Click a row** to see only its bytes, `Esc` or another click for all; scroll up in
+the bytes to hold them, back to the end to go on. A phone changes its Bluetooth address about every quarter of an hour, so
+it can take more than one row.
+
+![Bluetooth: the devices and their packets (made up)](docs/img/signals-BLE.png)
+
+![Pagers: the messages and their characters (made up)](docs/img/signals-PAGER.png)
 
 Decoders run on a thread of their own, so a heavy decode (an FT8 or WSPR slot,
 up to about a second of work) never interrupts the sound or the display.
@@ -915,7 +927,7 @@ src/audio/    sound out: AudioMac.cpp (AudioQueue), AudioLinux.cpp (ALSA ioctls 
 src/app/      the program: Source (stick, rtl_tcp, file, demo), Radio (engine), Ui (the screen, composed from
               Graphicx widgets, layouts and actions; it draws nothing itself), Store (settings, memories,
               labels, log), Bands, Options, WorldMap (the built-in map), Observatory, SignalBook,
-              ObservatoryPanel, SkyModel, SkyGlobe, Orbits (SGP4), Emergency, main
+              ObservatoryPanel, SignalPanel, SkyModel, SkyGlobe, Orbits (SGP4), Emergency, main
 tools/        rtl-probe, hackrf-probe, msi-probe, dvbt2-testfile, screenshots, embed, mapgen (the world map from Natural Earth), codec2-cbgen (Codec 2's codebooks)
 examples/     fm-radio.cpp, decode.cpp (the libraries on their own)
 tests/        test_dsp, test_filters, test_analysis, test_audio, test_codecs, test_codec2, test_sdrconnect,
@@ -952,7 +964,8 @@ receives is treated as hostile (spec D31):
 - No shell ever sees received data.
 - Nothing is sent to the internet, except when you press *Orbits*: `curl` then
   asks fixed celestrak.org addresses for public orbits, with nothing about you.
-- Bluetooth addresses and names are never stored, shown or logged.
+- Bluetooth addresses, names and packets are on the screen only, while the
+  decoder runs: never stored or logged.
 
 Options are range-checked: `--rate` must be 8 kS/s to 20 MS/s, and bad
 numbers are errors. Report security problems privately to the maintainer
