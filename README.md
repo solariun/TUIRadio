@@ -107,7 +107,7 @@ ago. The idea, the arrangement and several decoders' methods come from
 | Part of the screen | Shows |
 |---|---|
 | Bands | a card for each band your receiver reaches: its spectrum, how full it is, what was heard. A click stays on it |
-| The band visited | average and highest spectrum, floor, the carrier being decoded, the earlier visits as a waterfall |
+| The band visited | the live spectrum over the last sweep's highest and floor, the carrier being decoded, a waterfall that starts with the earlier visits |
 | Mobile cells | LTE and 5G: frequency, number, network, area, strength |
 | Pagers, calls, alarms | pager messages, radio calls; what is urgent in red |
 | Radio networks | TETRA, P25 and DMR: name, calls, how many encrypted |

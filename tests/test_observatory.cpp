@@ -369,6 +369,55 @@ void testProgram() {
     radio.stop();
 }
 
+// The wave of the band looked at follows each spectrum, also on a later
+// visit and while a decoder listens (it stood still between two sweeps).
+void testWave() {
+    Tour t;
+    t.o.setRegion(0);
+    t.o.setReach(1e6, 6e9);
+    app::ObservatoryPanel p;
+    app::SkyState sky;
+    app::SignalViews live;
+    gfx::ui::App app;
+    app.setLayout(p.layout());
+    gfx::ui::TestScreen s(app, 240, 70);
+    t.run(1500);
+    int sweeping = 0, listening = 0, still = 0, notRows = 0, cut = 0;
+    std::vector<double> before;
+    unsigned long long rows = 0;
+    int band = -1;
+    unsigned visits = 0;
+    for (int i = 0; i < 1200; ++i) {
+        t.run(kTick);
+        if (t.decoding) {
+            std::vector<float> db = t.world.spectrum(t.hz, kRate, 512);
+            if (i % 20 == 0) db[db.size() / 2] = -5;  // (a burst)
+            t.o.spectrum(t.now, db, t.hz, kRate, ++t.serial);
+        }
+        p.update(t.o, t.book, sky, live, true, t.now, app.theme());
+        s.frame();
+        const app::obs::BandState& b = t.o.bands()[static_cast<std::size_t>(t.o.current())];
+        const std::vector<double>& wave = p.spectrum.series[1].y;
+        if (band == t.o.current() && visits == b.visits && b.visits > 0 && rows != t.o.liveRows()) {
+            ++(t.o.sweeping() ? sweeping : listening);
+            still += wave == before;
+            cut += *std::max_element(wave.begin(), wave.end()) > p.spectrum.yMax;
+            for (std::size_t k = 0; k < b.live.size(); ++k)
+                if (std::isfinite(b.live[k]) && std::fabs(wave[k] - b.live[k]) > 1e-3) {
+                    ++notRows;
+                    break;
+                }
+        }
+        before = wave;
+        rows = t.o.liveRows();
+        band = t.o.current();
+        visits = b.visits;
+    }
+    check(sweeping > 20 && listening > 20 && still == 0 && notRows == 0 && cut == 0,
+          "screen: the wave moves with every spectrum, sweeping and listening (" + std::to_string(sweeping) + ", " + std::to_string(listening) + "; still " +
+              std::to_string(still) + ", not the last spectrum " + std::to_string(notRows) + ", cut at the top " + std::to_string(cut) + ")");
+}
+
 void testScreen(const char* picture) {
     Tour t;
     t.o.setRegion(0);
@@ -452,6 +501,7 @@ int main(int argc, char** argv) {
     testClock();
     testLimits();
     testProgram();
+    testWave();
     testScreen(argc > 1 ? argv[1] : 0);
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;

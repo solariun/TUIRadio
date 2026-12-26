@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 
 #include "../decoders/Ble.h"
 #include "../decoders/LandMobile.h"
@@ -38,6 +39,7 @@ const int kMaxBar = 12;
 const std::size_t kMaxPointsShown = 1200;
 const double kRecentSeconds = 60;         // "heard" stays bright this long
 const double kFloorMargin = 6, kTopMargin = 8;
+const double kQuietDb = -200;  // below any spectrum
 
 std::string fmt(const char* f, double a) {
     char b[160];
@@ -346,10 +348,18 @@ void ObservatoryPanel::updateSpectrum(const obs::Observatory& o, const Theme& t)
                          (s.visits ? fmt("  |  floor %.0f dB", s.floorDb) + fmt(", strongest %.3f MHz", s.peakHz / 1e6) + fmt(" (+%.0f dB)", s.peakDb - s.floorDb) +
                                          fmt(", visit %.0f", s.visits)
                                    : "  |  first visit"));
+    // The bins as last received; those not seen yet: the last sweep's average,
+    // or on a first visit the lowest seen.
+    std::vector<float> row = s.live.empty() ? s.average : s.live;
+    float lowest = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < row.size(); ++i)
+        if (std::isfinite(row[i])) lowest = std::min(lowest, row[i]);
+    if (!std::isfinite(lowest)) lowest = static_cast<float>(liveLow_);  // (a receiver's impossible samples)
+    for (std::size_t i = 0; i < row.size(); ++i)
+        if (!std::isfinite(row[i])) row[i] = s.visits ? s.average[i] : lowest;
     spectrum.setXRange(s.band.low, s.band.high);
-    if (s.visits) spectrum.setYRange(s.floorDb - kFloorMargin, std::max(s.peakDb, s.floorDb + 20) + kTopMargin);
     spectrum.series[0] = Plot::Series(asDoubles(s.highest), lerp(t.background, colour, 0.45), false);
-    spectrum.series[1] = Plot::Series(asDoubles(s.average), colour, true);
+    spectrum.series[1] = Plot::Series(asDoubles(row), colour, true);  // live, as the waterfall is
     if (s.visits) {
         spectrum.series.resize(3);
         spectrum.series[2] = Plot::Series(std::vector<double>(2, s.floorDb), t.dim, false);
@@ -362,28 +372,18 @@ void ObservatoryPanel::updateSpectrum(const obs::Observatory& o, const Theme& t)
         shownBand_ = at;
         shownName_ = s.band.name;
         waterfall.clear();
+        liveHigh_ = kQuietDb;
         for (std::size_t i = s.history.size(); i-- > 0;) waterfall.addRow(s.history[i]);
     }
     if (shownRows_ != o.liveRows() && !s.live.empty()) {
         shownRows_ = o.liveRows();
-        const float floor = static_cast<float>(s.visits ? s.floorDb : *std::min_element(s.live.begin(), s.live.end(), [](float a, float b) { return std::isfinite(a) && (!std::isfinite(b) || a < b); }));
-        std::vector<float> row = s.live;
-        for (std::size_t i = 0; i < row.size(); ++i)
-            if (!std::isfinite(row[i])) row[i] = floor;  // (not seen yet)
         waterfall.addRow(row);
-        if (!s.visits) {
-            liveLow_ = floor;
-            liveHigh_ = *std::max_element(row.begin(), row.end());
-        }
+        if (!s.visits) liveLow_ = lowest;
+        liveHigh_ = std::max(liveHigh_, static_cast<double>(*std::max_element(row.begin(), row.end())));
     }
     const double low = s.visits ? s.floorDb : liveLow_, high = s.visits ? s.peakDb : liveHigh_;
-    if (!s.visits) {
-        spectrum.setYRange(low - kFloorMargin, std::max(high, low + 20) + kTopMargin);
-        std::vector<float> now = s.live;
-        for (std::size_t i = 0; i < now.size(); ++i)
-            if (!std::isfinite(now[i])) now[i] = static_cast<float>(low);
-        spectrum.series[1] = Plot::Series(asDoubles(now), colour, true);
-    }
+    // (a burst stands far over the average: the axis holds the highest seen in this look)
+    spectrum.setYRange(low - kFloorMargin, std::max(std::max(high, liveHigh_), low + 20) + kTopMargin);
     waterfall.low = low - 2;
     waterfall.high = std::max(high, low + 25);
 }
